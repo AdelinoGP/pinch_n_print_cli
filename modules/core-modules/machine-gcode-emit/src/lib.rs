@@ -355,6 +355,13 @@ impl PostpassModule for MachineGcodeEmit {
                 base_lookup.insert(key.clone(), first.clone());
             }
         }
+        // Canonical `GCode::update_placeholder_parser_with_variant_params`:
+        // singular `[long_retraction_when_cut]` is the active tool's `1`/`0`
+        // (inserted per site in `site_lookup`), while plural
+        // `[long_retractions_when_cut]` is the full comma-separated vector.
+        if let Some(values) = vector_lookup.get("long_retractions_when_cut") {
+            base_lookup.insert("long_retractions_when_cut".to_string(), values.join(","));
+        }
         // Canonical `GCode::_do_export` derived scalars over the used tools:
         // `overall_chamber_temperature` is the max `chamber_temperature`
         // (initial 0) and `min_vitrification_temperature` is the min
@@ -628,6 +635,7 @@ impl PostpassModule for MachineGcodeEmit {
                     None,
                     None,
                     0,
+                    0,
                 );
                 let (resolved, unresolved) =
                     substitute_placeholders(template, &lookup, &vector_lookup);
@@ -729,6 +737,7 @@ impl PostpassModule for MachineGcodeEmit {
                                     None,
                                     None,
                                     current_object_idx,
+                                    current_tool,
                                 );
                                 let (resolved, unresolved) =
                                     substitute_placeholders(template, &lookup, &vector_lookup);
@@ -830,6 +839,16 @@ impl PostpassModule for MachineGcodeEmit {
                             continue;
                         }
                         if let Some(template) = &templates[idx] {
+                            let active_tool = match &point.site {
+                                InjectionSite::FilamentEnd => toolchange
+                                    .previous_extruder
+                                    .parse::<u32>()
+                                    .unwrap_or(current_tool),
+                                _ => toolchange
+                                    .next_extruder
+                                    .parse::<u32>()
+                                    .unwrap_or(current_tool),
+                            };
                             let lookup = site_lookup(
                                 config,
                                 &base_lookup,
@@ -838,6 +857,7 @@ impl PostpassModule for MachineGcodeEmit {
                                 Some(toolchange),
                                 None,
                                 current_object_idx,
+                                active_tool,
                             );
                             let cooling_zeroed =
                                 matches!(&point.site, &InjectionSite::FilamentChange)
@@ -886,6 +906,7 @@ impl PostpassModule for MachineGcodeEmit {
                                 None,
                                 Some(extrusion_role),
                                 current_object_idx,
+                                current_tool,
                             );
                             let (resolved, unresolved) =
                                 substitute_placeholders(template, &lookup, &vector_lookup);
@@ -1012,6 +1033,10 @@ impl PostpassModule for MachineGcodeEmit {
                 for (idx, point) in INJECTION_POINTS.iter().enumerate() {
                     if matches!(&point.site, &InjectionSite::FilamentStart) {
                         if let Some(template) = &templates[idx] {
+                            let active_tool = toolchange
+                                .next_extruder
+                                .parse::<u32>()
+                                .unwrap_or(current_tool);
                             let lookup = site_lookup(
                                 config,
                                 &base_lookup,
@@ -1020,6 +1045,7 @@ impl PostpassModule for MachineGcodeEmit {
                                 Some(toolchange),
                                 None,
                                 current_object_idx,
+                                active_tool,
                             );
                             let (resolved, unresolved) =
                                 substitute_placeholders(template, &lookup, &vector_lookup);
@@ -1119,6 +1145,7 @@ impl PostpassModule for MachineGcodeEmit {
                                 None,
                                 None,
                                 current_object_idx,
+                                current_tool,
                             );
                             let (resolved, unresolved) =
                                 substitute_placeholders(template, &lookup, &vector_lookup);
@@ -1157,6 +1184,7 @@ impl PostpassModule for MachineGcodeEmit {
                     None,
                     None,
                     object_markers.saturating_sub(1),
+                    current_tool,
                 );
                 let (resolved, unresolved) =
                     substitute_placeholders(template, &lookup, &vector_lookup);
@@ -1789,6 +1817,23 @@ fn build_vector_lookup(config: &ConfigView) -> HashMap<String, Vec<String>> {
             during_print_exhaust_fan_speed_num,
         );
     }
+    // Canonical `GCode::update_placeholder_parser_with_variant_params` /
+    // `GCode::set_extruder` / `WipeTowerIntegration::append_tcr`: plural
+    // `[long_retractions_when_cut]` is the comma-separated per-tool list.
+    let mut long_retractions_when_cut = Vec::with_capacity(tool_count as usize);
+    for tool in 0..tool_count {
+        long_retractions_when_cut.push(
+            if tool_config_bool(config, tool, "long_retractions_when_cut").unwrap_or(false) {
+                "1".to_string()
+            } else {
+                "0".to_string()
+            },
+        );
+    }
+    vector_lookup.insert(
+        "long_retractions_when_cut".to_string(),
+        long_retractions_when_cut,
+    );
     for (alias, target) in PLACEHOLDER_ALIASES {
         if vector_lookup.contains_key(*alias) {
             continue;
@@ -1860,11 +1905,22 @@ fn site_lookup(
     toolchange: Option<&ToolChangeContext>,
     role_context: Option<&ExtrusionRoleContext>,
     current_object_idx: u32,
+    active_tool: u32,
 ) -> HashMap<String, String> {
     let mut lookup = base.clone();
     for variable in SITE_VARIABLES {
         lookup.remove(*variable);
     }
+    // Canonical `GCode::set_extruder` / `WipeTowerIntegration::append_tcr`:
+    // singular `[long_retraction_when_cut]` follows the active filament.
+    lookup.insert(
+        "long_retraction_when_cut".to_string(),
+        if tool_config_bool(config, active_tool, "long_retractions_when_cut").unwrap_or(false) {
+            "1".to_string()
+        } else {
+            "0".to_string()
+        },
+    );
     lookup.insert(
         "current_object_idx".to_string(),
         current_object_idx.to_string(),

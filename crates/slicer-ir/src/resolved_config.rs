@@ -4511,6 +4511,102 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: EXTRUDER_CAPABLE_SCOPES,
         vector_scope: VectorScope::Extruder,
     },
+    // Packet orca-feature-gaps_22: retraction toolchange length, restart extra,
+    // deretraction speed, Z-lift gating, and cut placeholder keys. Canonical
+    // `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`) declarations:
+    // first seven are per-extruder (`coFloats`/`coEnums`, `VectorScope::Extruder`,
+    // `TOOL_CAPABLE_SCOPES`); `long_retractions_when_cut` is per-filament
+    // (`coBools`, `VectorScope::Tool`).
+    HostRuntimeKey {
+        key: "retract_length_toolchange",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("10.0"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "retract_restart_extra",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0.0"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "retract_restart_extra_toolchange",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0.0"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "deretraction_speed",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0.0"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "retract_lift_above",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "retract_lift_below",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "retract_lift_enforce",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("all_surfaces"),
+        meta: HostKeyMeta {
+            values: &["all_surfaces", "top_only", "bottom_only", "top_and_bottom"],
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "long_retractions_when_cut",
+        field_type: "bool",
+        scope: SCOPE_FILAMENT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and

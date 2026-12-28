@@ -835,6 +835,18 @@ group         = "Machine G-code"
 description   = "OrcaSlicer coInts key filament_flush_temp_fast (flush temperature in degC used when prime_volume_mode is Fast; 0 falls back to nozzle_temperature_range_high)."
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
+# Packet orca-feature-gaps_22: canonical `long_retractions_when_cut` (`coBools`,
+# per-filament, `VectorScope::Tool`) co-declared from its host-runtime row.
+# Deliberately NO `default` — a module default for a host key raises
+# `RegistryWarning::ModuleDefaultForHostKey` and never wins.
+[config.schema.long_retractions_when_cut]
+type          = "bool"
+vector_scope  = "tool"
+display       = "Long retraction when cut"
+group         = "Machine G-code"
+description   = "OrcaSlicer coBools key long_retractions_when_cut; published as singular [long_retraction_when_cut] (active tool 1/0) and plural [long_retractions_when_cut] (comma-separated per-tool list)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
 [config.overridable-per-region]
 keys = []
 

@@ -9,10 +9,16 @@
 
 #![allow(missing_docs)]
 
+use std::collections::{BTreeMap, HashMap};
+
+use slicer_config::{
+    assemble_registry, resolve_scope_stack, ConfigIngestor, ExpansionContext, HostChannels,
+    ResolutionTarget,
+};
 use slicer_gcode::{DefaultGCodeEmitter, DefaultGCodeSerializer, GCodeEmitter, GCodeSerializer};
 use slicer_ir::{
-    ExtrusionPath3D, ExtrusionRole, LayerCollectionIR, ObjectId, Point3WithWidth, PrintEntity,
-    RegionKey, ResolvedConfig, SemVer, ToolChange, TravelRetract,
+    ConfigValue, ExtrusionPath3D, ExtrusionRole, GCodeCommand, LayerCollectionIR, ObjectId,
+    Point3WithWidth, PrintEntity, RegionKey, ResolvedConfig, SemVer, ToolChange, TravelRetract,
 };
 use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
 use slicer_sdk::test_support::fixtures::print_entity_base;
@@ -427,4 +433,264 @@ fn flush_into_does_not_excuse_a_missing_purge() {
             "{flag}: unexpected error {error}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Packet orca-feature-gaps_22: toolchange retract length + restart extra
+// ---------------------------------------------------------------------------
+
+fn retraction_emitter_from_exploded_array(values: &[&str]) -> DefaultGCodeEmitter {
+    let outcome = assemble_registry(&[], &HostChannels::from_live())
+        .expect("empty-module host registry must assemble");
+    let registry = outcome.registry;
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    let authored = HashMap::from([
+        ("retract_length".to_owned(), ConfigValue::Float(2.0)),
+        (
+            "retract_length_toolchange".to_owned(),
+            ConfigValue::List(
+                values
+                    .iter()
+                    .map(|value| ConfigValue::String((*value).to_owned()))
+                    .collect(),
+            ),
+        ),
+        ("enable_prime_tower".to_owned(), ConfigValue::Bool(true)),
+    ]);
+    ingestor
+        .ingest_flat(&authored)
+        .expect("tolerant ingestion explodes retract_length_toolchange");
+    let ingested = ingestor.finish();
+    assert!(
+        ingested.warnings.is_empty(),
+        "array explosion must be clean: {:?}",
+        ingested.warnings
+    );
+
+    let mut tool_configs = BTreeMap::new();
+    for tool in 0..2_u32 {
+        let resolved = resolve_scope_stack(
+            &registry,
+            &ingested.scoped,
+            &ResolutionTarget {
+                tool_index: Some(tool),
+                ..Default::default()
+            },
+            &ExpansionContext::default(),
+        )
+        .unwrap_or_else(|error| panic!("tool {tool} resolves: {error:?}"));
+        tool_configs.insert(tool, resolved);
+    }
+    let root = tool_configs
+        .get(&0)
+        .expect("tool 0 resolved config")
+        .clone();
+    DefaultGCodeEmitter::new("packet-22".to_string())
+        .with_resolved_config(root)
+        .with_tool_configs(tool_configs)
+}
+
+fn retract_before_each_toolchange(commands: &[GCodeCommand]) -> Vec<(u32, u32, f32)> {
+    let mut last_retract = None;
+    let mut out = Vec::new();
+    for command in commands {
+        match command {
+            GCodeCommand::Retract { length, .. } => last_retract = Some(*length),
+            GCodeCommand::ToolChange { from, to, .. } => {
+                out.push((
+                    *from,
+                    *to,
+                    last_retract.expect("a synthesized pre-T<n> retract must precede T<n>"),
+                ));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// AC-1: pre-`T<n>` retracts use `retract_length_toolchange` (per-tool override
+/// wins over global; canonical default 10.0) at both the layer-boundary and
+/// intra-layer toolchange synthesis sites.
+#[test]
+fn toolchange_retract_uses_toolchange_length() {
+    let layer_boundary_layers = || {
+        let layer0 = LayerCollectionIR {
+            global_layer_index: 0,
+            z: 0.2,
+            ordered_entities: vec![make_entity(1, 5.0, 5.0, ExtrusionRole::OuterWall, 1)],
+            ..Default::default()
+        };
+        let layer1 = LayerCollectionIR {
+            global_layer_index: 1,
+            z: 0.4,
+            ordered_entities: vec![make_entity(2, 5.0, 5.0, ExtrusionRole::OuterWall, 0)],
+            ..Default::default()
+        };
+        vec![layer0, layer1]
+    };
+    // Intra-layer toolchange outgoing tool 1 -> tool 0 with a tower entity so
+    // the `enable_prime_tower` purge guard passes.
+    let intra_layer_outgoing_one = || {
+        let layer = LayerCollectionIR {
+            global_layer_index: 0,
+            z: 0.2,
+            ordered_entities: vec![
+                make_entity(1, 5.0, 5.0, ExtrusionRole::OuterWall, 1),
+                make_wipe_entity(2, 20.0, 0),
+            ],
+            tool_changes: vec![ToolChange {
+                after_entity_index: 0,
+                from_tool: 1,
+                to_tool: 0,
+            }],
+            ..Default::default()
+        };
+        vec![layer]
+    };
+    // Intra-layer toolchange outgoing tool 0 -> tool 1 with no layer-boundary
+    // retract preceding it.
+    let intra_layer_outgoing_zero = || {
+        let layer = LayerCollectionIR {
+            global_layer_index: 0,
+            z: 0.2,
+            ordered_entities: vec![
+                make_entity(1, 5.0, 5.0, ExtrusionRole::OuterWall, 0),
+                make_wipe_entity(2, 20.0, 1),
+            ],
+            tool_changes: vec![ToolChange {
+                after_entity_index: 0,
+                from_tool: 0,
+                to_tool: 1,
+            }],
+            ..Default::default()
+        };
+        vec![layer]
+    };
+
+    // Exploded two-tool array: 15.0 -> Global, 6.0 -> Extruder(1).
+    let emitter = retraction_emitter_from_exploded_array(&["15.0", "6.0"]);
+    let ir = emitter.emit_gcode(&layer_boundary_layers()).expect("emit");
+    assert_eq!(
+        retract_before_each_toolchange(&ir.commands),
+        vec![(0, 1, 15.0), (1, 0, 6.0)],
+        "layer-boundary toolchange retracts use per-tool retract_length_toolchange"
+    );
+
+    let ir = emitter
+        .emit_gcode(&intra_layer_outgoing_one())
+        .expect("emit");
+    assert_eq!(
+        retract_before_each_toolchange(&ir.commands),
+        vec![(0, 1, 15.0), (1, 0, 6.0)],
+        "intra-layer outgoing tool 1 retracts 6.0 (global 15.0 used only for tool 0)"
+    );
+
+    let ir = emitter
+        .emit_gcode(&intra_layer_outgoing_zero())
+        .expect("emit");
+    assert_eq!(
+        retract_before_each_toolchange(&ir.commands),
+        vec![(0, 1, 15.0)],
+        "intra-layer outgoing tool 0 retracts 15.0"
+    );
+
+    // Canonical default: both tools emit 10.0, not the legacy 2.0.
+    let mut default_cfg = ResolvedConfig {
+        enable_prime_tower: true,
+        ..ResolvedConfig::default()
+    };
+    default_cfg
+        .extensions
+        .insert("retract_length".to_string(), ConfigValue::Float(2.0));
+    let default_emitter =
+        DefaultGCodeEmitter::new("packet-22-default".to_string()).with_resolved_config(default_cfg);
+    for (label, layers) in [
+        ("layer-boundary", layer_boundary_layers()),
+        ("intra-layer", intra_layer_outgoing_one()),
+    ] {
+        let ir = default_emitter.emit_gcode(&layers).expect("emit");
+        let pairs = retract_before_each_toolchange(&ir.commands);
+        assert!(
+            !pairs.is_empty(),
+            "{label}: expected synthesized toolchange retracts"
+        );
+        for (from, to, length) in pairs {
+            assert!(
+                (length - 10.0).abs() < 1e-5,
+                "{label}: T{from}->T{to} default retract length must be 10.0 \
+                 (canonical retract_length_toolchange), got {length}"
+            );
+        }
+    }
+}
+
+/// AC-3: `retract_restart_extra_toolchange` applies only to the first unretract
+/// after a `ToolChange`; the next normal unretract uses `retract_restart_extra`.
+#[test]
+fn restart_extra_toolchange_only_after_toolchange() {
+    let layer = LayerCollectionIR {
+        global_layer_index: 0,
+        z: 0.2,
+        ordered_entities: vec![
+            make_entity(1, 5.0, 5.0, ExtrusionRole::OuterWall, 0),
+            make_entity(2, 8.0, 5.0, ExtrusionRole::OuterWall, 1),
+        ],
+        tool_changes: vec![ToolChange {
+            after_entity_index: 0,
+            from_tool: 0,
+            to_tool: 1,
+        }],
+        retracts: vec![
+            TravelRetract {
+                after_entity_index: 0,
+                length: 0.8,
+                speed: 30.0,
+                is_unretract: true,
+                ..Default::default()
+            },
+            TravelRetract {
+                after_entity_index: 1,
+                length: 0.8,
+                speed: 30.0,
+                is_unretract: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let mut resolved = ResolvedConfig::default();
+    resolved
+        .extensions
+        .insert("retract_restart_extra".to_string(), ConfigValue::Float(0.1));
+    resolved.extensions.insert(
+        "retract_restart_extra_toolchange".to_string(),
+        ConfigValue::Float(0.4),
+    );
+    let emitter = DefaultGCodeEmitter::new("packet-22".to_string()).with_resolved_config(resolved);
+    let ir = emitter.emit_gcode(&[layer]).expect("emit");
+
+    let unretract_lengths: Vec<f32> = ir
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Unretract { length, .. } => Some(*length),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        unretract_lengths.len(),
+        2,
+        "expected exactly two unretracts, got {unretract_lengths:?}"
+    );
+    assert!(
+        (unretract_lengths[0] - 1.2).abs() < 1e-5,
+        "post-toolchange unretract must be 0.8 + 0.4 = 1.2, got {}",
+        unretract_lengths[0]
+    );
+    assert!(
+        (unretract_lengths[1] - 0.9).abs() < 1e-5,
+        "subsequent normal unretract must be 0.8 + 0.1 = 0.9, got {}",
+        unretract_lengths[1]
+    );
 }

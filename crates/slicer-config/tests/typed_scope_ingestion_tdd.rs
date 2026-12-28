@@ -1564,3 +1564,140 @@ fn nozzle_hrc_trio_explodes_per_scope() {
     assert_eq!(outcome.scoped.observed_extruder_vector_len, 2);
     assert_eq!(outcome.scoped.observed_tool_vector_len, 2);
 }
+
+/// Packet orca-feature-gaps_22 AC-N2: `retract_lift_above` / `retract_lift_below`
+/// declare canonical's `min = 0` bound (`PrintConfigDef::init_fff_params` first
+/// registration), so a negative authored value is rejected by
+/// `validate_extension` with an `OutOfRange` error naming the key.
+#[test]
+fn lift_bounds_reject_negative() {
+    let registry = real_registry();
+    for (key, bad) in [
+        ("retract_lift_above", -1.0_f64),
+        ("retract_lift_below", -0.5_f64),
+    ] {
+        let mut ingestor = ConfigIngestor::tolerant(&registry);
+        ingestor
+            .ingest_flat(&HashMap::from([(key.to_owned(), ConfigValue::Float(bad))]))
+            .expect("tolerant ingestion types the float; bounds are the resolver's");
+        let outcome = ingestor.finish();
+        let error = resolve_scope_stack(
+            &registry,
+            &outcome.scoped,
+            &ResolutionTarget::default(),
+            &expansion(),
+        )
+        .expect_err("a negative lift bound must be rejected");
+        match &error {
+            ResolutionError::Application(slicer_ir::ConfigResolutionError::OutOfRange {
+                key: reported,
+                min,
+                ..
+            }) => {
+                assert_eq!(reported, key, "bounds error must name {key}");
+                assert_eq!(*min, Some(0.0), "{key} must enforce canonical min 0");
+            }
+            other => panic!("expected OutOfRange naming {key}, got {other:?}"),
+        }
+        assert!(
+            error.to_string().contains(key),
+            "bounds error display must name {key}: {error}"
+        );
+    }
+
+    // Zero and positive values pass the bound.
+    for value in [0.0_f64, 5.0] {
+        let mut ingestor = ConfigIngestor::tolerant(&registry);
+        ingestor
+            .ingest_flat(&HashMap::from([(
+                "retract_lift_above".to_owned(),
+                ConfigValue::Float(value),
+            )]))
+            .expect("non-negative lift bound ingests");
+        let outcome = ingestor.finish();
+        let resolved = resolve_scope_stack(
+            &registry,
+            &outcome.scoped,
+            &ResolutionTarget::default(),
+            &expansion(),
+        )
+        .expect("a non-negative lift bound resolves");
+        assert_eq!(
+            resolved.extensions.get("retract_lift_above"),
+            Some(&ConfigValue::Float(value))
+        );
+    }
+}
+
+/// Packet orca-feature-gaps_22 AC-8: ADR-0075 tolerant array explosion splits
+/// `retract_length_toolchange` (per-extruder) and `long_retractions_when_cut`
+/// (per-tool) with element 0 global only and element 1 on the index scope.
+#[test]
+fn retraction_and_cut_vector_keys_explode_per_scope() {
+    let registry = real_registry();
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    ingestor
+        .ingest_flat(&HashMap::from([
+            (
+                "retract_length_toolchange".to_owned(),
+                vector(&["15.0", "6.0"]),
+            ),
+            (
+                "long_retractions_when_cut".to_owned(),
+                vector(&["false", "true"]),
+            ),
+        ]))
+        .expect("tolerant ingestion explodes both canonical arrays");
+    let outcome = ingestor.finish();
+    assert!(
+        outcome.warnings.is_empty(),
+        "clean array explosion raises no warnings, got {:?}",
+        outcome.warnings
+    );
+
+    let value = |scope: ConfigScope, key: &str| {
+        outcome
+            .scoped
+            .delta(&scope)
+            .and_then(|delta| delta.values.get(key))
+            .cloned()
+    };
+    assert_eq!(
+        value(ConfigScope::Global, "retract_length_toolchange"),
+        Some(ConfigValue::Float(15.0)),
+        "element 0 of retract_length_toolchange stays global"
+    );
+    assert_eq!(
+        value(ConfigScope::Extruder(1), "retract_length_toolchange"),
+        Some(ConfigValue::Float(6.0)),
+        "element 1 of retract_length_toolchange lands in Extruder(1)"
+    );
+    assert_eq!(
+        value(ConfigScope::Tool(0), "retract_length_toolchange"),
+        None,
+        "element 0 never fabricates a Tool(0) override"
+    );
+    assert_eq!(
+        value(ConfigScope::Extruder(0), "retract_length_toolchange"),
+        None,
+        "element 0 never fabricates an Extruder(0) override"
+    );
+
+    assert_eq!(
+        value(ConfigScope::Global, "long_retractions_when_cut"),
+        Some(ConfigValue::Bool(false)),
+        "element 0 of long_retractions_when_cut stays global"
+    );
+    assert_eq!(
+        value(ConfigScope::Tool(1), "long_retractions_when_cut"),
+        Some(ConfigValue::Bool(true)),
+        "element 1 of long_retractions_when_cut lands in Tool(1)"
+    );
+    assert_eq!(
+        value(ConfigScope::Tool(0), "long_retractions_when_cut"),
+        None,
+        "element 0 never fabricates a Tool(0) override"
+    );
+    assert_eq!(outcome.scoped.observed_extruder_vector_len, 2);
+    assert_eq!(outcome.scoped.observed_tool_vector_len, 2);
+}
