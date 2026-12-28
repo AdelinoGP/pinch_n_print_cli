@@ -103,8 +103,11 @@ fixtures listed in Ruling 3 with their assertions unchanged.
 
 Traditional support body paths are written by holder modules selected through
 the ADR-0076 `support_base_fill_holder` host runtime key (default
-`traditional-support-body`), NOT by a value-keyed `support_base_pattern` enum
-(which is undeclared). Body holders declare
+`traditional-support-body`; `traditional-support-body-grid` — packet
+orca-feature-gaps_53, alternates `support_angle` / `support_angle + 90°` by
+support layer parity — and `traditional-support-body-honeycomb` are sibling
+holders), NOT by a value-keyed `support_base_pattern` enum (which is
+undeclared). Body holders declare
 `["support-family:traditional", "claim:support-base-fill"]` (not
 `support-generator`), so swapping the holder never suppresses interface or raft
 rendering by `traditional-support`. `claim:support-base-fill` is exempt from

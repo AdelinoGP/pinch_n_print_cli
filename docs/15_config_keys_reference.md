@@ -533,6 +533,17 @@ is the authoritative catalog of their defaults and ranges.
 | `support_interface_spacing` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-body` |
 | `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support-body` |
 | `support_style` | enum | `"default"` | — (values: default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid) | — | `traditional-support-body` |
+| `enable_support` | bool | `false` | — | — | `traditional-support-body-grid` |
+| `layer_height` | float | `0.2` | [0.01, 2.0] | — | `traditional-support-body-grid` |
+| `line_width` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-body-grid` |
+| `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `traditional-support-body-grid` |
+| `support_angle` | float | `60.0` | [0.0, 90.0] | — | `traditional-support-body-grid` |
+| `support_base_pattern_spacing` | float | `2.5` | [0.0, 100.0] | — | `traditional-support-body-grid` |
+| `support_bottom_interface_spacing` | float | `0.5` | >= -1.0 | — | `traditional-support-body-grid` |
+| `support_interface_flow` | percent | `"100%"` | >= 0.0 | — | `traditional-support-body-grid` |
+| `support_interface_spacing` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-body-grid` |
+| `support_line_width` | float_or_percent | `0.0` | [0.0, 1000.0] | base `nozzle_diameter` | `traditional-support-body-grid` |
+| `support_style` | enum | `"default"` | — (values: default|grid|snug|organic|tree_slim|tree_strong|tree_hybrid) | — | `traditional-support-body-grid` |
 | `enable_support` | bool | `false` | — | — | `traditional-support-body-honeycomb` |
 | `layer_height` | float | `0.2` | [0.01, 2.0] | — | `traditional-support-body-honeycomb` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `traditional-support-body-honeycomb` |
@@ -1023,10 +1034,12 @@ If `docs/ORCA_CONFIG_REFERENCE.md` is missing or parses to zero key rows, `cargo
 | `slowdown_for_curled_perimeters` | `overhang-classifier-default` | `false` | `1.0` |
 | `support_angle` | `traditional-support` | `60.0` | `0.0` |
 | `support_angle` | `traditional-support-body` | `60.0` | `0.0` |
+| `support_angle` | `traditional-support-body-grid` | `60.0` | `0.0` |
 | `support_angle` | `traditional-support-body-honeycomb` | `60.0` | `0.0` |
 | `support_angle` | `traditional-support-interface-grid` | `60.0` | `0.0` |
 | `support_interface_spacing` | `traditional-support` | `0.4` | `0.5` |
 | `support_interface_spacing` | `traditional-support-body` | `0.4` | `0.5` |
+| `support_interface_spacing` | `traditional-support-body-grid` | `0.4` | `0.5` |
 | `support_interface_spacing` | `traditional-support-body-honeycomb` | `0.4` | `0.5` |
 | `support_interface_spacing` | `traditional-support-interface-grid` | `0.4` | `0.5` |
 | `support_interface_spacing` | `tree-support` | `0.4` | `0.5` |
@@ -1084,11 +1097,12 @@ Pairing").
 recognized input. Algorithm-selecting alternatives are holder-only (ADR-0076):
 `support_base_fill_holder` selects the `claim:support-base-fill` body holder,
 defaulting to `traditional-support-body` (constant-angle rectilinear scan fill)
-and accepting `traditional-support-body-honeycomb` (pure clipped honeycomb
-walls, connected after the `Layer::Support` stage by `support-linker`). Imported
-configs carrying `support_base_pattern` warn-drop it without altering holder
-selection. The `traditional-support-body-grid` holder and remaining patterns are
-tracked by ticket 213.
+and accepting `traditional-support-body-grid` (rectilinear scan fill alternating
+`support_angle` on even support layers and `support_angle + 90°` on odd ones),
+or `traditional-support-body-honeycomb` (pure clipped honeycomb walls, connected
+after the `Layer::Support` stage by `support-linker`). Imported configs carrying
+`support_base_pattern` warn-drop it without altering holder selection. Remaining
+support pattern axes are tracked by ticket 213.
 
 ---
 

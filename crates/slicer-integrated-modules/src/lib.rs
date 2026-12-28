@@ -61,6 +61,8 @@ use top_surface_ironing::TopSurfaceIroning;
 use traditional_support::TraditionalSupport;
 #[cfg(feature = "traditional-support-body")]
 use traditional_support_body::TraditionalSupportBody;
+#[cfg(feature = "traditional-support-body-grid")]
+use traditional_support_body_grid::GridSupportBody;
 #[cfg(feature = "traditional-support-body-honeycomb")]
 use traditional_support_body_honeycomb::TraditionalSupportBodyHoneycomb;
 #[cfg(feature = "traditional-support-interface-grid")]
@@ -249,6 +251,11 @@ manifest_const!(
     TRADITIONAL_SUPPORT_BODY_HONEYCOMB_MANIFEST,
     "traditional-support-body-honeycomb",
     "../../../modules/core-modules/traditional-support-body-honeycomb/traditional-support-body-honeycomb.toml"
+);
+manifest_const!(
+    TRADITIONAL_SUPPORT_BODY_GRID_MANIFEST,
+    "traditional-support-body-grid",
+    "../../../modules/core-modules/traditional-support-body-grid/traditional-support-body-grid.toml"
 );
 manifest_const!(
     TRADITIONAL_SUPPORT_INTERFACE_GRID_MANIFEST,
@@ -604,6 +611,13 @@ integrated_registry!(
         "integrated://traditional-support-body-honeycomb"
     ),
     (
+        "traditional-support-body-grid",
+        TRADITIONAL_SUPPORT_BODY_GRID_MANIFEST,
+        GridSupportBody,
+        "com.core.traditional-support-body-grid",
+        "integrated://traditional-support-body-grid"
+    ),
+    (
         "fan-mover",
         FAN_MOVER_MANIFEST,
         FanMover,
@@ -737,6 +751,7 @@ mod classic_perimeters_tests {
     not(feature = "traditional-support"),
     not(feature = "traditional-support-body"),
     not(feature = "traditional-support-body-honeycomb"),
+    not(feature = "traditional-support-body-grid"),
     not(feature = "traditional-support-interface-grid"),
     not(feature = "tree-support"),
     not(feature = "wipe-tower"),
@@ -786,6 +801,7 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "traditional-support"),
     not(feature = "traditional-support-body"),
     not(feature = "traditional-support-body-honeycomb"),
+    not(feature = "traditional-support-body-grid"),
     not(feature = "traditional-support-interface-grid"),
     not(feature = "tree-support"),
     not(feature = "wipe-tower"),
@@ -886,6 +902,7 @@ mod hybrid_pilot_tests {
     feature = "traditional-support",
     feature = "traditional-support-body",
     feature = "traditional-support-body-honeycomb",
+    feature = "traditional-support-body-grid",
     feature = "traditional-support-interface-grid",
     feature = "tree-support",
     feature = "wipe-tower",
@@ -1057,8 +1074,8 @@ mod full_coverage_tests {
         let unique: BTreeSet<_> = dependency_features.iter().collect();
         assert_eq!(unique.len(), dependency_features.len());
         // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
-        // + Packet 13 (3) + Packet 14 (6) + Packet 74 (1) = 41.
-        assert_eq!(dependency_features.len(), 41);
+        // + Packet 13 (3) + Packet 14 (6) + Packet 74 (1) + Packet 53 (1) = 42.
+        assert_eq!(dependency_features.len(), 42);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

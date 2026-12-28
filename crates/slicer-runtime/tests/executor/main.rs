@@ -114,6 +114,7 @@ mod slice_transform_placement_tdd;
 mod slicing_promotion_e2e_regression_tdd;
 mod source_identity_repair_tdd;
 mod support_anchored_reach_tdd;
+mod support_base_fill_holder_switches_body_angle_schedule;
 mod support_config_surface_tdd;
 mod support_geometry_slice_consumption_tdd;
 mod support_interface_fill_holder_dispatch;
