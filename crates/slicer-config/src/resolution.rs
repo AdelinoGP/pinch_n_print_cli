@@ -182,6 +182,22 @@ pub enum ResolutionError {
         /// Number of physical extruders the print declares.
         extruder_count: u32,
     },
+    /// An authored `extruder_offset` is not a finite `"XxY"` point string.
+    InvalidExtruderOffset {
+        /// Scope whose delta stated the malformed offset.
+        scope: ConfigScope,
+        /// Raw authored value.
+        value: String,
+    },
+    /// An authored `physical_extruder_map` entry is not a non-negative integer
+    /// representable as a `u32`.
+    InvalidPhysicalExtruderMap {
+        /// Zero-based position of the offending entry in the authored map.
+        index: usize,
+        /// The offending numeric value (`-1` when the entry was not an integer
+        /// at all, e.g. a non-numeric string).
+        value: i64,
+    },
 }
 
 impl fmt::Display for ResolutionError {
@@ -221,6 +237,15 @@ impl fmt::Display for ResolutionError {
                 formatter,
                 "{tool_count} tools cannot be mapped onto {extruder_count} extruders without filament_map"
             ),
+            Self::InvalidExtruderOffset { scope, value } => write!(
+                formatter,
+                "extruder_offset at {} scope must be a finite \"XxY\" point, got {value:?}",
+                scope_denial_label(scope)
+            ),
+            Self::InvalidPhysicalExtruderMap { index, value } => write!(
+                formatter,
+                "physical_extruder_map[{index}] = {value} must be a non-negative integer"
+            ),
         }
     }
 }
@@ -234,6 +259,8 @@ impl std::error::Error for ResolutionError {
             Self::ScopeDenied { .. } => None,
             Self::InvalidFilamentMap { .. } => None,
             Self::UnmappedMultiExtruderTools { .. } => None,
+            Self::InvalidExtruderOffset { .. } => None,
+            Self::InvalidPhysicalExtruderMap { .. } => None,
         }
     }
 }
@@ -302,6 +329,18 @@ fn apply_delta(
         // Typed fields and extensions share the registry's numerical contract.
         // Validate before extraction, including before any unsigned conversion.
         validate_extension(registry, key, value)?;
+        if key == "extruder_offset"
+            && slicer_ir::resolved_config::parse_extruder_offset_xy(value).is_none()
+        {
+            let raw = match value {
+                ConfigValue::String(text) => text.clone(),
+                other => format!("{other:?}"),
+            };
+            return Err(ResolutionError::InvalidExtruderOffset {
+                scope: scope.clone(),
+                value: raw,
+            });
+        }
         if key == slicer_ir::resolved_config::CLAIM_HOLDERS_CONFIG_KEY {
             let merged = merge_claim_holder_values(config.extensions.get(key), value);
             config.extensions.insert(key.to_owned(), merged);
@@ -1313,6 +1352,35 @@ fn filament_map_type_error(value: &ConfigValue) -> ResolutionError {
         expected: "List<Int>",
         actual: config_value_name(value).to_owned(),
     })
+}
+
+/// Resolve and validate the authored global `physical_extruder_map`.
+///
+/// Returns an empty `Vec` when the key is unauthored (the serializer treats an
+/// empty map as an identity no-op). Negative entries, non-integers, and values
+/// that do not fit a `u32` fail with [`ResolutionError::InvalidPhysicalExtruderMap`].
+pub fn resolve_physical_extruder_map(scoped: &ScopedConfig) -> Result<Vec<u32>, ResolutionError> {
+    const KEY: &str = "physical_extruder_map";
+    let Some(value) = scoped.global().and_then(|delta| delta.values.get(KEY)) else {
+        return Ok(Vec::new());
+    };
+    match slicer_ir::resolved_config::parse_physical_extruder_map(value) {
+        Ok(map) => Ok(map),
+        Err(ConfigResolutionError::OutOfRange { value, index, .. }) => {
+            Err(ResolutionError::InvalidPhysicalExtruderMap {
+                index: index.unwrap_or(0),
+                value: value as i64,
+            })
+        }
+        Err(ConfigResolutionError::TypeMismatch { key, .. }) => {
+            let index = key
+                .split_once('[')
+                .and_then(|(_, rest)| rest.trim_end_matches(']').parse::<usize>().ok())
+                .unwrap_or(0);
+            Err(ResolutionError::InvalidPhysicalExtruderMap { index, value: -1 })
+        }
+        Err(other) => Err(ResolutionError::Application(other)),
+    }
 }
 
 /// Convert an authored axis length into a count.

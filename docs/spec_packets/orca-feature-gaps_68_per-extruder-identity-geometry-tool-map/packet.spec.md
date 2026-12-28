@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_68_per-extruder-identity-geometry-tool-map
-status: draft
+status: implemented
 ---
 
 # Per-extruder XY offset, physical tool-map emission, and `printer_extruder_id` reconciliation
@@ -204,3 +204,73 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log` (AGENTS.
 - `docs/config/host-keys.toml`: add `extruder_offset` and `physical_extruder_map` under `[host_runtime]` (verified by `host_runtime_keys_match_constants` in `crates/slicer-runtime/tests/unit/host_keys_doc_lock_tdd.rs`).
 - `docs/15_config_keys_reference.md`: regenerate via `cargo xtask gen-config-docs` and verify `cargo xtask gen-config-docs --check` exits `0`. Check: `rg -q 'extruder_offset' docs/15_config_keys_reference.md && rg -q 'physical_extruder_map' docs/15_config_keys_reference.md`
 - `docs/specs/orca-feature-gap/map.md` (orchestrator commit, outside concurrent authoring): record ticket `136` resolved, file the two Rule 9 deferral tickets from ticket `136`'s Answer, and cross-link `142`/`143`.
+
+## Implementation closure record (2026-12-28)
+
+Implemented on branch `pkt/68-per-extruder-identity-geometry-tool-map`.
+
+### Files changed
+
+- `crates/slicer-ir/src/resolved_config.rs`: added `extruder_offset` (`"string"`, default `"0x0"`, `VectorScope::Extruder`, `EXTRUDER_CAPABLE_SCOPES`) and `physical_extruder_map` (`"int-list"`, no default, `VectorScope::None`, `WHOLE_PRINT_ONLY_SCOPES`) rows to `HOST_RUNTIME_KEYS`; added `parse_extruder_offset_xy` and `parse_physical_extruder_map`; added the packet-68 schema/parser tests. Also caught up `omit_from_config_block_is_marked_on_the_declared_host_only_keys` with the already-declared packet-16 `support_interface_fill_holder` host-only key (a pre-existing roster miss exposed by running the res_config gate).
+- `crates/slicer-config/src/resolution.rs`: added `ResolutionError::InvalidExtruderOffset` and `ResolutionError::InvalidPhysicalExtruderMap`; validated authored `extruder_offset` in every applied delta and added `resolution::resolve_physical_extruder_map`.
+- `crates/slicer-gcode/src/emit.rs`: added `extruder_configs`/`filament_map` builder state on `DefaultGCodeEmitter`, `extruder_offset_for_tool`, offset subtraction on extrusion and travel XY moves (keeping unshifted model-space E), the mid-layer `ToolChange` continuity `Custom("Travel")` move, and the inter-object `next_start` shift.
+- `crates/slicer-gcode/src/serialize.rs`: added `physical_extruder_map`/`filament_map` builder state on `DefaultGCodeSerializer`, the `[]` / canonical `[0]` identity guards in `physical_extruder_for`, remapping on `ToolChange` and `Temperature`, and canonical comma joining for the `extruder_offset` `coPoints` list in `CONFIG_BLOCK`.
+- `crates/slicer-runtime/src/run.rs`: wired per-extruder configs + `filament_map` onto `DefaultGCodeEmitter`, and validated `physical_extruder_map` (emptied under an active IMEX plan so `ImexConfig::physical_tool_id` is never double-remapped) + `filament_map` onto `DefaultGCodeSerializer` in `run_slice_shared`.
+- Tests: `crates/slicer-ir/src/resolved_config.rs` (packet-68 unit tests), `crates/slicer-config/tests/{registry_census_tdd,scope_eligibility_tdd,scope_resolution_tdd,typed_scope_ingestion_tdd}.rs`, `crates/slicer-gcode/tests/{gcode_emit_tdd,by_object_emission_tdd}.rs`, `crates/slicer-runtime/tests/unit/host_keys_doc_lock_tdd.rs`, `crates/slicer-runtime/tests/integration/two_tier_tool_identity_run_path_tdd.rs`.
+- Docs: `docs/config/host-keys.toml` (two `[host_runtime]` rows) and regenerated `docs/15_config_keys_reference.md` (480 module keys, 84 host keys, 33 Orca deviations).
+
+### Deviations from the authored plan
+
+- **Rule 8 D4 uses `--physical-extruder-map=0,1` (not the plan's literal `1,0`)** because the H2D preset's own `filament_map = 2,1` makes `physical_extruder_map = 1,0` an algebraic identity for the physical wire pair; `0,1` is the non-identity map that exposes the swap on both engines.
+- **Rule 8 D2–D7 align the port to H2D's preset `filament_map = 2,1`** (`filament_map = ["2","1"]` in the port config; `--filament-map` is not a CLI-settable Orca option) and disable skirt/brim on both engines (`--skirt-loops=0 --brim-width=0`) so only the packet's offset/tool-map surface is measured.
+- **D7 sequential model swaps object extruder assignments** (object 1 extruder 2, object 2 extruder 1) so the incoming second object is the offset `12x-3` extruder under H2D's `filament_map = 2,1`; Orca requires the objects farther apart for sequential clearance (object 2 at x 200–220), and both engines emit the shifted inter-object travel to `(198, 93)`.
+- **Rule 8 D3 observation:** canonical `WipeTowerIntegration::post_process_wipe_tower_moves` inserts the extra `G1 X<tx-ox> Y<ty-oy>` continuity move at `[change_filament_gcode]` only on the prime-tower path; installed OrcaSlicer 2.5.1 emits no extra continuity move after a non-tower toolchange, while the port emits its explicit AC-3 `Custom("Travel")` continuity move after every offset-changing `ToolChange`. With prime tower enabled, Orca's post-`T0` travel differs between the offset run (`G1 X25.575 Y30.051`) and the equal-offset control (`G1 X31.04 Y27.051`), matching the canonical offset-aware tower postprocessing path.
+- **Rule 8 D4 observation:** live OrcaSlicer emits the `M104 T<physical>` preheat/pre-cooling lines through the physical map (D2 first `M104 T0 S196`, D4 `M104 T1 S196`) while its bare `T` commands remain filament-index driven (`GCodeWriter::toolchange` does not consult `physical_extruder_map`). The port applies the map to both `ToolChange` and `Temperature` per AC-4; the preheat `M104 T` injection gap is already tracked by Rule 9 issue `300` (`printer-notes-xl-m104-1-and-physical-extruder-map-preheat`) and recorded as a deferral candidate below.
+- **Rule 9 deferral drafts:** returned unnumbered below; no numbered issue files created on this branch, and `map.md` / `07_implementation_status.md` were left untouched.
+
+### Verification results (closing tree)
+
+- `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` — all exit 0 (48 lockfiles synced, 75 guests built, final check fresh). The synced guest lockfiles are included so `--check` stays exit 0 against the built guest artifacts.
+- `cargo xtask gen-config-docs` then `cargo xtask gen-config-docs --check` — exit 0 (`OK: doc 15 generated sections current (480 module keys, 84 host keys, 33 Orca deviation(s))`); `rg -q 'extruder_offset'` and `rg -q 'physical_extruder_map'` both match `docs/15_config_keys_reference.md`.
+- `cargo build --workspace` — exit 0.
+- `cargo check --workspace --all-targets` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (`0 violation(s) in 0 file(s)`).
+- `cargo xtask check-test-quality` — exit 0 (`0 finding(s) in 0 file(s)`).
+- `cargo xtask check-fmt` — exit 0 (`80 package(s) clean`).
+- `cargo test -p slicer-ir --lib -- resolved_config imex::tests` — 47 passed, 0 failed.
+- `cargo test -p slicer-config --test registry_census_tdd --test scope_eligibility_tdd --test typed_scope_ingestion_tdd --test scope_resolution_tdd` — 8 + 9 + 14 + 30 passed, 0 failed.
+- `cargo test -p slicer-gcode --test gcode_emit_tdd --test by_object_emission_tdd` — 22 + 51 passed, 0 failed.
+- `cargo test -p slicer-runtime --test unit -- host_keys_doc_lock_tdd` — 4 passed, 0 failed.
+- `cargo test -p slicer-runtime --test integration -- two_tier_tool_identity_run_path_tdd gcode_header_thumbnail_config_blocks_tdd` — 31 passed, 0 failed.
+
+### Rule 8 live differential
+
+- OrcaSlicer: installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`, G-code header `; generated by OrcaSlicer 2.5.1`.
+- Presets: `target/orca-vendor` (`Bambu Lab A1 0.4 nozzle.json`, `0.20mm Standard @BBL A1.json`, `Bambu PLA Basic @BBL A1.json` for D1/D5; `Bambu Lab H2D 0.4 nozzle.json`, `0.20mm Standard @BBL H2D.json`, two `Bambu PLA Basic @BBL H2D.json` filaments for D2–D4/D6/D7).
+- Models: `target/scratch/orca-diff-68/make_models.py` generates `cube20.stl` (20×20×10 mm), `two_tool.3mf` (object A x30–50 extruder 1, object B x130–150 extruder 2), `four_color.3mf` (four 10 mm cubes extruders 1–4), and `two_obj_seq.3mf` (object 1 x30–50 extruder 2, object 2 x200–220 extruder 1).
+- Driver/evidence: `target/scratch/orca-diff-68/run_diff68.py`, `diff68_results.json`, `run_output.txt`, per-case `out/<case>/plate_1.gcode` and `port/<case>.gcode`.
+- Orca command shape: `orca-slicer.exe --slice 0 --load-settings <machine>;<process> --load-filaments <filaments> --arrange 0 --enable-prime-tower=<0|1> --skirt-loops=0 --brim-width=0 --machine-start-gcode=START --machine-end-gcode=END --change-filament-gcode "T[next_filament_id]" [per-case overrides] --outputdir <dir> <model>`; D3 adds `--wipe-tower-x=30 --wipe-tower-y=30`.
+- Port command shape: `target/debug/pnp_cli.exe slice --model <model> --module-dir modules/core-modules --no-default-module-paths --config <per-case JSON> --output <out.gcode> --no-progress-events`, with matching `line_width = 0.42`, `initial_layer_line_width = 0.5`, `skirt_loops = 0`, `brim_width = 0`, and the case's offset/map keys.
+
+| Case | CLI / preset overrides | OrcaSlicer 2.5.1 | Port | Verdict |
+|---|---|---|---|---|
+| D1 default single extruder | A1 preset, `--extruder-offset=0x0`, unauthored map | `; extruder_offset = 0x0`; `; physical_extruder_map = 0` (preset default); no `T` lines; XY 100.21–119.79 × 80.21–99.79 (unshifted); zero continuity moves | `; extruder_offset = 0x0`; `physical_extruder_map` omitted (unauthored); no `T` lines; XY unshifted in port frame; zero continuity moves | Match on body parity points; CONFIG_BLOCK differs only in unauthored-map omission vs preset default |
+| D2 `extruder_offset = 0x0,12x-3` | H2D preset, `--physical-extruder-map=1,0`; port `filament_map = ["2","1"]`; zero-offset control `0x0,0x0` | tool-0 bbox shifts `(30.21–49.79, 80.21–99.79)` → `(18.21–37.79, 83.21–102.79)` = (-12, +3); tool-1 unchanged `(130.21–149.79, 80.21–99.79)`; total abs E unchanged 1416.105 | tool-0 bbox shifts `(30.21–49.79, 80.21–99.79)` → `(18.21–37.79, 83.21–102.79)` = (-12, +3); tool-1 unchanged; total abs E unchanged 1431.150 | Match (offset vector and E invariance exact within each engine) |
+| D3 mid-layer tool change continuity | D2 config; port layer path; Orca no-prime-tower path + prime-tower probe with `--enable-prime-tower=1 --wipe-tower-x=30 --wipe-tower-y=30` | No-prime-tower: `T1` followed by `M400`/`M104` toolchange block with no continuity move. Prime-tower offset run after `T0` emits `G1 X25.575 Y30.051` vs control `G1 X31.04 Y27.051` (offset-aware `post_process_wipe_tower_moves` branch) | After `T1` immediately emits `G0 X37.514 Y81.06 F7200` = last model XY `(37.514, 81.06)` (emitted `(25.514, 84.06)` under old `(12,-3)` offset) in the new `(0,0)` frame; `T0` followed by `G0 X118.21 Y83.21 F7200` = model `(130.21, 80.21)` minus new offset `(12,-3)`; zero-offset control `T1` followed directly by `;TYPE:Outer wall` (no continuity move) | Match on port AC-3; Orca's continuity branch is prime-tower-only (recorded observation) |
+| D4 `physical_extruder_map` remap | H2D preset, `--physical-extruder-map=0,1` vs D2 `1,0`; port `physical_extruder_map = ["0","1"]`, `filament_map = ["2","1"]` | `M104 T` preheat/pre-cool lines swap: D2 first `M104 T0 S196 N0`; D4 first `M104 T1 S196 N0` (and subsequent T targets swap); bare `T` lines unchanged (`T1`/`T0` stream) because `GCodeWriter::toolchange` is filament-index driven | T stream swaps: D2 first emitted change `T1` → D4 `T0`, next D2 `T0` → D4 `T1`; port serializer applies the map to `ToolChange` and `Temperature` | Match on physical map swap for `M104 T` (Orca) vs `T`/`Temperature` (port AC-4); T-line remap scope note and preheat `M104` gap recorded (Rule 9) |
+| D5 single-extruder 4-color AMS | A1 preset, 4 filaments, `--physical-extruder-map=0`; port `physical_extruder_map = ["0"]` | tool lines `T0,T1,T2,T3` (150 tool changes); no collapse; each cube unshifted at x 20/60/100/140 | tool lines `T0,T1,T2,T3` (150 tool changes); no collapse; each cube unshifted at x 20/60/100/140 | Match |
+| D6 CONFIG_BLOCK | D2 keys both authored on H2D (`extruder_offset=0x0,12x-3`, `physical_extruder_map=1,0`) | `; extruder_offset = 0x0,12x-3`; `; physical_extruder_map = 1,0`; `; filament_map = 2,1` | `; extruder_offset = 0x0,12x-3`; `; physical_extruder_map = 1,0`; `; filament_map = 2,1` | Match |
+| D7 2-object sequential with D2 offsets | H2D preset, `--print-sequence=by object`, `extruder_offset=0x0,12x-3`, `physical_extruder_map=1,0`; port matches | object 1 unshifted `(30.21–49.79, 80.21–99.79)`; object 2 shifted `(188.21–207.79, 83.21–102.79)`; inter-object travel `G1 X198 Y93 F60000` = bbox centre `(210, 90)` + (-12, +3) | object 1 (T1) unshifted `(30.21–49.79, 80.21–99.79)`; object 2 (T0) shifted `(188.21–207.79, 83.21–102.79)`; inter-object travel `G0 X198 Y93 F7200` | Match |
+
+Unrecorded divergences found: none beyond the recorded T-line/preheat-M104 and non-tower continuity scope notes above (both listed as Rule 9 candidates below). Disabling skirt/brim on both engines keeps unrelated first-layer skirt/brim tool-change ordering out of the D2–D7 measurements.
+
+### Rule 9 deferral drafts (unnumbered — orchestrator assigns IDs)
+
+1. **Shed `extruder_type`, `master_extruder_id`, and `printer_extruder_variant` to the multi-nozzle filament-grouping engine.** All three still lack their real slicing-pipeline consumers (`FilamentGroup.cpp::calc_group_by_kmedoids`, `ToolOrdering.cpp::build_filament_group_context` / `get_recommended_filament_maps`, `Print.cpp::get_filament_unprintable_flow`, `PrintConfig.cpp::extend_extruder_variant`, `GCode.cpp::WipeTowerIntegration::append_tcr` / `GCode::set_extruder`); cross-link fold candidates `142` (`extruder_ams_count`, `has_filament_switcher`) and `143` (`nozzle_volume_type`).
+2. **Reconcile `physical_extruder_map` scope on emitted `ToolChange` vs canonical `GCodeWriter::toolchange`.** Live Orca 2.5.1 leaves bare `T` commands filament-index driven and applies the physical map to `M104 T` preheat/pre-cool lines and wipe-tower `M104`/`M109`; the port remaps `ToolChange` and `Temperature` per packet AC-4. Decide whether to keep AC-4's wire-remap contract or move the T-remap to the `GCodeProcessor`-style consumer; overlaps existing Rule 9 issue `300`.
+3. **Port `GCodeProcessor`-style multi-extruder preheat/pre-cool `M104 T<physical>` injection.** Live Orca emits `M104 T<physical> S<temp> N0 ;Multi extruder pre cooling/pre heating` around tool changes driven by `GCodeProcessor.cpp::add_M104_lines`; the port currently emits no such injection; overlaps existing Rule 9 issue `300`.
+4. **Decide continuity-move scope on non-prime-tower toolchanges.** Canonical `WipeTowerIntegration::post_process_wipe_tower_moves` emits the offset-change continuity `G1` only inside the prime-tower path; the port emits its AC-3 `Custom("Travel")` continuity move for every offset-changing `ToolChange`. Confirm whether non-tower output should retain the extra move or gate it to wipe-tower toolchanges.
+5. **Port `GCode::gcode_to_point` inverse conversion** (already recorded in Scope out): canonical adds back the active extruder offset when reading G-code back into scaled model points; PnP has no inverse reader.
+6. **Belt-frame vs machine-frame ordering of `extruder_offset`** (already recorded in Scope out): `slicer_ir::belt::apply_to_gcode` runs after offset subtraction when `belt_printer = true`; standard non-belt prints are exact.
+7. **Physical-extruder placeholders and wipe-tower M104/M109 formatting outside this packet** (already recorded in Scope out): `machine-gcode-emit` `first_tools`/`first_filaments`/`curr_physical_extruder_id`/`most_used_physical_extruder_id`, `old_extruder_variant`/`new_extruder_variant`, `wrapping_detection_gcode`; `WipeTowerWriter::format_line_M104`/`format_line_M109` physical target formatting belongs to ticket `209`.

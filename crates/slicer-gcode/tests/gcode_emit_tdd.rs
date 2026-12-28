@@ -22,13 +22,16 @@
 //! Reference: docs/02_ir_schemas.md (IR 11 - GCodeIR), docs/04_host_scheduler.md (lines 778-810)
 //! OrcaSlicer reference: OrcaSlicerDocumented/src/libslic3r/GCodeWriter.cpp, GCodeProcessor.hpp
 
+use std::collections::BTreeMap;
+
 use slicer_gcode::{
     DefaultGCodeEmitter, DefaultGCodeSerializer, GCodeEmitError, GCodeEmitter, GCodeSerializer,
+    GcodeFlavor,
 };
 use slicer_ir::{
     ConfigValue, EntitySpeedProfile, ExtrusionPath3D, ExtrusionRole, GCodeCommand, GCodeIR,
     LayerCollectionIR, ObjectId, ObjectMesh, Point3WithWidth, PrintEntity, PrintMetadata,
-    RegionKey, ResolvedConfig, RetractMode, ToolChange, ZHop,
+    RegionKey, ResolvedConfig, RetractMode, ToolChange, TravelMove, ZHop,
 };
 use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
 use slicer_sdk::test_support::fixtures::print_entity_base;
@@ -3014,4 +3017,414 @@ fn second_layer_nozzle_temperature_multi_tool_used_only() {
         vec![(0, 215.0, false)],
         "only used tool 0 differs from its initial-layer temperature; tool 1 matches and unused tool 2 must not emit"
     );
+}
+
+// ============================================================================
+// Packet 68: extruder_offset emitter semantics
+// ============================================================================
+
+fn extruder_offset_config(offset: &str) -> ResolvedConfig {
+    let mut config = ResolvedConfig::default();
+    config.extensions.insert(
+        "extruder_offset".to_string(),
+        ConfigValue::String(offset.to_string()),
+    );
+    config
+}
+
+fn offset_emitter(tool_zero: &str, tool_one: &str, filament_map: Vec<u32>) -> DefaultGCodeEmitter {
+    DefaultGCodeEmitter::new("packet-68-offset-test".to_string())
+        .with_extruder_configs(BTreeMap::from([
+            (0, extruder_offset_config(tool_zero)),
+            (1, extruder_offset_config(tool_one)),
+        ]))
+        .with_filament_map(filament_map)
+}
+
+/// AC-2: a non-default extruder offset shifts every emitted XY move on the
+/// active mapped extruder, leaves pure-Z moves untouched, and keeps volumetric
+/// `e_delta` / `filament_used_mm` identical to a zero-offset control.
+#[test]
+fn extruder_offset_shifts_xy_and_preserves_e() {
+    let make_layer = || {
+        let mut tool_zero = print_entity_fixture_with_id(
+            vec![
+                point3_with_width(0.0, 0.0, 0.2),
+                point3_with_width(10.0, 0.0, 0.2),
+            ],
+            ExtrusionRole::OuterWall,
+            1,
+        );
+        tool_zero.tool_index = 0;
+        let mut tool_one = print_entity_fixture_with_id(
+            vec![
+                point3_with_width(20.0, 20.0, 0.2),
+                point3_with_width(30.0, 20.0, 0.2),
+            ],
+            ExtrusionRole::OuterWall,
+            2,
+        );
+        tool_one.tool_index = 1;
+        let mut layer = layer_collection_fixture(0, 0.2);
+        layer.ordered_entities = vec![tool_zero, tool_one];
+        layer.tool_changes = vec![ToolChange {
+            after_entity_index: 0,
+            from_tool: 0,
+            to_tool: 1,
+        }];
+        // exhaustive: the anchored-travel assertion pins every TravelMove field (axis, z, feedrate)
+        layer.travel_moves = vec![TravelMove {
+            entity_id: 2,
+            x: Some(25.0),
+            y: Some(20.0),
+            z: None,
+            f: Some(6000.0),
+        }];
+        layer.z_hops = vec![ZHop {
+            after_entity_index: 1,
+            hop_height: 0.5,
+        }];
+        layer
+    };
+
+    let offset_ir = offset_emitter("0x0", "18x-2.5", vec![0, 1])
+        .emit_gcode(&[make_layer()])
+        .expect("offset emission must succeed");
+    let control_ir = offset_emitter("0x0", "0x0", vec![0, 1])
+        .emit_gcode(&[make_layer()])
+        .expect("control emission must succeed");
+
+    // Every OuterWall path move is emitted in stream order. Tool-0 XY is
+    // unchanged; tool-1 XY is shifted by (-18.0, +2.5).
+    let path_moves: Vec<(f32, f32, f32)> = offset_ir
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Move {
+                x: Some(x),
+                y: Some(y),
+                z: Some(z),
+                role: ExtrusionRole::OuterWall,
+                ..
+            } => Some((*x, *y, *z)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        path_moves,
+        vec![
+            (0.0, 0.0, 0.2),
+            (10.0, 0.0, 0.2),
+            (2.0, 22.5, 0.2),
+            (12.0, 22.5, 0.2),
+        ],
+        "tool-0 stays at model XY; tool-1 shifts by (-18.0, +2.5)"
+    );
+
+    // The anchored travel after tool 1 is shifted too.
+    let shifted_travel = offset_ir.commands.iter().find_map(|command| match command {
+        GCodeCommand::Move {
+            x: Some(7.0),
+            y: Some(22.5),
+            z: None,
+            role: ExtrusionRole::Custom(role),
+            ..
+        } if role == "Travel" => Some((7.0_f32, 22.5_f32)),
+        _ => None,
+    });
+    assert_eq!(
+        shifted_travel,
+        Some((7.0, 22.5)),
+        "anchored travel on tool 1 shifts (25, 20) -> (25 - 18, 20 + 2.5)"
+    );
+
+    // Pure-Z hops keep x/y absent in both runs.
+    let pure_z = |ir: &GCodeIR| -> Vec<f32> {
+        ir.commands
+            .iter()
+            .filter_map(|command| match command {
+                GCodeCommand::Move {
+                    x: None,
+                    y: None,
+                    z: Some(z),
+                    ..
+                } => Some(*z),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(pure_z(&offset_ir), vec![0.7, 0.2]);
+    assert_eq!(pure_z(&offset_ir), pure_z(&control_ir));
+
+    let e_values = |ir: &GCodeIR| -> Vec<Option<f32>> {
+        ir.commands
+            .iter()
+            .filter_map(|command| match command {
+                GCodeCommand::Move {
+                    e,
+                    role: ExtrusionRole::OuterWall,
+                    ..
+                } => Some(*e),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        e_values(&offset_ir),
+        e_values(&control_ir),
+        "volumetric e comes from unshifted model-space distances"
+    );
+    assert_eq!(
+        offset_ir.metadata.filament_used_mm, control_ir.metadata.filament_used_mm,
+        "filament_used_mm must be invariant under extruder_offset"
+    );
+    assert!(
+        offset_ir
+            .metadata
+            .filament_used_mm
+            .iter()
+            .any(|used| *used > 0.0),
+        "the fixture must actually extrude filament for the invariant to be observable"
+    );
+}
+
+/// AC-3: a mid-layer tool change whose active offset changes emits a
+/// `Custom("Travel")` continuity move to the same model-space XY in the new
+/// offset frame immediately after the `ToolChange`; equal offsets emit none.
+#[test]
+fn extruder_offset_toolchange_continuity_move() {
+    let make_layer = || {
+        let mut tool_zero = print_entity_fixture_with_id(
+            vec![
+                point3_with_width(40.0, 40.0, 0.2),
+                point3_with_width(50.0, 40.0, 0.2),
+            ],
+            ExtrusionRole::OuterWall,
+            1,
+        );
+        tool_zero.tool_index = 0;
+        let mut tool_one = print_entity_fixture_with_id(
+            vec![
+                point3_with_width(60.0, 40.0, 0.2),
+                point3_with_width(70.0, 40.0, 0.2),
+            ],
+            ExtrusionRole::OuterWall,
+            2,
+        );
+        tool_one.tool_index = 1;
+        let mut layer = layer_collection_fixture(0, 0.2);
+        layer.ordered_entities = vec![tool_zero, tool_one];
+        layer.tool_changes = vec![ToolChange {
+            after_entity_index: 0,
+            from_tool: 0,
+            to_tool: 1,
+        }];
+        layer
+    };
+
+    let offset_ir = offset_emitter("0x0", "18x0", vec![0, 1])
+        .emit_gcode(&[make_layer()])
+        .expect("offset emission must succeed");
+    let tool_change_at = position_of(&offset_ir, |c| matches!(c, GCodeCommand::ToolChange { .. }))
+        .expect("a ToolChange must be emitted");
+    match &offset_ir.commands[tool_change_at + 1] {
+        GCodeCommand::Move {
+            x,
+            y,
+            z,
+            e,
+            f,
+            role,
+        } => {
+            assert_eq!(*x, Some(32.0), "50 - 18 = 32 in the new offset frame");
+            assert_eq!(*y, Some(40.0));
+            assert_eq!(*z, None);
+            assert_eq!(*e, None);
+            assert!(f.is_some(), "continuity move uses the travel feedrate");
+            assert_eq!(*role, ExtrusionRole::Custom("Travel".to_string()));
+        }
+        other => panic!("expected the continuity move immediately after ToolChange, got {other:?}"),
+    }
+
+    let control_ir = offset_emitter("0x0", "0x0", vec![0, 1])
+        .emit_gcode(&[make_layer()])
+        .expect("control emission must succeed");
+    let control_tool_change = position_of(&control_ir, |c| {
+        matches!(c, GCodeCommand::ToolChange { .. })
+    })
+    .expect("a ToolChange must be emitted in the control run");
+    assert!(
+        !matches!(
+            control_ir.commands[control_tool_change + 1],
+            GCodeCommand::Move {
+                z: None,
+                e: None,
+                ..
+            }
+        ),
+        "equal offsets must not emit a continuity move: next command is {:?}",
+        control_ir.commands[control_tool_change + 1]
+    );
+    let control_travel_xy = control_ir
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                GCodeCommand::Move {
+                    x: Some(_),
+                    y: Some(_),
+                    z: None,
+                    role: ExtrusionRole::Custom(role),
+                    ..
+                } if role == "Travel"
+            )
+        })
+        .count();
+    assert_eq!(
+        control_travel_xy, 0,
+        "the zero-offset control fixture has no travel moves at all"
+    );
+}
+
+// ============================================================================
+// Packet 68: physical_extruder_map serializer remapping
+// ============================================================================
+
+/// AC-4: `physical_extruder_map` remaps `ToolChange` and `Temperature` wire
+/// indices through `filament_map`, across Marlin M104/M109 and RepRapFirmware
+/// G10.
+#[test]
+fn physical_extruder_map_remaps_tool_and_temp() {
+    let commands = vec![
+        GCodeCommand::ToolChange {
+            after_entity_index: 0,
+            from: 0,
+            to: 0,
+        },
+        GCodeCommand::ToolChange {
+            after_entity_index: 0,
+            from: 0,
+            to: 1,
+        },
+        GCodeCommand::Temperature {
+            tool: 0,
+            celsius: 210.0,
+            wait: false,
+        },
+        GCodeCommand::Temperature {
+            tool: 1,
+            celsius: 230.0,
+            wait: true,
+        },
+    ];
+    let text = DefaultGCodeSerializer::new()
+        .with_physical_extruder_map(vec![1, 0])
+        .with_filament_map(vec![0, 1])
+        .serialize_gcode(&gcode_ir_fixture(commands.clone()))
+        .expect("serialization must succeed");
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    assert!(
+        lines.contains(&"T1"),
+        "logical tool 0 -> physical T1: {lines:?}"
+    );
+    assert!(
+        lines.contains(&"T0"),
+        "logical tool 1 -> physical T0: {lines:?}"
+    );
+    assert!(
+        lines.contains(&"M104 T1 S210"),
+        "Temperature tool 0 -> M104 T1 S210: {lines:?}"
+    );
+    assert!(
+        lines.contains(&"M109 T0 S230"),
+        "Temperature tool 1 -> M109 T0 S230: {lines:?}"
+    );
+
+    let rrf = DefaultGCodeSerializer::new()
+        .with_flavor(GcodeFlavor::RepRapFirmware)
+        .with_physical_extruder_map(vec![1, 0])
+        .with_filament_map(vec![0, 1])
+        .serialize_gcode(&gcode_ir_fixture(vec![GCodeCommand::Temperature {
+            tool: 0,
+            celsius: 210.0,
+            wait: false,
+        }]))
+        .expect("RepRapFirmware serialization must succeed");
+    assert!(
+        rrf.lines().any(|line| line.trim() == "G10 P1 S210"),
+        "RepRapFirmware temperature must use the physical P index: {rrf}"
+    );
+
+    // Multi-filament mapping: filament_map [0, 0, 1] with physical [1, 0]
+    // maps logical tools 0, 1 -> T1 and tool 2 -> T0.
+    let multi = DefaultGCodeSerializer::new()
+        .with_physical_extruder_map(vec![1, 0])
+        .with_filament_map(vec![0, 0, 1])
+        .serialize_gcode(&gcode_ir_fixture(vec![
+            GCodeCommand::ToolChange {
+                after_entity_index: 0,
+                from: 0,
+                to: 0,
+            },
+            GCodeCommand::ToolChange {
+                after_entity_index: 0,
+                from: 0,
+                to: 1,
+            },
+            GCodeCommand::ToolChange {
+                after_entity_index: 0,
+                from: 1,
+                to: 2,
+            },
+        ]))
+        .expect("multi-filament serialization must succeed");
+    let tool_lines: Vec<&str> = multi
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.strip_prefix('T')
+                .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+        })
+        .collect();
+    assert_eq!(
+        tool_lines,
+        vec!["T1", "T1", "T0"],
+        "filament_map chains tool -> logical extruder -> physical tool"
+    );
+}
+
+/// AC-5: the identity guards for unauthored `[]` and canonical single-extruder
+/// `[0]` preserve AMS `T0..T3` even when `filament_map` maps every tool to
+/// extruder 0.
+#[test]
+fn physical_extruder_map_default_keeps_ams_tools() {
+    let commands: Vec<GCodeCommand> = (0..=3)
+        .map(|to| GCodeCommand::ToolChange {
+            after_entity_index: 0,
+            from: 0,
+            to,
+        })
+        .collect();
+    for map in [Vec::new(), vec![0]] {
+        let text = DefaultGCodeSerializer::new()
+            .with_physical_extruder_map(map.clone())
+            .with_filament_map(vec![0, 0, 0, 0])
+            .serialize_gcode(&gcode_ir_fixture(commands.clone()))
+            .expect("serialization must succeed");
+        let tool_lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                line.strip_prefix('T').is_some_and(|rest| {
+                    !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+                })
+            })
+            .collect();
+        assert_eq!(
+            tool_lines,
+            vec!["T0", "T1", "T2", "T3"],
+            "physical_extruder_map {map:?} must be an identity no-op for AMS tools"
+        );
+    }
 }

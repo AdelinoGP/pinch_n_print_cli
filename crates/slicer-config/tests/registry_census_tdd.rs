@@ -275,9 +275,10 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 #[test]
 fn host_runtime_rows_are_exact() {
     // Base 50 (after deduplicating `support_type` into typed ResolvedConfig) +
-    // five packet-57 sequential-print keys + two ADR-0075 rows + three ADR-0076
-    // holder rows + two packet-11 alignment rows + two ticket-05 lifecycle rows = 64.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 64);
+    // five packet-57 sequential-print keys + two ADR-0075 rows + two packet-68
+    // extruder-identity rows + three ADR-0076 holder rows + two packet-11
+    // alignment rows + two ticket-05 lifecycle rows = 66.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 66);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -526,6 +527,9 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             // ADR-0075: per-extruder nozzle authority and the slot map.
             "nozzle_diameter",
             "filament_map",
+            // Packet 68: per-extruder XY geometry and logical -> physical tool map.
+            "extruder_offset",
+            "physical_extruder_map",
             // ADR-0076: internal-solid fill holder extension key.
             "internal_solid_fill_holder",
             // ADR-0076: holder-only traditional support base-fill selection.
@@ -626,6 +630,40 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
     assert_eq!(map.vector_scope, VectorScope::None);
     assert_eq!(
         map.denied_scopes,
+        [
+            "object",
+            "layer_range",
+            "modifier",
+            "paint_semantic",
+            "extruder",
+            "tool"
+        ]
+        .as_slice()
+    );
+
+    let extruder_offset = &HOST_RUNTIME_KEYS[57];
+    assert_eq!(extruder_offset.key, "extruder_offset");
+    assert_eq!(extruder_offset.field_type, "string");
+    assert_eq!(extruder_offset.scope, "printer");
+    assert_eq!(extruder_offset.default, Some("0x0"));
+    assert_eq!(extruder_offset.meta, HostKeyMeta::NONE);
+    assert!(!extruder_offset.selector);
+    assert_eq!(extruder_offset.vector_scope, VectorScope::Extruder);
+    assert_eq!(
+        extruder_offset.denied_scopes,
+        ["object", "layer_range", "modifier", "paint_semantic"].as_slice()
+    );
+
+    let physical_map = &HOST_RUNTIME_KEYS[58];
+    assert_eq!(physical_map.key, "physical_extruder_map");
+    assert_eq!(physical_map.field_type, "int-list");
+    assert_eq!(physical_map.scope, "printer");
+    assert_eq!(physical_map.default, None);
+    assert_eq!(physical_map.meta, HostKeyMeta::NONE);
+    assert!(!physical_map.selector);
+    assert_eq!(physical_map.vector_scope, VectorScope::None);
+    assert_eq!(
+        physical_map.denied_scopes,
         [
             "object",
             "layer_range",

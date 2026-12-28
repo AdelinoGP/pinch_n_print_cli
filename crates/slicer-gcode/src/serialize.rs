@@ -108,6 +108,13 @@ pub struct DefaultGCodeSerializer {
     compat_profile: CompatProfile,
     /// Explicit custom-role metadata merged with roles discovered in the IR.
     custom_roles: Vec<CustomRoleDefinition>,
+    /// Canonical 0-based logical-extruder -> physical-tool map
+    /// (`physical_extruder_map`). Empty or canonical single-extruder `[0]` is
+    /// an identity no-op.
+    physical_extruder_map: Vec<u32>,
+    /// Tool -> extruder map (`filament_map`, ADR-0075). Empty falls back to
+    /// `tool` itself when resolving `physical_extruder_map`.
+    filament_map: Vec<u32>,
 }
 
 impl DefaultGCodeSerializer {
@@ -139,7 +146,46 @@ impl DefaultGCodeSerializer {
             imex_mode_gcode: None,
             compat_profile: CompatProfile::Orca,
             custom_roles: Vec::new(),
+            physical_extruder_map: Vec::new(),
+            filament_map: Vec::new(),
         }
+    }
+
+    /// Attaches the canonical 0-based `physical_extruder_map` that maps logical
+    /// extruder ids to physical wire tool numbers.
+    pub fn with_physical_extruder_map(mut self, map: Vec<u32>) -> Self {
+        self.physical_extruder_map = map;
+        self
+    }
+
+    /// Attaches the tool -> extruder map (`filament_map`, ADR-0075).
+    pub fn with_filament_map(mut self, map: Vec<u32>) -> Self {
+        self.filament_map = map;
+        self
+    }
+
+    /// Map a logical tool index to its physical wire tool number.
+    ///
+    /// `[]` (unauthored) and canonical single-extruder `[0]` are identity
+    /// no-ops so a 4-colour AMS print never collapses `T1..T3` to `T0`.
+    /// Otherwise chains `filament_map[tool]` -> `physical_extruder_map[e]`,
+    /// matching `GCode::_do_export`'s `match_physical_extruder_for_each_filament`
+    /// and `GCodeProcessor.cpp`'s `real_tool`.
+    fn physical_extruder_for(&self, tool: u32) -> u32 {
+        if self.physical_extruder_map.is_empty()
+            || (self.physical_extruder_map.len() == 1 && self.physical_extruder_map[0] == 0)
+        {
+            return tool;
+        }
+        let logical_extruder = self
+            .filament_map
+            .get(tool as usize)
+            .copied()
+            .unwrap_or(tool);
+        self.physical_extruder_map
+            .get(logical_extruder as usize)
+            .copied()
+            .unwrap_or(logical_extruder)
     }
 
     /// Sets the IMEX mode activation G-code emitted once before
@@ -639,7 +685,15 @@ fn serialize_config_block_with_profile(
                             other => format!("{other:?}"),
                         })
                         .collect();
-                    parts.join(if all_numeric { "," } else { ";" })
+                    // Canonical `extruder_offset` is `coPoints`, whose
+                    // `ConfigOptionPoints::serialize` joins point strings with
+                    // commas (`0x0,18x0`), not the `coStrings` semicolon form.
+                    let separator = if all_numeric || key == "extruder_offset" {
+                        ","
+                    } else {
+                        ";"
+                    };
+                    parts.join(separator)
                 }
             };
             emit_config_kv(
@@ -1042,7 +1096,11 @@ impl DefaultGCodeSerializer {
                     celsius,
                     wait,
                 } => {
-                    output.push_str(&self.flavor.set_temperature(*tool, *celsius, *wait));
+                    output.push_str(&self.flavor.set_temperature(
+                        self.physical_extruder_for(*tool),
+                        *celsius,
+                        *wait,
+                    ));
                 }
                 GCodeCommand::ToolChange { to, .. } => {
                     // Wayfinder ticket 50 (P43): manual-filament-change mode
@@ -1053,7 +1111,7 @@ impl DefaultGCodeSerializer {
                         output.push_str("; MANUAL_TOOL_CHANGE ");
                     }
                     output.push('T');
-                    push_u64_digits(output, *to as u64);
+                    push_u64_digits(output, self.physical_extruder_for(*to) as u64);
                     output.push('\n');
                 }
                 GCodeCommand::Comment { text } => {

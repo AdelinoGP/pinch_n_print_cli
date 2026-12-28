@@ -2821,3 +2821,65 @@ fn second_layer_temperature_resets_per_object() {
         "each object's own stream must carry exactly one Temperature command"
     );
 }
+
+/// AC-3 (packet 68): in a two-object sequential print whose second object uses
+/// tool 1 with offset `10x5`, the inter-object `next_start` XY travel shifts by
+/// `(-10.0, -5.0)`.
+#[test]
+fn extruder_offset_shifts_inter_object_travel() {
+    fn offset_config(offset: &str) -> ResolvedConfig {
+        let mut config = ResolvedConfig::default();
+        config.extensions.insert(
+            "extruder_offset".to_string(),
+            ConfigValue::String(offset.to_string()),
+        );
+        config
+    }
+
+    let objects = vec![
+        object_with_mesh(
+            OBJECT_A,
+            mesh_box(0.0, 0.0, 20.0, 20.0),
+            Transform3d { matrix: [0.0; 16] },
+        ),
+        object_with_mesh(
+            OBJECT_B,
+            mesh_box(100.0, 0.0, 120.0, 20.0),
+            Transform3d { matrix: [0.0; 16] },
+        ),
+    ];
+    let rows = transition_rows(1);
+
+    let travel_to_object_b = |tool_one_offset: &str| -> (f32, f32) {
+        let emitter = emitter_with_config(transition_config("by object"))
+            .with_extruder_configs(std::collections::BTreeMap::from([
+                (0, offset_config("0x0")),
+                (1, offset_config(tool_one_offset)),
+            ]))
+            .with_filament_map(vec![0, 1]);
+        let gcode = emitter
+            .emit_gcode_for(&rows, &objects)
+            .expect("by-object emission must succeed");
+        let block = block_before(&gcode.commands, ";OBJECT:obj-b", 3);
+        match &block[2] {
+            GCodeCommand::Move {
+                x: Some(x),
+                y: Some(y),
+                z: None,
+                ..
+            } => (*x, *y),
+            other => panic!("expected the inter-object XY travel as block[2], got {other:?}"),
+        }
+    };
+
+    assert_eq!(
+        travel_to_object_b("0x0"),
+        (110.0, 10.0),
+        "control: the incoming object's placed bbox centre"
+    );
+    assert_eq!(
+        travel_to_object_b("10x5"),
+        (100.0, 5.0),
+        "the next_start travel is shifted by the incoming tool's (-10, -5) offset"
+    );
+}

@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use slicer_config::{
-    assemble_registry, query_z_grid, resolve_scope_stack, resolve_tool_topology, ConfigIngestor,
-    ConfigSchemaRegistry, ConfigScope, ExpansionContext, HostChannels, LayerConfigRange,
-    ModuleDeclaration, ResolutionError, ResolutionTarget, ResolvedObjectLayerConfig, ScopeDelta,
-    ScopedConfig,
+    assemble_registry, query_z_grid, resolution::resolve_physical_extruder_map,
+    resolve_scope_stack, resolve_tool_topology, ConfigIngestor, ConfigSchemaRegistry, ConfigScope,
+    ExpansionContext, HostChannels, LayerConfigRange, ModuleDeclaration, ResolutionError,
+    ResolutionTarget, ResolvedObjectLayerConfig, ScopeDelta, ScopedConfig,
 };
 use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
 use slicer_ir::{ConfigResolutionError, ConfigValue};
@@ -784,5 +784,231 @@ fn invalid_filament_map_is_fatal() {
             value: 0,
             extruder_count: 2,
         })
+    );
+}
+
+/// AC-N1 (packet 68): malformed `extruder_offset` values in Global or
+/// Extruder(e) deltas are fatal, naming the scope and raw value; object-scoped
+/// statements are denied; valid `"XxY"` values resolve into the extension.
+#[test]
+fn invalid_extruder_offset_is_fatal() {
+    let registry = registry();
+
+    for malformed in ["18", "18x0x5", "NaNx0", "axb"] {
+        let global = ScopedConfig {
+            deltas: BTreeMap::from([(
+                ConfigScope::Global,
+                delta([("extruder_offset", ConfigValue::String(malformed.to_owned()))]),
+            )]),
+            ..ScopedConfig::default()
+        };
+        let error = resolve_scope_stack(
+            &registry,
+            &global,
+            &ResolutionTarget::default(),
+            &expansion(),
+        )
+        .expect_err("malformed global extruder_offset must be fatal");
+        assert_eq!(
+            error,
+            ResolutionError::InvalidExtruderOffset {
+                scope: ConfigScope::Global,
+                value: malformed.to_owned(),
+            }
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("global") && message.contains(malformed),
+            "the error must name the scope and raw value, got: {message}"
+        );
+
+        let extruder = ScopedConfig {
+            deltas: BTreeMap::from([(
+                ConfigScope::Extruder(1),
+                delta([("extruder_offset", ConfigValue::String(malformed.to_owned()))]),
+            )]),
+            ..ScopedConfig::default()
+        };
+        let error = resolve_scope_stack(
+            &registry,
+            &extruder,
+            &ResolutionTarget {
+                extruder_index: Some(1),
+                ..ResolutionTarget::default()
+            },
+            &expansion(),
+        )
+        .expect_err("malformed extruder-scoped extruder_offset must be fatal");
+        assert_eq!(
+            error,
+            ResolutionError::InvalidExtruderOffset {
+                scope: ConfigScope::Extruder(1),
+                value: malformed.to_owned(),
+            }
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("extruder") && message.contains(malformed),
+            "the error must name the scope and raw value, got: {message}"
+        );
+    }
+
+    let object = ScopedConfig {
+        deltas: BTreeMap::from([(
+            ConfigScope::Object("obj1".to_owned()),
+            delta([("extruder_offset", ConfigValue::String("1x0".to_owned()))]),
+        )]),
+        ..ScopedConfig::default()
+    };
+    assert_eq!(
+        resolve_scope_stack(
+            &registry,
+            &object,
+            &ResolutionTarget {
+                object_id: "obj1".to_owned(),
+                ..ResolutionTarget::default()
+            },
+            &expansion(),
+        ),
+        Err(ResolutionError::ScopeDenied {
+            key: "extruder_offset".to_owned(),
+            scope: ConfigScope::Object("obj1".to_owned()),
+        })
+    );
+
+    let valid = ScopedConfig {
+        deltas: BTreeMap::from([
+            (
+                ConfigScope::Global,
+                delta([("extruder_offset", ConfigValue::String("0x0".to_owned()))]),
+            ),
+            (
+                ConfigScope::Extruder(1),
+                delta([(
+                    "extruder_offset",
+                    ConfigValue::String("-2.5x1.25".to_owned()),
+                )]),
+            ),
+        ]),
+        ..ScopedConfig::default()
+    };
+    let resolved = resolve_scope_stack(
+        &registry,
+        &valid,
+        &ResolutionTarget {
+            extruder_index: Some(1),
+            ..ResolutionTarget::default()
+        },
+        &expansion(),
+    )
+    .expect("valid explicit scoped extruder_offset must resolve");
+    assert_eq!(
+        resolved.extensions.get("extruder_offset"),
+        Some(&ConfigValue::String("-2.5x1.25".to_owned()))
+    );
+}
+
+/// AC-N2 (packet 68): negative, non-integer, and non-list
+/// `physical_extruder_map` values fail fatally; a scoped statement is denied.
+#[test]
+fn invalid_physical_extruder_map_is_fatal() {
+    let registry = registry();
+
+    let negative = ScopedConfig {
+        deltas: BTreeMap::from([(
+            ConfigScope::Global,
+            delta([(
+                "physical_extruder_map",
+                ConfigValue::List(vec![ConfigValue::Int(-1), ConfigValue::Int(0)]),
+            )]),
+        )]),
+        ..ScopedConfig::default()
+    };
+    let error = resolve_physical_extruder_map(&negative)
+        .expect_err("negative physical_extruder_map entry must be fatal");
+    assert_eq!(
+        error,
+        ResolutionError::InvalidPhysicalExtruderMap {
+            index: 0,
+            value: -1,
+        }
+    );
+    assert!(
+        error.to_string().contains("physical_extruder_map") && error.to_string().contains("-1"),
+        "the error must name the key and offending value, got: {error}"
+    );
+
+    let non_integer_string = ScopedConfig {
+        deltas: BTreeMap::from([(
+            ConfigScope::Global,
+            delta([(
+                "physical_extruder_map",
+                ConfigValue::List(vec![ConfigValue::String("abc".to_owned())]),
+            )]),
+        )]),
+        ..ScopedConfig::default()
+    };
+    assert!(matches!(
+        resolve_physical_extruder_map(&non_integer_string),
+        Err(ResolutionError::InvalidPhysicalExtruderMap { index: 0, .. })
+    ));
+
+    let non_list = ScopedConfig {
+        deltas: BTreeMap::from([(
+            ConfigScope::Global,
+            delta([(
+                "physical_extruder_map",
+                ConfigValue::String("1,0".to_owned()),
+            )]),
+        )]),
+        ..ScopedConfig::default()
+    };
+    assert!(matches!(
+        resolve_physical_extruder_map(&non_list),
+        Err(ResolutionError::InvalidPhysicalExtruderMap { index: 0, .. })
+    ));
+
+    let scoped = ScopedConfig {
+        deltas: BTreeMap::from([(
+            ConfigScope::Extruder(0),
+            delta([(
+                "physical_extruder_map",
+                ConfigValue::List(vec![ConfigValue::Int(0)]),
+            )]),
+        )]),
+        ..ScopedConfig::default()
+    };
+    assert_eq!(
+        resolve_scope_stack(
+            &registry,
+            &scoped,
+            &ResolutionTarget {
+                extruder_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+            &expansion(),
+        ),
+        Err(ResolutionError::ScopeDenied {
+            key: "physical_extruder_map".to_owned(),
+            scope: ConfigScope::Extruder(0),
+        })
+    );
+
+    let valid = ScopedConfig {
+        deltas: BTreeMap::from([(
+            ConfigScope::Global,
+            delta([("physical_extruder_map", string_vector(&["1", "0"]))]),
+        )]),
+        ..ScopedConfig::default()
+    };
+    assert_eq!(
+        resolve_physical_extruder_map(&valid),
+        Ok(vec![1, 0]),
+        "numeric string entries are accepted, matching the canonical coInts wire"
+    );
+    assert_eq!(
+        resolve_physical_extruder_map(&ScopedConfig::default()),
+        Ok(Vec::new()),
+        "an unauthored map is the empty identity"
     );
 }

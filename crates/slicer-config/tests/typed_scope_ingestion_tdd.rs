@@ -1441,3 +1441,47 @@ fn empty_vector_scope_array_warns_and_unsets() {
     assert_eq!(outcome.scoped.observed_tool_vector_len, 0);
     assert_eq!(outcome.scoped.observed_extruder_vector_len, 0);
 }
+
+/// AC-1 (packet 68): `extruder_offset` is declared as a per-extruder
+/// `vector_scope` key, so tolerant ingestion explodes the canonical
+/// `coPoints` array `["0x0", "18x-2.5"]` with element 0 global and element 1
+/// on `Extruder(1)`.
+#[test]
+fn extruder_offset_explodes_per_extruder() {
+    let registry = real_registry();
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    ingestor
+        .ingest_flat(&HashMap::from([(
+            "extruder_offset".to_owned(),
+            vector(&["0x0", "18x-2.5"]),
+        )]))
+        .expect("tolerant ingestion must explode the canonical extruder_offset array");
+    let outcome = ingestor.finish();
+
+    let global = &outcome
+        .scoped
+        .global()
+        .expect("element 0 lands in the global delta")
+        .values;
+    assert_eq!(
+        global.get("extruder_offset"),
+        Some(&ConfigValue::String("0x0".to_owned())),
+        "element 0 is the print-wide default, not an Extruder(0) override"
+    );
+    let extruder_one = &outcome
+        .scoped
+        .delta(&ConfigScope::Extruder(1))
+        .expect("element 1 explodes onto Extruder(1)")
+        .values;
+    assert_eq!(
+        extruder_one.get("extruder_offset"),
+        Some(&ConfigValue::String("18x-2.5".to_owned()))
+    );
+    assert_eq!(outcome.scoped.delta(&ConfigScope::Extruder(0)), None);
+    assert_eq!(outcome.scoped.observed_extruder_vector_len, 2);
+    assert!(
+        outcome.warnings.is_empty(),
+        "a clean explosion raises no warning, got {:?}",
+        outcome.warnings
+    );
+}
