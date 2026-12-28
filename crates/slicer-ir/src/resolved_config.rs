@@ -4967,6 +4967,26 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_48 (`_48(b)`): counterbore hole bridging
+    // (`PrintConfigDef::init_fff_params`, canonical coEnum default
+    // `chbNone`). Carried in `ResolvedConfig::extensions` so `RegionMapIR`'s
+    // postcard layout stays unchanged; consumed by `PrePass::ShellClassification`.
+    HostRuntimeKey {
+        key: "counterbore_hole_bridging",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some("none"),
+        meta: HostKeyMeta {
+            display: Some("Bridge counterbore holes"),
+            group: Some("Quality"),
+            values: &["none", "partiallybridge", "sacrificiallayer"],
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and

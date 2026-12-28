@@ -372,8 +372,9 @@ fn host_runtime_rows_are_exact() {
     // twelve packet-35 acceleration keys + nine packet-38 per-role/travel XY
     // jerk and first-layer JD rows + four packet-74 ZAA rows + eight packet-22
     // retraction/restart/lift/cut-placeholder rows + five packet-25 spiral-vase
-    // rows + four packet-24 G-code output-mode rows = 166.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 166);
+    // rows + four packet-24 G-code output-mode rows + one packet-48
+    // counterbore-hole-bridging row = 167.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 167);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -754,6 +755,8 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "gcode_label_objects",
             "gcode_comments",
             "gcode_skip_config_block",
+            // Packet orca-feature-gaps_48 (`_48(b)`): counterbore hole bridging.
+            "counterbore_hole_bridging",
         ]
     );
 

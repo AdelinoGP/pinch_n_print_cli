@@ -2,6 +2,9 @@
 pub mod bridge_over_infill;
 /// Conical overhang slice-transform kernel (ungated for wasm32 guests).
 pub mod conical_overhang;
+/// Counterbore hole bridging (`PerimeterGenerator::process_no_bridge`).
+#[cfg(feature = "host-algos")]
+pub mod counterbore_bridge;
 /// Mesh analysis utilities.
 #[cfg(feature = "host-algos")]
 pub mod mesh_analysis;

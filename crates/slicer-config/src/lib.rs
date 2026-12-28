@@ -1402,3 +1402,107 @@ pub fn assemble_registry(
         warnings,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// Packet 48 (`_48(b)`) AC-1: `counterbore_hole_bridging` is declared in
+    /// `HOST_RUNTIME_KEYS` as a string-backed enum (canonical default `"none"`,
+    /// object-capable), reconciles through `assemble_registry`, and seeds/resolves
+    /// through `resolve_scope_stack` without a `ResolvedConfig` struct field.
+    #[test]
+    fn host_runtime_keys_counterbore_hole_bridging_reconciles() {
+        let row = HOST_RUNTIME_KEYS
+            .iter()
+            .find(|row| row.key == "counterbore_hole_bridging")
+            .expect("HOST_RUNTIME_KEYS must declare counterbore_hole_bridging");
+        assert_eq!(row.field_type, "string");
+        assert_eq!(row.scope, SCOPE_PRINT);
+        assert_eq!(row.default, Some("none"));
+        assert!(!row.selector);
+        assert!(row.denied_scopes.is_empty(), "must be object-capable");
+        assert_eq!(row.vector_scope, VectorScope::None);
+        assert_eq!(
+            row.meta.values,
+            ["none", "partiallybridge", "sacrificiallayer"]
+        );
+        assert_eq!(row.meta.wire_type, Some("enum"));
+
+        let outcome = assemble_registry(&[], &HostChannels::from_live())
+            .expect("live channel registry must assemble");
+        let warnings: Vec<_> = outcome
+            .warnings
+            .iter()
+            .filter(|warning| {
+                matches!(
+                    warning,
+                    RegistryWarning::ModuleDefaultForHostKey { key, .. }
+                        if key == "counterbore_hole_bridging"
+                )
+            })
+            .collect();
+        assert!(
+            warnings.is_empty(),
+            "host key must not trigger ModuleDefaultForHostKey: {warnings:?}"
+        );
+        let entry = outcome
+            .registry
+            .entry("counterbore_hole_bridging")
+            .expect("counterbore_hole_bridging registered");
+        assert_eq!(entry.field_type, "enum");
+        assert_eq!(entry.default.as_deref(), Some("none"));
+        assert_eq!(
+            entry.values,
+            Some(vec![
+                "none".to_owned(),
+                "partiallybridge".to_owned(),
+                "sacrificiallayer".to_owned(),
+            ])
+        );
+        assert!(entry.denied_scopes.is_empty());
+        assert_eq!(entry.vector_scope, VectorScope::None);
+
+        // Registry default seeds `"none"`; an object-scoped override wins.
+        let target = resolution::ResolutionTarget {
+            object_id: "obj".to_owned(),
+            ..resolution::ResolutionTarget::default()
+        };
+        let scoped_default = ScopedConfig::default();
+        let resolved = resolve_scope_stack(
+            &outcome.registry,
+            &scoped_default,
+            &target,
+            &ExpansionContext::default(),
+        )
+        .expect("default resolution");
+        assert_eq!(
+            resolved.extensions.get("counterbore_hole_bridging"),
+            Some(&ConfigValue::String("none".to_owned()))
+        );
+
+        let mut ingestor = ConfigIngestor::tolerant(&outcome.registry);
+        ingestor
+            .ingest_delta(
+                ConfigScope::Object("obj".to_owned()),
+                &HashMap::from([(
+                    "counterbore_hole_bridging".to_owned(),
+                    ConfigValue::String("sacrificiallayer".to_owned()),
+                )]),
+            )
+            .expect("object override ingestion");
+        let scoped = ingestor.finish().scoped;
+        let resolved = resolve_scope_stack(
+            &outcome.registry,
+            &scoped,
+            &target,
+            &ExpansionContext::default(),
+        )
+        .expect("object override resolution");
+        assert_eq!(
+            resolved.extensions.get("counterbore_hole_bridging"),
+            Some(&ConfigValue::String("sacrificiallayer".to_owned()))
+        );
+    }
+}
