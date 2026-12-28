@@ -1,6 +1,7 @@
 package slicer:prepass-slice-postprocess@1.0.0;
 
 interface slice-postprocess-types {
+    use slicer:config/config-types.{config-view};
     use slicer:ir-handles/ir-handles@1.0.0.{paint-value};
     use slicer:types/geometry.{ex-polygon};
 
@@ -43,6 +44,11 @@ interface slice-postprocess-types {
 
     resource slice-postprocess-view {
         regions: func() -> list<slice-region>;
+        /// Per-region config resolved through `RegionMapIR::config_for`
+        /// (`ConfigScope::Object` / `resolve_scope_stack`), filtered to the
+        /// invoking module's declared config keys. Unknown region identities
+        /// answer `none` rather than falling back to another region's config.
+        region-config: func(key: region-key) -> option<config-view>;
     }
 }
 

@@ -1225,6 +1225,10 @@ pub struct SlicePostprocessOutputData;
 pub struct SlicePostprocessViewData {
     /// Every committed region of the whole print, projected from `SliceIR`.
     pub regions: Vec<prepass_slice_postprocess::SliceRegion>,
+    /// Per-region config views keyed by exact source `RegionKey`, projected
+    /// from `RegionMapIR::config_for` and filtered to the invoking module's
+    /// declared config keys. Unknown keys answer `None`.
+    pub region_configs: std::collections::BTreeMap<slicer_ir::RegionKey, slicer_ir::ConfigView>,
 }
 /// Table-entry tag for the `support-geometry-output` builder resource.
 ///
@@ -5952,6 +5956,38 @@ mod prepass_impls {
             self.runtime_reads.push(String::from("SliceIR"));
             let typed: Resource<SlicePostprocessViewData> = Resource::new_own(self_.rep());
             Ok(self.table.get(&typed)?.regions.clone())
+        }
+
+        fn region_config(
+            &mut self,
+            self_: Resource<pspp::SlicePostprocessView>,
+            key: pspp::RegionKey,
+        ) -> wasmtime::Result<Option<Resource<ConfigViewData>>> {
+            self.runtime_reads.push(String::from("SliceIR.config"));
+            let ir_key = match parse_canonical_region_id(&key.region_id) {
+                Ok(region_id) => slicer_ir::RegionKey {
+                    global_layer_index: key.global_layer_index,
+                    object_id: key.object_id.clone(),
+                    region_id,
+                    variant_chain: key
+                        .variant_chain
+                        .iter()
+                        .map(|(semantic, value)| {
+                            (
+                                semantic.clone(),
+                                crate::marshal::leaf::convert_paint_value(value),
+                            )
+                        })
+                        .collect(),
+                },
+                Err(_) => return Ok(None),
+            };
+            let typed: Resource<SlicePostprocessViewData> = Resource::new_own(self_.rep());
+            let config = self.table.get(&typed)?.region_configs.get(&ir_key).cloned();
+            match config {
+                Some(view) => Ok(Some(self.push_config_view(config_view_to_data(&view))?)),
+                None => Ok(None),
+            }
         }
 
         fn drop(&mut self, rep: Resource<pspp::SlicePostprocessView>) -> wasmtime::Result<()> {

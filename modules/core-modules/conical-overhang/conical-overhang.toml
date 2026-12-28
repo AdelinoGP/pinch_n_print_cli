@@ -1,0 +1,61 @@
+[module]
+id           = "com.core.conical-overhang"
+version      = "0.1.0"
+display-name = "Conical Overhang"
+description  = "Make overhangs printable by extending lower layers along a conical slope (canonical PrintObject::apply_conical_overhang)"
+author       = "modular-slicer"
+license      = "MIT"
+priority     = 100
+
+[stage]
+id = "PrePass::SliceTransform"
+
+[ir-access]
+reads  = ["SliceIR"]
+writes = ["SliceIR"]
+
+[claims]
+holds    = []
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+after             = []
+before            = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema.make_overhang_printable]
+type    = "bool"
+default = false
+display = "Make Overhangs Printable"
+description = "Modify geometry to print overhangs without support material."
+group   = "Quality"
+# PrintObjectConfig key: object scope only, narrower scopes denied.
+denied_scopes = ["layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.make_overhang_printable_angle]
+type    = "float"
+default = 55.0
+unit    = "deg"
+display = "Make Overhangs Printable - Maximum Angle"
+description = "Maximum overhang angle made printable; 90 leaves the model unchanged."
+group   = "Quality"
+# Canonical PrintConfigDef min/max are GUI hints only (ticket 113 precedent);
+# the live kernel behaviour is the exact == 90.0 early return.
+denied_scopes = ["layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.make_overhang_printable_hole_size]
+type    = "float"
+default = 0.0
+unit    = "mm2"
+display = "Make Overhangs Printable - Hole Area"
+description = "Maximum area of a covered base hole before conical material fills it; 0 fills all holes."
+group   = "Quality"
+denied_scopes = ["layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[hints]
+estimated-ms-per-layer = 5
+layer-parallel-safe    = false

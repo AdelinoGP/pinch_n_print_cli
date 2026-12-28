@@ -180,6 +180,9 @@ is the authoritative catalog of their defaults and ranges.
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `concentric-infill` |
 | `seam_gap` | float_or_percent | `"10%"` | >= 0.0 | base `nozzle_diameter` | `concentric-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `concentric-infill` |
+| `make_overhang_printable` | bool | `false` | — | — | `conical-overhang` |
+| `make_overhang_printable_angle` | float | `55.0` | — | — | `conical-overhang` |
+| `make_overhang_printable_hole_size` | float | `0.0` | — | — | `conical-overhang` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `crosshatch-infill` |
 | `fill_multiline` | int | `1` | [1.0, 10.0] | — | `crosshatch-infill` |
 | `infill_direction` | float | `—` | [0.0, 360.0] | — | `crosshatch-infill` |
