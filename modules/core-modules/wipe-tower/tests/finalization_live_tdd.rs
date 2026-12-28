@@ -778,3 +778,62 @@ fn flush_into_objects_floor_survives_the_row_count_fix() {
         expected_total - emitted
     );
 }
+
+/// Packet 04 AC-N2: with `enable_prime_tower = false` and all seven geometry
+/// keys at non-default values, `run_finalization` emits zero entities and
+/// raises zero bed errors (the enable gate returns before planning/validation).
+#[test]
+fn p04_enable_gate_silences_all_geometry_keys_and_bed_errors() {
+    let tiny_bed = ConfigValue::List(vec![
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(50.0),
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(50.0),
+        ConfigValue::Float(50.0),
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(50.0),
+    ]);
+    let wt = wipe_tower_from(&[
+        ("enable_prime_tower", ConfigValue::Bool(false)),
+        ("wipe_tower_x", ConfigValue::Float(300.0)),
+        ("wipe_tower_y", ConfigValue::Float(300.0)),
+        (
+            "wipe_tower_wall_type",
+            ConfigValue::String("cone".to_string()),
+        ),
+        ("wipe_tower_cone_angle", ConfigValue::Float(75.0)),
+        ("wipe_tower_rib_width", ConfigValue::Float(40.0)),
+        ("wipe_tower_extra_rib_length", ConfigValue::Float(100.0)),
+        ("wipe_tower_fillet_wall", ConfigValue::Bool(false)),
+        ("wipe_tower_rotation_angle", ConfigValue::Float(45.0)),
+        (
+            "wipe_tower_extra_flow",
+            ConfigValue::String("250%".to_string()),
+        ),
+        ("printable_area", tiny_bed),
+    ]);
+    let layer = make_layer(0, 0.2, vec![tool_change(0, 0, 1)]);
+    let views = vec![LayerCollectionView::new(layer)];
+    let config = config_with(&[]);
+    let mut output = FinalizationOutputBuilder::new();
+    wt.run_finalization(&views, &mut output, &config)
+        .expect("disabled tower must not raise bed or geometry errors");
+    assert_eq!(
+        output.priority_pushes().count(),
+        0,
+        "disabled tower must emit zero body pushes"
+    );
+    assert!(
+        wipe_tower_inserts_total(&output).is_empty(),
+        "disabled tower must emit zero purge inserts"
+    );
+    assert_eq!(
+        output
+            .merge_ops()
+            .filter(|op| matches!(op, MergeOp::InsertEntityAt { .. }))
+            .count(),
+        0,
+        "disabled tower must emit zero merge-op inserts"
+    );
+}

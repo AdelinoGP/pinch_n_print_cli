@@ -477,6 +477,12 @@ fn packet20_config(extras: &[(&str, ConfigValue)]) -> ConfigView {
         ("line_width".to_string(), ConfigValue::Float(0.4)),
         ("retract_length".to_string(), ConfigValue::Float(2.0)),
         ("layer_height".to_string(), ConfigValue::Float(0.2)),
+        // Isolate packet-20 brim/body counts from packet 04's canonical
+        // default `rib` wall shape.
+        (
+            "wipe_tower_wall_type".to_string(),
+            ConfigValue::String("rectangle".to_string()),
+        ),
         (
             "printable_area".to_string(),
             ConfigValue::List(vec![
@@ -1514,5 +1520,102 @@ fn belt_printer_early_return_and_clips_new_interface_entities() {
             .iter()
             .all(|(_, _, path, _, _)| !matches!(path.role, ExtrusionRole::Ironing)),
         "the below-floor ironing row must be removed by clipping"
+    );
+}
+
+/// Packet 04 AC-9: `wipe_tower_extra_flow = "200%"` makes scan-line points
+/// carry `width = 2.0 * line_width` and `flow_factor = 2.0`, halves the scan
+/// row count for a fixed purge volume (`75 mm^3 -> 16 rows at 100%`, `8 rows
+/// at 200%`), doubles the scan pitch, leaves travel `flow_factor = 0.0`, and
+/// keeps `rows * effective_width` constant (`16 * 0.4 == 8 * 0.8`), matching
+/// canonical `WipeTower2::get_wipe_depth` / `toolchange_Wipe`.
+#[test]
+fn extra_flow_scales_width_flow_pitch_and_halves_row_count() {
+    let layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+    let run_with_flow = |flow: &str| -> Vec<(u32, u32, ExtrusionPath3D, u32, RegionKey)> {
+        let cfg = packet03_config(&[
+            ("prime_volume", ConfigValue::Float(75.0)),
+            (
+                "wipe_tower_extra_flow",
+                ConfigValue::String(flow.to_string()),
+            ),
+        ]);
+        let tower = WipeTower::from_config(&cfg).expect("extra flow config");
+        run_live_all(&tower, &layers, &cfg)
+    };
+    let inserts_100 = run_with_flow("100%");
+    let inserts_200 = run_with_flow("200%");
+
+    let rows_for =
+        |inserts: &[(u32, u32, ExtrusionPath3D, u32, RegionKey)]| -> Vec<ExtrusionPath3D> {
+            inserts
+                .iter()
+                .filter(|(_, _, path, _, _)| {
+                    matches!(path.role, ExtrusionRole::WipeTower)
+                        && path.points.len() == 2
+                        && path.points.iter().all(|p| p.flow_factor > 0.0)
+                })
+                .map(|(_, _, path, _, _)| path.clone())
+                .collect()
+        };
+    let rows_100 = rows_for(&inserts_100);
+    let rows_200 = rows_for(&inserts_200);
+    // Hand arithmetic: cross_section = width * 0.2 * 60.
+    //   100%: 0.4 * 0.2 * 60 = 4.8 -> trunc(75 / 4.8) + 1 = 16 rows
+    //   200%: 0.8 * 0.2 * 60 = 9.6 -> trunc(75 / 9.6) + 1 = 8 rows
+    assert_eq!(rows_100.len(), 16, "100% flow: 75 mm^3 -> 16 scan rows");
+    assert_eq!(
+        rows_200.len(),
+        8,
+        "200% flow halves the scan-row count: 8 rows"
+    );
+
+    for point in rows_200.iter().flat_map(|row| &row.points) {
+        assert!(
+            (point.width - 0.8).abs() < 1e-5,
+            "200% scan point width must be 2.0 * 0.4 = 0.8, got {}",
+            point.width
+        );
+        assert!(
+            (point.flow_factor - 2.0).abs() < 1e-5,
+            "200% scan point flow_factor must be 2.0, got {}",
+            point.flow_factor
+        );
+    }
+    for point in rows_100.iter().flat_map(|row| &row.points) {
+        assert!((point.width - 0.4).abs() < 1e-5);
+        assert!((point.flow_factor - 1.0).abs() < 1e-5);
+    }
+
+    // Travel remains zero-flow at both settings.
+    for inserts in [&inserts_100, &inserts_200] {
+        let travels: Vec<&ExtrusionPath3D> = inserts
+            .iter()
+            .map(|(_, _, path, _, _)| path)
+            .filter(|path| path.points.iter().all(|p| p.flow_factor == 0.0))
+            .collect();
+        assert!(
+            !travels.is_empty(),
+            "each purge block must retain its zero-flow travel entity"
+        );
+    }
+
+    // Pitch doubles with effective width: row spacing 0.6 vs 1.2 mm.
+    let spacing = |rows: &[ExtrusionPath3D]| -> f32 {
+        let mut ys: Vec<f32> = rows.iter().map(|row| row.points[0].y).collect();
+        ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        ys[1] - ys[0]
+    };
+    assert!((spacing(&rows_100) - 0.6).abs() < 1e-3, "100% pitch 0.6 mm");
+    assert!((spacing(&rows_200) - 1.2).abs() < 1e-3, "200% pitch 1.2 mm");
+
+    // Scan-line count x effective width is invariant under extra flow.
+    let width_100 = rows_100[0].points[0].width;
+    let width_200 = rows_200[0].points[0].width;
+    let span_100 = rows_100.len() as f32 * width_100;
+    let span_200 = rows_200.len() as f32 * width_200;
+    assert!(
+        (span_100 - span_200).abs() < 1e-4,
+        "rows x width must be conserved: {span_100} vs {span_200}"
     );
 }
