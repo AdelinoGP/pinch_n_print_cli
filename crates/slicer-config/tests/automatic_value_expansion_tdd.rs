@@ -569,6 +569,19 @@ enum NegativeSentinelOwner {
     BottomLayers,
     /// `support_bottom_interface_spacing = -1` mirrors `support_interface_spacing`.
     BottomSpacing,
+    /// `filament_tower_interface_print_temp = -1` resolves to
+    /// `nozzle_temperature_range_high` in the consumer
+    /// (`machine-gcode-emit`, packet orca-feature-gaps_03), not via Phase B.
+    TowerInterfacePrintTemp,
+    /// Part-cooling fan-speed percentages use canonical `-1 = no override`
+    /// (`part-cooling.toml`, packet 62).
+    PartCoolingFanSpeed,
+    /// Signed infill angles in degrees (`lateral-lattice-infill.toml`,
+    /// packet 13) use negative bounds by design.
+    LateralLatticeAngle,
+    /// `prime_tower_brim_width` canonical `-1` sentinel (`wipe-tower.toml`,
+    /// packet 20/03) disables the brim.
+    PrimeTowerBrimWidth,
 }
 
 impl NegativeSentinelOwner {
@@ -576,12 +589,20 @@ impl NegativeSentinelOwner {
         match self {
             Self::BottomLayers => "support_interface_bottom_layers",
             Self::BottomSpacing => "support_bottom_interface_spacing",
+            Self::TowerInterfacePrintTemp => "filament_tower_interface_print_temp",
+            Self::PartCoolingFanSpeed => "initial_layer_fan_speed",
+            Self::LateralLatticeAngle => "lateral_lattice_angle_1",
+            Self::PrimeTowerBrimWidth => "prime_tower_brim_width",
         }
     }
 
     fn sentinel(self) -> ConfigValue {
         match self {
             Self::BottomLayers => ConfigValue::Int(-1),
+            Self::TowerInterfacePrintTemp => ConfigValue::Int(-1),
+            Self::PartCoolingFanSpeed => ConfigValue::Int(-1),
+            Self::LateralLatticeAngle => ConfigValue::Float(-45.0),
+            Self::PrimeTowerBrimWidth => ConfigValue::Float(-1.0),
             Self::BottomSpacing => ConfigValue::Float(-1.0),
         }
     }
@@ -592,6 +613,19 @@ fn classify_phase_c_negative_candidate(key: &str) -> Option<NegativeSentinelOwne
     match key {
         "support_interface_bottom_layers" => Some(NegativeSentinelOwner::BottomLayers),
         "support_bottom_interface_spacing" => Some(NegativeSentinelOwner::BottomSpacing),
+        "filament_tower_interface_print_temp" => {
+            Some(NegativeSentinelOwner::TowerInterfacePrintTemp)
+        }
+        "initial_layer_fan_speed"
+        | "internal_bridge_fan_speed"
+        | "ironing_fan_speed"
+        | "support_material_interface_fan_speed" => {
+            Some(NegativeSentinelOwner::PartCoolingFanSpeed)
+        }
+        "lateral_lattice_angle_1" | "lateral_lattice_angle_2" => {
+            Some(NegativeSentinelOwner::LateralLatticeAngle)
+        }
+        "prime_tower_brim_width" => Some(NegativeSentinelOwner::PrimeTowerBrimWidth),
         _ => None,
     }
 }
@@ -1249,6 +1283,201 @@ fn declared_volumetric_extension_resolves_defaults_and_tool_precedence() {
         assert!(config
             .to_config_map()
             .contains_key("filament_max_volumetric_speed"));
+    }
+}
+
+/// Packet orca-feature-gaps_35 AC-3: `HostKeyMeta::base_key` is reconciled into
+/// the live registry and drives `expand_automatic_values` for the four
+/// host-owned percent acceleration keys; absolute values pass through verbatim.
+#[test]
+fn live_acceleration_percent_values_expand_against_declared_base_keys() {
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .expect("live host registry must assemble")
+        .registry;
+    for (key, base_key) in [
+        ("bridge_acceleration", "outer_wall_acceleration"),
+        ("sparse_infill_acceleration", "default_acceleration"),
+        ("internal_solid_infill_acceleration", "default_acceleration"),
+        ("initial_layer_travel_acceleration", "travel_acceleration"),
+    ] {
+        assert_eq!(
+            registry
+                .entry(key)
+                .unwrap_or_else(|| panic!("{key} must be registered"))
+                .base_key
+                .as_deref(),
+            Some(base_key),
+            "{key} base_key must come from its host row"
+        );
+    }
+
+    let expansion = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    };
+    let percent = |value: f64| ConfigValue::FloatOrPercent {
+        value,
+        is_percent: true,
+    };
+    let scoped = ScopedConfig {
+        deltas: BTreeMap::from([(
+            ConfigScope::Global,
+            ScopeDelta {
+                values: BTreeMap::from([
+                    (
+                        "outer_wall_acceleration".to_owned(),
+                        ConfigValue::Float(800.0),
+                    ),
+                    ("default_acceleration".to_owned(), ConfigValue::Float(600.0)),
+                    ("travel_acceleration".to_owned(), ConfigValue::Float(8000.0)),
+                    ("bridge_acceleration".to_owned(), percent(50.0)),
+                    ("sparse_infill_acceleration".to_owned(), percent(100.0)),
+                    (
+                        "internal_solid_infill_acceleration".to_owned(),
+                        percent(100.0),
+                    ),
+                    (
+                        "initial_layer_travel_acceleration".to_owned(),
+                        percent(50.0),
+                    ),
+                ]),
+            },
+        )]),
+        ..ScopedConfig::default()
+    };
+    let resolved =
+        resolve_scope_stack(&registry, &scoped, &ResolutionTarget::default(), &expansion)
+            .expect("percent acceleration values must expand against their base keys");
+    for (key, expected) in [
+        ("bridge_acceleration", 400.0),
+        ("sparse_infill_acceleration", 600.0),
+        ("internal_solid_infill_acceleration", 600.0),
+        ("initial_layer_travel_acceleration", 4000.0),
+    ] {
+        match resolved.extensions.get(key) {
+            Some(ConfigValue::FloatOrPercent {
+                value,
+                is_percent: false,
+            }) => assert_eq!(
+                *value, expected,
+                "{key} must expand to its hand-computed absolute value"
+            ),
+            other => panic!("expected absolute float_or_percent for {key}, got {other:?}"),
+        }
+    }
+
+    // Absolute values pass through verbatim, including fractional ones.
+    let absolute = ScopedConfig {
+        deltas: BTreeMap::from([(
+            ConfigScope::Global,
+            ScopeDelta {
+                values: BTreeMap::from([
+                    (
+                        "bridge_acceleration".to_owned(),
+                        ConfigValue::FloatOrPercent {
+                            value: 700.5,
+                            is_percent: false,
+                        },
+                    ),
+                    (
+                        "sparse_infill_acceleration".to_owned(),
+                        ConfigValue::FloatOrPercent {
+                            value: 250.0,
+                            is_percent: false,
+                        },
+                    ),
+                ]),
+            },
+        )]),
+        ..ScopedConfig::default()
+    };
+    let resolved = resolve_scope_stack(
+        &registry,
+        &absolute,
+        &ResolutionTarget::default(),
+        &expansion,
+    )
+    .expect("absolute acceleration values must resolve");
+    for (key, expected) in [
+        ("bridge_acceleration", 700.5),
+        ("sparse_infill_acceleration", 250.0),
+    ] {
+        match resolved.extensions.get(key) {
+            Some(ConfigValue::FloatOrPercent {
+                value,
+                is_percent: false,
+            }) => assert_eq!(*value, expected, "{key} absolute value must be verbatim"),
+            other => panic!("expected absolute float_or_percent for {key}, got {other:?}"),
+        }
+    }
+}
+
+/// Packet orca-feature-gaps_35 AC-N2: invalid acceleration values and the
+/// Klipper flag domains are rejected with an error naming the offending key.
+#[test]
+fn live_acceleration_keys_reject_invalid_values_naming_the_key() {
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .expect("live host registry must assemble")
+        .registry;
+    let expansion = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    };
+    for key in [
+        "default_acceleration",
+        "initial_layer_acceleration",
+        "inner_wall_acceleration",
+        "outer_wall_acceleration",
+        "top_surface_acceleration",
+        "travel_acceleration",
+        "bridge_acceleration",
+        "sparse_infill_acceleration",
+        "internal_solid_infill_acceleration",
+        "initial_layer_travel_acceleration",
+    ] {
+        let scoped = ScopedConfig {
+            deltas: BTreeMap::from([(
+                ConfigScope::Global,
+                ScopeDelta {
+                    values: BTreeMap::from([(key.to_owned(), ConfigValue::Float(-1.0))]),
+                },
+            )]),
+            ..ScopedConfig::default()
+        };
+        let error =
+            resolve_scope_stack(&registry, &scoped, &ResolutionTarget::default(), &expansion)
+                .expect_err("a negative acceleration must be rejected");
+        assert!(
+            error.to_string().contains(key),
+            "the rejection for {key} must name the key, got {error}"
+        );
+    }
+    for (key, value) in [
+        ("accel_to_decel_factor", ConfigValue::Percent(0.0)),
+        ("accel_to_decel_factor", ConfigValue::Percent(101.0)),
+        // `yes` is a canonical CLI bool spelling (`cli_bool_spelling`), so the
+        // rejecting fixture is a string outside that roster.
+        (
+            "accel_to_decel_enable",
+            ConfigValue::String("maybe".to_owned()),
+        ),
+    ] {
+        let scoped = ScopedConfig {
+            deltas: BTreeMap::from([(
+                ConfigScope::Global,
+                ScopeDelta {
+                    values: BTreeMap::from([(key.to_owned(), value)]),
+                },
+            )]),
+            ..ScopedConfig::default()
+        };
+        let error =
+            resolve_scope_stack(&registry, &scoped, &ResolutionTarget::default(), &expansion)
+                .expect_err("an out-of-domain accel_to_decel flag must be rejected");
+        assert!(
+            error.to_string().contains(key),
+            "the rejection for {key} must name the key, got {error}"
+        );
     }
 }
 

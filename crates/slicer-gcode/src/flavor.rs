@@ -9,6 +9,13 @@
 // adapted for the Pinch 'n Print architecture.
 // -----------------------------------------------------------------------------
 
+/// Canonical Klipper `ACCEL_TO_DECEL` percentage (`GCodeWriter.cpp`
+/// `set_acceleration_internal` / `set_accel_and_jerk`): unsigned integer
+/// division `accel * factor / 100`.
+fn accel_to_decel(accel: u32, factor: u32) -> u32 {
+    u32::try_from(u64::from(accel) * u64::from(factor) / 100).unwrap_or(u32::MAX)
+}
+
 /// The G-code command dialect emitted by the writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum GcodeFlavor {
@@ -72,13 +79,74 @@ impl GcodeFlavor {
     }
 
     /// Mirrors `GCodeWriter.cpp::set_acceleration_internal`.
-    pub fn set_acceleration(&self, mm_s2: u32) -> String {
+    ///
+    /// `accel_to_decel_factor` is the Klipper `ACCEL_TO_DECEL` percentage:
+    /// `Some(factor)` when `accel_to_decel_enable` is true, `None` when the
+    /// suffix is disabled. Other flavors ignore it. The percentage uses
+    /// canonical integer division (`accel * factor / 100`).
+    pub fn set_acceleration(&self, mm_s2: u32, accel_to_decel_factor: Option<u32>) -> String {
         match self {
             Self::Marlin => format!("M204 S{}\n", mm_s2),
             Self::Marlin2 | Self::RepRapFirmware => format!("M204 P{}\n", mm_s2),
-            Self::Klipper => format!("SET_VELOCITY_LIMIT ACCEL={}\n", mm_s2),
+            Self::Klipper => {
+                let mut line = format!("SET_VELOCITY_LIMIT ACCEL={}", mm_s2);
+                if let Some(factor) = accel_to_decel_factor {
+                    line.push_str(&format!(
+                        " ACCEL_TO_DECEL={}",
+                        accel_to_decel(mm_s2, factor)
+                    ));
+                }
+                line.push('\n');
+                line
+            }
             Self::Repetier => format!("M201 X{} Y{}\n", mm_s2, mm_s2),
         }
+    }
+
+    /// Mirrors `GCodeWriter.cpp::set_accel_and_jerk` (Klipper only).
+    ///
+    /// Emits one combined `SET_VELOCITY_LIMIT` line when acceleration and/or
+    /// XY jerk changed, updating the caller-owned dedup state (`last_accel`,
+    /// `last_jerk`) only for the values actually written. Returns `None` when
+    /// neither changed or when called on a non-Klipper flavor (canonical throws
+    /// for that misuse; no emitter path calls it off Klipper).
+    ///
+    /// Callers clamp `accel` / `jerk` against the machine limits first, matching
+    /// `GCodeWriter::set_accel_and_jerk`'s own clamp before this branch.
+    pub fn set_accel_and_jerk(
+        &self,
+        accel: u32,
+        jerk: f32,
+        accel_to_decel_factor: Option<u32>,
+        last_accel: &mut u32,
+        last_jerk: &mut f32,
+    ) -> Option<String> {
+        if !matches!(self, Self::Klipper) {
+            return None;
+        }
+        let mut line = String::from("SET_VELOCITY_LIMIT");
+        let mut is_empty = true;
+        if accel != 0 && accel != *last_accel {
+            line.push_str(&format!(" ACCEL={accel}"));
+            if let Some(factor) = accel_to_decel_factor {
+                line.push_str(&format!(
+                    " ACCEL_TO_DECEL={}",
+                    accel_to_decel(accel, factor)
+                ));
+            }
+            *last_accel = accel;
+            is_empty = false;
+        }
+        if jerk > 0.01 && (jerk - *last_jerk).abs() >= 1e-4 {
+            line.push_str(&format!(" SQUARE_CORNER_VELOCITY={jerk}"));
+            *last_jerk = jerk;
+            is_empty = false;
+        }
+        if is_empty {
+            return None;
+        }
+        line.push('\n');
+        Some(line)
     }
 
     /// Emit the per-flavor travel-acceleration command, or `None` when the

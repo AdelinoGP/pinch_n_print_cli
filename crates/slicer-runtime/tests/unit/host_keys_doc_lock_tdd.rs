@@ -386,6 +386,66 @@ fn host_runtime_keys_match_constants() {
         }
     }
 
+    // Packet orca-feature-gaps_35: the twelve acceleration / accel_to_decel
+    // rows mirror their live HOST_RUNTIME_KEYS declarations (wire type, default,
+    // vector scope, and base key), matching the packet-70 precedent above.
+    for key in [
+        "accel_to_decel_enable",
+        "accel_to_decel_factor",
+        "default_acceleration",
+        "initial_layer_acceleration",
+        "inner_wall_acceleration",
+        "outer_wall_acceleration",
+        "top_surface_acceleration",
+        "travel_acceleration",
+        "bridge_acceleration",
+        "sparse_infill_acceleration",
+        "internal_solid_infill_acceleration",
+        "initial_layer_travel_acceleration",
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(row.field_type),
+            "host-keys.toml {key} type != HOST_RUNTIME_KEYS field_type"
+        );
+        let expected_default = row
+            .default
+            .unwrap_or_else(|| panic!("{key} must carry a canonical default"));
+        let doc_default = match &doc["default"] {
+            toml::Value::String(value) => value.clone(),
+            toml::Value::Boolean(value) => value.to_string(),
+            toml::Value::Integer(value) => value.to_string(),
+            toml::Value::Float(value) => value.to_string(),
+            other => panic!("host-keys.toml {key} default has unexpected shape {other:?}"),
+        };
+        assert_eq!(
+            doc_default, expected_default,
+            "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+        );
+        let expected_scope = match row.vector_scope {
+            slicer_ir::VectorScope::None => None,
+            slicer_ir::VectorScope::Tool => Some("tool"),
+            slicer_ir::VectorScope::Extruder => Some("extruder"),
+        };
+        assert_eq!(
+            doc.get("vector_scope").and_then(toml::Value::as_str),
+            expected_scope,
+            "host-keys.toml {key} vector_scope != HOST_RUNTIME_KEYS vector_scope"
+        );
+        assert_eq!(
+            doc.get("base_key").and_then(toml::Value::as_str),
+            row.meta.base_key,
+            "host-keys.toml {key} base_key != HOST_RUNTIME_KEYS base_key"
+        );
+    }
+
     for key in ["pnp_disabled_modules", "pnp_claim_holders"] {
         let row = rows
             .iter()

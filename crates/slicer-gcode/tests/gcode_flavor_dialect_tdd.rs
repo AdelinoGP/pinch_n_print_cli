@@ -83,20 +83,132 @@ fn rrf_temperature_uses_g10_and_m116() {
 /// Mirrors canonical `GCodeWriter.cpp::set_acceleration_internal`.
 #[test]
 fn acceleration_dialect_per_flavor() {
-    assert_eq!(GcodeFlavor::Marlin.set_acceleration(1000), "M204 S1000\n");
-    assert_eq!(GcodeFlavor::Marlin2.set_acceleration(1000), "M204 P1000\n");
     assert_eq!(
-        GcodeFlavor::RepRapFirmware.set_acceleration(1000),
+        GcodeFlavor::Marlin.set_acceleration(1000, None),
+        "M204 S1000\n"
+    );
+    assert_eq!(
+        GcodeFlavor::Marlin2.set_acceleration(1000, None),
         "M204 P1000\n"
     );
     assert_eq!(
-        GcodeFlavor::Repetier.set_acceleration(1000),
+        GcodeFlavor::RepRapFirmware.set_acceleration(1000, None),
+        "M204 P1000\n"
+    );
+    assert_eq!(
+        GcodeFlavor::Repetier.set_acceleration(1000, None),
         "M201 X1000 Y1000\n"
     );
     assert_eq!(
-        GcodeFlavor::Klipper.set_acceleration(1000),
+        GcodeFlavor::Klipper.set_acceleration(1000, None),
         "SET_VELOCITY_LIMIT ACCEL=1000\n"
     );
+    // Klipper `ACCEL_TO_DECEL` uses canonical unsigned integer division
+    // (`accel * factor / 100`), matching `GCodeWriter::set_acceleration_internal`.
+    assert_eq!(
+        GcodeFlavor::Klipper.set_acceleration(1000, Some(50)),
+        "SET_VELOCITY_LIMIT ACCEL=1000 ACCEL_TO_DECEL=500\n"
+    );
+    assert_eq!(
+        GcodeFlavor::Klipper.set_acceleration(301, Some(50)),
+        "SET_VELOCITY_LIMIT ACCEL=301 ACCEL_TO_DECEL=150\n",
+        "301 * 50 / 100 truncates to 150"
+    );
+    // The factor is a Klipper-only concern; other flavors ignore it.
+    assert_eq!(
+        GcodeFlavor::Marlin2.set_acceleration(1000, Some(50)),
+        "M204 P1000\n"
+    );
+    assert_eq!(
+        GcodeFlavor::Marlin.set_acceleration(1000, Some(50)),
+        "M204 S1000\n"
+    );
+    assert_eq!(
+        GcodeFlavor::Repetier.set_acceleration(1000, Some(50)),
+        "M201 X1000 Y1000\n"
+    );
+    assert_eq!(
+        GcodeFlavor::RepRapFirmware.set_acceleration(1000, Some(50)),
+        "M204 P1000\n"
+    );
+}
+
+/// Mirrors canonical `GCodeWriter.cpp::set_accel_and_jerk`: one combined
+/// Klipper `SET_VELOCITY_LIMIT` line, updating only the dedup state it writes,
+/// with `None` when nothing changed or on a non-Klipper flavor.
+#[test]
+fn klipper_combined_accel_and_jerk_dedup_and_rounding() {
+    let flavor = GcodeFlavor::Klipper;
+    let mut last_accel = 0u32;
+    let mut last_jerk = 0.0f32;
+
+    assert_eq!(
+        flavor.set_accel_and_jerk(500, 9.0, Some(50), &mut last_accel, &mut last_jerk),
+        Some(
+            "SET_VELOCITY_LIMIT ACCEL=500 ACCEL_TO_DECEL=250 SQUARE_CORNER_VELOCITY=9\n"
+                .to_string()
+        )
+    );
+    assert_eq!((last_accel, last_jerk), (500, 9.0));
+
+    // Same accel and jerk: nothing changed, no command, state untouched.
+    assert_eq!(
+        flavor.set_accel_and_jerk(500, 9.0, Some(50), &mut last_accel, &mut last_jerk),
+        None
+    );
+    assert_eq!((last_accel, last_jerk), (500, 9.0));
+
+    // `enable = false` is represented by `None`: suffix omitted.
+    assert_eq!(
+        flavor.set_accel_and_jerk(301, 9.0, None, &mut last_accel, &mut last_jerk),
+        Some("SET_VELOCITY_LIMIT ACCEL=301\n".to_string()),
+        "disabled accel_to_decel must omit ACCEL_TO_DECEL; jerk is unchanged"
+    );
+    assert_eq!((last_accel, last_jerk), (301, 9.0));
+
+    // Integer division: 301 * 50 / 100 = 150.
+    let mut last_accel = 0u32;
+    let mut last_jerk = 0.0f32;
+    assert_eq!(
+        flavor.set_accel_and_jerk(301, 0.0, Some(50), &mut last_accel, &mut last_jerk),
+        Some("SET_VELOCITY_LIMIT ACCEL=301 ACCEL_TO_DECEL=150\n".to_string())
+    );
+
+    // Jerk-only change keeps last_accel unchanged.
+    let mut last_accel = 500u32;
+    let mut last_jerk = 0.0f32;
+    assert_eq!(
+        flavor.set_accel_and_jerk(500, 9.5, Some(50), &mut last_accel, &mut last_jerk),
+        Some("SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=9.5\n".to_string())
+    );
+    assert_eq!((last_accel, last_jerk), (500, 9.5));
+
+    // Jerk at or below 0.01 is not emitted; with unchanged accel it is `None`.
+    let mut last_accel = 500u32;
+    let mut last_jerk = 0.0f32;
+    assert_eq!(
+        flavor.set_accel_and_jerk(500, 0.01, Some(50), &mut last_accel, &mut last_jerk),
+        None
+    );
+    assert_eq!(last_accel, 500);
+    assert_eq!(last_jerk, 0.0);
+
+    // Only Klipper supports the combined command.
+    for other in [
+        GcodeFlavor::Marlin,
+        GcodeFlavor::Marlin2,
+        GcodeFlavor::RepRapFirmware,
+        GcodeFlavor::Repetier,
+    ] {
+        let mut accel = 0u32;
+        let mut jerk = 0.0f32;
+        assert_eq!(
+            other.set_accel_and_jerk(500, 9.0, Some(50), &mut accel, &mut jerk),
+            None,
+            "{other:?} must not emit the Klipper combined command"
+        );
+        assert_eq!((accel, jerk), (0, 0.0));
+    }
 }
 
 /// Mirrors canonical `GCodeWriter.cpp::supports_separate_travel_acceleration`

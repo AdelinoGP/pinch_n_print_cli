@@ -449,7 +449,9 @@ impl DefaultGCodeEmitter {
         from_tool: u32,
         to_tool: u32,
         last_unshifted_xy: Option<(f32, f32)>,
+        layer_index: u32,
         commands: &mut Vec<GCodeCommand>,
+        state: &mut EmitState,
     ) {
         let old_offset = self.extruder_offset_for_tool(from_tool);
         let new_offset = self.extruder_offset_for_tool(to_tool);
@@ -459,6 +461,7 @@ impl DefaultGCodeEmitter {
         let Some((lx, ly)) = last_unshifted_xy else {
             return;
         };
+        self.emit_travel_acceleration(layer_index, commands, state);
         commands.push(GCodeCommand::Move {
             x: Some(lx - new_offset.0),
             y: Some(ly - new_offset.1),
@@ -593,11 +596,242 @@ impl DefaultGCodeEmitter {
         }
     }
 
+    /// Resolve the physical extruder a tool prints on (`filament_map`,
+    /// ADR-0075); an empty map maps every tool to extruder 0.
+    fn extruder_for_tool(&self, tool: u32) -> u32 {
+        self.filament_map.get(tool as usize).copied().unwrap_or(0)
+    }
+
+    /// Per-extruder resolved config for `tool` (falling back to the print-wide
+    /// `resolved_config` when the extruder has no overlay, matching
+    /// `GCodeWriter::set_extruder` reading the active filament's extruder).
+    fn config_for_tool(&self, tool: u32) -> &ResolvedConfig {
+        let extruder = self.extruder_for_tool(tool);
+        self.extruder_configs
+            .get(&extruder)
+            .unwrap_or(&self.resolved_config)
+    }
+
+    /// Read an absolute acceleration key for `cfg`, falling back to the
+    /// print-wide `resolved_config.extensions` entry. `float_or_percent`
+    /// values are expected to have been expanded by
+    /// `expand_automatic_values` (`is_percent == false`); an unexpanded
+    /// percent value contributes nothing.
+    fn accel_extension(&self, cfg: &ResolvedConfig, key: &str) -> f64 {
+        let value = cfg
+            .extensions
+            .get(key)
+            .or_else(|| self.resolved_config.extensions.get(key));
+        match value {
+            Some(ConfigValue::Float(value)) => *value,
+            Some(ConfigValue::Int(value)) => *value as f64,
+            Some(ConfigValue::FloatOrPercent {
+                value,
+                is_percent: false,
+            }) => *value,
+            _ => 0.0,
+        }
+    }
+
+    /// Klipper `accel_to_decel_factor` (`Some(factor)` when enabled, `None`
+    /// when disabled). Canonical defaults: enabled, 50%.
+    fn klipper_accel_to_decel_factor(&self) -> Option<u32> {
+        if !self.extension_bool("accel_to_decel_enable", true) {
+            return None;
+        }
+        let factor = match self.resolved_config.extensions.get("accel_to_decel_factor") {
+            Some(ConfigValue::Percent(value)) => *value,
+            Some(ConfigValue::Float(value)) => *value,
+            Some(ConfigValue::Int(value)) => *value as f64,
+            Some(ConfigValue::FloatOrPercent { value, .. }) => *value,
+            _ => 50.0,
+        };
+        Some(factor.max(0.0).round() as u32)
+    }
+
+    /// Clamp `accel` to a machine-max `.normal` limit converted the canonical
+    /// way (`std::round` then unsigned integer), when the limit is configured
+    /// and positive (`GCodeWriter::set_acceleration_internal`).
+    fn clamp_to_machine_max(
+        accel: u32,
+        limit: Option<slicer_ir::resolved_config::MachineLimitPair>,
+    ) -> u32 {
+        match limit {
+            Some(pair) if pair.normal > 0.0 && pair.normal.is_finite() => {
+                let max = pair.normal.round() as u32;
+                accel.min(max)
+            }
+            _ => accel,
+        }
+    }
+
+    /// Canonical `GCode::_extrude` acceleration selection for one print entity
+    /// (pure per-entity, no restore state). Returns 0 when the master gate
+    /// `default_acceleration > 0` fails.
+    fn print_acceleration_for(
+        &self,
+        cfg: &ResolvedConfig,
+        layer_index: u32,
+        role: &ExtrusionRole,
+        points: &[slicer_ir::Point3WithWidth],
+    ) -> u32 {
+        let default_acceleration = self.accel_extension(cfg, "default_acceleration");
+        if default_acceleration <= 0.0 {
+            return 0;
+        }
+        let initial_layer = self.accel_extension(cfg, "initial_layer_acceleration");
+        let bridge = self.accel_extension(cfg, "bridge_acceleration");
+        let sparse = self.accel_extension(cfg, "sparse_infill_acceleration");
+        let internal_solid = self.accel_extension(cfg, "internal_solid_infill_acceleration");
+        let outer_wall = self.accel_extension(cfg, "outer_wall_acceleration");
+        let inner_wall = self.accel_extension(cfg, "inner_wall_acceleration");
+        let top_surface = self.accel_extension(cfg, "top_surface_acceleration");
+
+        let is_overhang_point = matches!(
+            role,
+            ExtrusionRole::OuterWall | ExtrusionRole::InnerWall | ExtrusionRole::ThinWall
+        ) && points.iter().any(|point| point.overhang_quartile.is_some());
+
+        let acceleration = if layer_index == 0 && initial_layer > 0.0 {
+            initial_layer
+        } else if bridge > 0.0
+            && (matches!(
+                role,
+                ExtrusionRole::BridgeInfill | ExtrusionRole::InternalBridgeInfill
+            ) || is_overhang_point)
+        {
+            bridge
+        } else if sparse > 0.0 && matches!(role, ExtrusionRole::SparseInfill) {
+            sparse
+        } else if internal_solid > 0.0 && matches!(role, ExtrusionRole::InternalSolidInfill) {
+            internal_solid
+        } else if outer_wall > 0.0 && matches!(role, ExtrusionRole::OuterWall) {
+            outer_wall
+        } else if inner_wall > 0.0
+            && matches!(role, ExtrusionRole::InnerWall | ExtrusionRole::ThinWall)
+        {
+            inner_wall
+        } else if top_surface > 0.0 && matches!(role, ExtrusionRole::TopSolidInfill) {
+            top_surface
+        } else {
+            default_acceleration
+        };
+        (acceleration + 0.5).floor() as u32
+    }
+
+    /// Canonical `GCode::travel_to` travel acceleration selection: gated on the
+    /// master `default_acceleration > 0`, layer 0 uses
+    /// `initial_layer_travel_acceleration`, later layers `travel_acceleration`;
+    /// a non-positive selection suppresses emission.
+    fn travel_acceleration_for(&self, cfg: &ResolvedConfig, layer_index: u32) -> u32 {
+        if self.accel_extension(cfg, "default_acceleration") <= 0.0 {
+            return 0;
+        }
+        let selected = if layer_index == 0 {
+            self.accel_extension(cfg, "initial_layer_travel_acceleration")
+        } else {
+            self.accel_extension(cfg, "travel_acceleration")
+        };
+        if selected <= 0.0 {
+            return 0;
+        }
+        (selected + 0.5).floor() as u32
+    }
+
+    /// Push a writer line as a `Raw` command (newline added by the serializer).
+    fn push_writer_line(commands: &mut Vec<GCodeCommand>, text: &str) {
+        let trimmed = text.trim_end_matches(['\n', '\r']);
+        if !trimmed.is_empty() {
+            commands.push(GCodeCommand::Raw {
+                text: trimmed.to_string(),
+            });
+        }
+    }
+
+    /// Emit the print-move acceleration command for one entity, mirroring
+    /// `GCodeWriter::set_acceleration_internal(Print, ...)`: clamp to
+    /// `machine_max_acceleration_extruding.normal`, dedup on `last_accel`, emit
+    /// nothing for zero or an unchanged value.
+    fn emit_print_acceleration(
+        &self,
+        layer_index: u32,
+        role: &ExtrusionRole,
+        points: &[slicer_ir::Point3WithWidth],
+        commands: &mut Vec<GCodeCommand>,
+        state: &mut EmitState,
+    ) {
+        let cfg = self.config_for_tool(state.current_tool);
+        let acceleration = self.print_acceleration_for(cfg, layer_index, role, points);
+        if acceleration == 0 {
+            return;
+        }
+        let limit = cfg
+            .machine_max_acceleration_extruding
+            .or(self.resolved_config.machine_max_acceleration_extruding);
+        let acceleration = Self::clamp_to_machine_max(acceleration, limit);
+        if acceleration == 0 || acceleration == state.last_accel {
+            return;
+        }
+        state.last_accel = acceleration;
+        let text = self
+            .flavor
+            .set_acceleration(acceleration, self.klipper_accel_to_decel_factor());
+        Self::push_writer_line(commands, &text);
+    }
+
+    /// Emit the travel acceleration command for one travel, mirroring
+    /// `GCodeWriter::set_acceleration_internal(Travel, ...)`: separate-travel
+    /// flavors (`Marlin2`, `RepRapFirmware`, `Repetier`) dedup on
+    /// `last_travel_accel`, while `Marlin` / `Klipper` share the print
+    /// `last_accel` state and print-form command.
+    fn emit_travel_acceleration(
+        &self,
+        layer_index: u32,
+        commands: &mut Vec<GCodeCommand>,
+        state: &mut EmitState,
+    ) {
+        let cfg = self.config_for_tool(state.current_tool);
+        let acceleration = self.travel_acceleration_for(cfg, layer_index);
+        if acceleration == 0 {
+            return;
+        }
+        let limit = cfg
+            .machine_max_acceleration_travel
+            .or(self.resolved_config.machine_max_acceleration_travel);
+        let acceleration = Self::clamp_to_machine_max(acceleration, limit);
+        if acceleration == 0 {
+            return;
+        }
+        if self.flavor.supports_separate_travel_acceleration() {
+            if acceleration == state.last_travel_accel {
+                return;
+            }
+            state.last_travel_accel = acceleration;
+            if let Some(text) = self.flavor.set_travel_acceleration(acceleration) {
+                Self::push_writer_line(commands, &text);
+            }
+        } else {
+            if acceleration == state.last_accel {
+                return;
+            }
+            state.last_accel = acceleration;
+            let text = self
+                .flavor
+                .set_acceleration(acceleration, self.klipper_accel_to_decel_factor());
+            Self::push_writer_line(commands, &text);
+        }
+    }
+
     /// `tool_change_on_wipe_tower`: push a zero-E travel move to the tower
     /// coordinates immediately before a tool change (`GCode.cpp`
     /// `WipeTowerIntegration::append_tcr2`). Gated on the prime tower being
     /// enabled and no belt purge tower taking over.
-    fn push_pre_toolchange_tower_travel(&self, commands: &mut Vec<GCodeCommand>) {
+    fn push_pre_toolchange_tower_travel(
+        &self,
+        layer_index: u32,
+        commands: &mut Vec<GCodeCommand>,
+        state: &mut EmitState,
+    ) {
         if !self.resolved_config.enable_prime_tower
             || !self.extension_bool("tool_change_on_wipe_tower", false)
             || self.extension_bool("belt_purge_tower_enabled", false)
@@ -606,6 +840,7 @@ impl DefaultGCodeEmitter {
         }
         let x = self.extension_f32("wipe_tower_x", 10.0);
         let y = self.extension_f32("wipe_tower_y", 10.0);
+        self.emit_travel_acceleration(layer_index, commands, state);
         commands.push(GCodeCommand::Move {
             x: Some(x),
             y: Some(y),
@@ -1021,6 +1256,11 @@ struct EmitState {
     /// Number of non-empty instances emitted so far; the first instance seeds
     /// the bed writer state from the start-time rule (Klipper skips it).
     finished_instances: u32,
+    /// Last emitted print/combined acceleration (`GCodeWriter::m_last_acceleration`).
+    last_accel: u32,
+    /// Last emitted separate-travel acceleration
+    /// (`GCodeWriter::m_last_travel_acceleration`).
+    last_travel_accel: u32,
 }
 
 impl EmitState {
@@ -1045,6 +1285,8 @@ impl EmitState {
             max_printed_z: 0.0,
             last_bed_temperature: 0,
             finished_instances: 0,
+            last_accel: 0,
+            last_travel_accel: 0,
         }
     }
 
@@ -1637,6 +1879,9 @@ impl DefaultGCodeEmitter {
         // `(0, 0)` would cross every other object on the plate.
         if let Some((x, y)) = next_start {
             let (ox, oy) = self.extruder_offset_for_tool(next_first_tool);
+            // Inter-object transition is a `travel_to` in the incoming
+            // instance's first layer (`on_first_layer()` is true).
+            self.emit_travel_acceleration(0, commands, state);
             commands.push(GCodeCommand::Move {
                 x: Some(x - ox),
                 y: Some(y - oy),
@@ -1864,7 +2109,11 @@ impl DefaultGCodeEmitter {
                             mode: slicer_ir::RetractMode::Gcode,
                         });
                     }
-                    self.push_pre_toolchange_tower_travel(commands);
+                    self.push_pre_toolchange_tower_travel(
+                        layer.global_layer_index,
+                        commands,
+                        state,
+                    );
                     commands.push(GCodeCommand::ToolChange {
                         after_entity_index: u32::MAX,
                         from: state.current_tool,
@@ -1874,7 +2123,9 @@ impl DefaultGCodeEmitter {
                         state.current_tool,
                         required_tool,
                         last_unshifted_xy,
+                        layer.global_layer_index,
                         commands,
+                        state,
                     );
                     state.current_tool = required_tool;
                     if let Some(pa_cmd) = self.pressure_advance_command_for_tool(required_tool) {
@@ -2020,6 +2271,16 @@ impl DefaultGCodeEmitter {
                 }
                 state.prev_role = Some(role.clone());
 
+                // Canonical `GCode::_extrude`: role-gated print acceleration
+                // after the `;TYPE:` label and before the entity's moves.
+                self.emit_print_acceleration(
+                    layer.global_layer_index,
+                    role,
+                    points,
+                    commands,
+                    state,
+                );
+
                 // Apply per-role polyline simplification (D-P + min-segment)
                 // directly over `&[Point3WithWidth]` using reusable scratch buffers.
                 let tol = tolerance_for_role(role, &self.resolved_config);
@@ -2157,6 +2418,13 @@ impl DefaultGCodeEmitter {
                 let entity_travels = travel_moves_by_entity.get(&entity.entity_id);
                 let entity_z_hop = z_hops.get(&entity_idx);
 
+                // Canonical `GCode::travel_to`: emit the travel acceleration
+                // line at the start of the travel sequence (before the
+                // retract / lift / XY move it governs).
+                if entity_travels.is_some_and(|travels| !travels.is_empty()) {
+                    self.emit_travel_acceleration(layer.global_layer_index, commands, state);
+                }
+
                 // 1. Retracts (before tool change and travel)
                 if let Some(retracts) = entity_retracts {
                     for r in retracts.iter().filter(|r| !r.is_unretract) {
@@ -2272,7 +2540,11 @@ impl DefaultGCodeEmitter {
                         });
                     }
 
-                    self.push_pre_toolchange_tower_travel(commands);
+                    self.push_pre_toolchange_tower_travel(
+                        layer.global_layer_index,
+                        commands,
+                        state,
+                    );
                     commands.push(GCodeCommand::ToolChange {
                         after_entity_index: tc.after_entity_index,
                         from: tc.from_tool,
@@ -2282,7 +2554,9 @@ impl DefaultGCodeEmitter {
                         tc.from_tool,
                         tc.to_tool,
                         last_unshifted_xy,
+                        layer.global_layer_index,
                         commands,
+                        state,
                     );
                     state.current_tool = tc.to_tool;
                     if let Some(pa_cmd) = self.pressure_advance_command_for_tool(tc.to_tool) {

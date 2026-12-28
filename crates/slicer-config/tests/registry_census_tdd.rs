@@ -301,8 +301,9 @@ fn host_runtime_rows_are_exact() {
     // five packet-57 sequential-print keys + two ADR-0075 rows + two packet-68
     // extruder-identity rows + three ADR-0076 holder rows + two packet-11
     // alignment rows + two ticket-05 lifecycle rows + fifteen packet-70
-    // bed-temperature/plate rows + three packet-69 nozzle-hardness keys = 84.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 84);
+    // bed-temperature/plate rows + three packet-69 nozzle-hardness keys +
+    // twelve packet-35 acceleration keys = 96.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 96);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -587,6 +588,19 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "nozzle_hrc",
             "nozzle_type",
             "required_nozzle_HRC",
+            // Packet orca-feature-gaps_35: acceleration / accel_to_decel keys.
+            "accel_to_decel_enable",
+            "accel_to_decel_factor",
+            "default_acceleration",
+            "initial_layer_acceleration",
+            "inner_wall_acceleration",
+            "outer_wall_acceleration",
+            "top_surface_acceleration",
+            "travel_acceleration",
+            "bridge_acceleration",
+            "sparse_infill_acceleration",
+            "internal_solid_infill_acceleration",
+            "initial_layer_travel_acceleration",
         ]
     );
 
@@ -924,6 +938,183 @@ fn host_support_filament_keys_are_typed_without_shadow_defaults() {
         assert!(
             entry.denied_scopes.is_empty(),
             "object-authored selections remain admissible"
+        );
+    }
+}
+
+/// Packet orca-feature-gaps_35: the twelve acceleration rows reconcile to
+/// their canonical `PrintConfig.cpp` types, defaults, bounds, base keys and
+/// per-extruder vector scope, with zero omission from the config block.
+#[test]
+fn acceleration_keys_register_with_canonical_shapes_and_base_keys() {
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .expect("host registry must assemble")
+        .registry;
+    let expected = [
+        (
+            "accel_to_decel_enable",
+            "bool",
+            Some("true"),
+            None,
+            None,
+            None,
+            "print",
+            VectorScope::None,
+        ),
+        (
+            "accel_to_decel_factor",
+            "percent",
+            Some("50"),
+            Some(1.0),
+            Some(100.0),
+            None,
+            "print",
+            VectorScope::None,
+        ),
+        (
+            "default_acceleration",
+            "float",
+            Some("500"),
+            Some(0.0),
+            None,
+            None,
+            "print",
+            VectorScope::Extruder,
+        ),
+        (
+            "initial_layer_acceleration",
+            "float",
+            Some("300"),
+            Some(0.0),
+            None,
+            None,
+            "print",
+            VectorScope::Extruder,
+        ),
+        (
+            "inner_wall_acceleration",
+            "float",
+            Some("10000"),
+            Some(0.0),
+            None,
+            None,
+            "print",
+            VectorScope::Extruder,
+        ),
+        (
+            "outer_wall_acceleration",
+            "float",
+            Some("500"),
+            Some(0.0),
+            None,
+            None,
+            "print",
+            VectorScope::Extruder,
+        ),
+        (
+            "top_surface_acceleration",
+            "float",
+            Some("500"),
+            Some(0.0),
+            None,
+            None,
+            "print",
+            VectorScope::Extruder,
+        ),
+        (
+            "travel_acceleration",
+            "float",
+            Some("10000"),
+            Some(0.0),
+            None,
+            None,
+            "print",
+            VectorScope::Extruder,
+        ),
+        (
+            "bridge_acceleration",
+            "float_or_percent",
+            Some("50%"),
+            Some(0.0),
+            None,
+            Some("outer_wall_acceleration"),
+            "print",
+            VectorScope::Extruder,
+        ),
+        (
+            "sparse_infill_acceleration",
+            "float_or_percent",
+            Some("100%"),
+            Some(0.0),
+            None,
+            Some("default_acceleration"),
+            "print",
+            VectorScope::Extruder,
+        ),
+        (
+            "internal_solid_infill_acceleration",
+            "float_or_percent",
+            Some("100%"),
+            Some(0.0),
+            None,
+            Some("default_acceleration"),
+            "print",
+            VectorScope::Extruder,
+        ),
+        (
+            "initial_layer_travel_acceleration",
+            "float_or_percent",
+            Some("100%"),
+            Some(0.0),
+            None,
+            Some("travel_acceleration"),
+            "print",
+            VectorScope::Extruder,
+        ),
+    ];
+    for (key, field_type, default, min, max, base_key, scope, vector_scope) in expected {
+        let entry = registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("{key} must be registered from HOST_RUNTIME_KEYS"));
+        assert_eq!(entry.field_type, field_type, "{key} field type");
+        assert_eq!(entry.default.as_deref(), default, "{key} default");
+        assert_eq!(entry.min, min, "{key} min");
+        assert_eq!(entry.max, max, "{key} max");
+        assert_eq!(entry.base_key.as_deref(), base_key, "{key} base_key");
+        assert_eq!(entry.vector_scope, vector_scope, "{key} vector_scope");
+        assert!(
+            !entry.omit_from_config_block,
+            "{key} must stay emitted in the config block"
+        );
+        let row = HOST_RUNTIME_KEYS
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(row.scope, scope, "{key} preset scope");
+        let expected_denied = if vector_scope == VectorScope::Extruder {
+            ["object", "layer_range", "modifier", "paint_semantic"].as_slice()
+        } else {
+            [
+                "object",
+                "layer_range",
+                "modifier",
+                "paint_semantic",
+                "extruder",
+                "tool",
+            ]
+            .as_slice()
+        };
+        assert_eq!(
+            row.denied_scopes, expected_denied,
+            "{key} denied scopes must follow its vector axis"
+        );
+        assert_eq!(
+            entry.denied_scopes,
+            expected_denied
+                .iter()
+                .map(|scope| (*scope).to_owned())
+                .collect::<Vec<_>>(),
+            "{key} reconciled denied scopes"
         );
     }
 }
