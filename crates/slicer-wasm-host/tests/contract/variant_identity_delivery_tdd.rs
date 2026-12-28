@@ -178,9 +178,14 @@ fn module_config() -> Arc<ConfigView> {
         ("thick_internal_bridges", true),
         ("dont_filter_internal_bridges", false),
         ("enable_extra_bridge_layer", false),
+        // Packet 64 required read (manifest default).
+        ("detect_narrow_internal_solid_infill", true),
     ] {
         map.insert(key.into(), ConfigValue::Bool(value));
     }
+    // Packet 12 / packet 64 required reads (manifest defaults).
+    map.insert("fill_multiline".into(), ConfigValue::Int(1));
+    map.insert("seam_gap".into(), ConfigValue::Float(0.04));
     Arc::new(ConfigView::from_map(map))
 }
 

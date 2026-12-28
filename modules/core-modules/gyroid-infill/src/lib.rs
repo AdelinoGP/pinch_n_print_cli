@@ -37,15 +37,21 @@ use slicer_core::flow::{
     bridge_flow_factor, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
     BridgeFlowRequest, RoleWidthContext,
 };
+use slicer_core::narrow_solid::{
+    raw_emitter_clip_domain, split_solid_surface, NarrowSplit, SplitBranch,
+};
+use slicer_core::polygon_ops::union_ex;
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Point3WithWidth,
     Polygon,
 };
 use slicer_sdk::builders::InfillOutputBuilder;
+use slicer_sdk::concentric_internal::{fill_concentric_internal, ConcentricInternalParams};
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
+use slicer_sdk::OrderLockAllocator;
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -71,6 +77,18 @@ const CORRECTION_ANGLE_DEG: f64 = -45.0;
 /// Matches OrcaSlicer PatternTolerance = 0.2.
 // OrcaSlicer: PatternTolerance = 0.2
 const PATTERN_TOLERANCE: f64 = 0.2;
+
+/// Module-local fatal error code: `object_bounds` returned `HostUnavailable`.
+const ERR_OBJECT_BOUNDS_UNAVAILABLE: u32 = 1;
+/// Module-local fatal error code: the resolved width produced non-positive
+/// spacing (canonical `FlowErrorNegativeSpacing`).
+const ERR_NEGATIVE_SPACING: u32 = 2;
+/// Module-local fatal error code: the order-lock allocator is exhausted.
+const ERR_ORDER_LOCK_EXHAUSTED: u32 = 3;
+/// Module-local fatal error code: a percent `seam_gap` reached the module.
+const ERR_SEAM_GAP_PERCENT: u32 = 4;
+/// Module-local fatal error code: the Arachne wall generator failed.
+const ERR_ARACHNE_FAILED: u32 = 5;
 
 /// Gyroid TPMS infill generator.
 ///
@@ -106,6 +124,13 @@ pub struct GyroidInfill {
     align_infill_direction_to_model: bool,
     /// Host-published per-object model rotation in degrees.
     model_rotation_deg: f32,
+    /// Canonical `detect_narrow_internal_solid_infill`: split every
+    /// internal-solid area into a normal part and a narrow part filled with
+    /// `FillConcentricInternal`.
+    detect_narrow_internal_solid_infill: bool,
+    /// Canonical `seam_gap` in millimetres (canonical `Layer::make_fills`
+    /// `loop_clipping`), applied to every concentric loop end.
+    seam_gap: f64,
 }
 
 /// Maps a top/bottom shell depth index to the emitted extrusion role.
@@ -130,6 +155,158 @@ impl GyroidInfill {
     pub fn line_width(&self) -> f32 {
         self.line_width
     }
+}
+
+/// Clip raw (constant-width) gyroid paths to the module-side normal boundary.
+///
+/// `clip_polylines` works on centre lines, so each surviving polyline is rebuilt
+/// with the template path's constant width, flow factor and role (gyroid paths
+/// carry one width per path).
+fn clip_paths_to_domain(paths: Vec<ExtrusionPath3D>, domain: &[ExPolygon]) -> Vec<ExtrusionPath3D> {
+    let mut clipped_paths = Vec::new();
+    for path in paths {
+        if path.points.len() < 2 {
+            continue;
+        }
+        let template = path.points[0];
+        let centreline: Vec<Point2> = path
+            .points
+            .iter()
+            .map(|point| Point2::from_mm(point.x, point.y))
+            .collect();
+        for polyline in
+            slicer_core::polygon_ops::clip_polylines(std::slice::from_ref(&centreline), domain)
+        {
+            if polyline.len() < 2 {
+                continue;
+            }
+            let points = polyline
+                .iter()
+                .map(|point| {
+                    let (x, y) = point.to_mm();
+                    Point3WithWidth {
+                        x,
+                        y,
+                        z: template.z,
+                        width: template.width,
+                        flow_factor: template.flow_factor,
+                        overhang_quartile: None,
+                        dist_to_top_mm: 0.0,
+                        overhang_distance_mm: None,
+                    }
+                })
+                .collect();
+            clipped_paths.push(ExtrusionPath3D {
+                points,
+                ..path.clone()
+            });
+        }
+    }
+    clipped_paths
+}
+
+/// Read `detect_narrow_internal_solid_infill` per region (canonical reads
+/// `layerm->region().config().detect_narrow_internal_solid_infill`), falling
+/// back to the module-level value when the region carries no view. A non-bool
+/// value is fatal and names the key (`ConfigView::require_bool`).
+fn read_detect_narrow(region: &SliceRegionView, fallback: bool) -> Result<bool, ModuleError> {
+    match region.config() {
+        Some(view) if view.get("detect_narrow_internal_solid_infill").is_some() => {
+            Ok(view.require_bool("detect_narrow_internal_solid_infill")?)
+        }
+        _ => Ok(fallback),
+    }
+}
+
+/// Read `seam_gap` in millimetres, rejecting every percent spelling that
+/// reaches a module (canonical `Layer::make_fills` passes the resolved absolute
+/// millimetres).
+fn read_seam_gap(config: &ConfigView) -> Result<f64, ModuleError> {
+    if let Some(raw) = config.get("seam_gap") {
+        let percent_error = || {
+            ModuleError::fatal(
+                ERR_SEAM_GAP_PERCENT,
+                "gyroid-infill: seam_gap percent value reached the module; expected absolute millimetres after expansion",
+            )
+        };
+        match raw {
+            ConfigValue::FloatOrPercent {
+                is_percent: true, ..
+            } => return Err(percent_error()),
+            ConfigValue::Percent(_) => return Err(percent_error()),
+            ConfigValue::String(text) if text.trim().ends_with('%') => return Err(percent_error()),
+            _ => {}
+        }
+    }
+    config.require_float("seam_gap").map_err(|err| {
+        ModuleError::fatal(
+            ERR_SEAM_GAP_PERCENT,
+            format!("gyroid-infill: invalid seam_gap: {err}"),
+        )
+    })
+}
+
+/// Per-region `seam_gap`, falling back to the module value.
+fn read_region_seam_gap(region: &SliceRegionView, fallback: f64) -> Result<f64, ModuleError> {
+    match region.config() {
+        Some(view) if view.get("seam_gap").is_some() => read_seam_gap(view),
+        _ => Ok(fallback),
+    }
+}
+
+/// Fill the narrow part of one region with canonical `FillConcentricInternal`
+/// (spec D4) and publish the bucket.
+///
+/// One order-lock tag per narrow ExPolygon: canonical
+/// `FillConcentricInternal::no_sort()` is an atomic authored sequence
+/// (ADR-0062). `seam_origin` is the object's XY bbox centre — canonical
+/// `last_pos = (0, 0)` in the centred object frame — which the caller resolves
+/// through `slicer_sdk::host::object_bounds` (a missing read is fatal; spec D4,
+/// AC-N3). This fill performs no host read.
+#[allow(clippy::too_many_arguments)]
+fn emit_concentric_narrow(
+    seam_origin: Point2,
+    narrow: &[ExPolygon],
+    spacing_mm: f64,
+    layer_height_mm: f64,
+    nozzle_mm: f64,
+    seam_gap_mm: f64,
+    z: f32,
+    locks: &mut OrderLockAllocator,
+    output: &mut InfillOutputBuilder,
+) -> Result<(), ModuleError> {
+    if narrow.is_empty() {
+        return Ok(());
+    }
+    for expolygon in narrow {
+        let tag = locks.allocate().ok_or_else(|| {
+            ModuleError::fatal(
+                ERR_ORDER_LOCK_EXHAUSTED,
+                "gyroid-infill: order-lock tag space exhausted",
+            )
+        })?;
+        let params = ConcentricInternalParams {
+            spacing_mm,
+            layer_height_mm,
+            nozzle_diameter_mm: nozzle_mm,
+            loop_clipping_mm: seam_gap_mm,
+            seam_origin,
+            z,
+        };
+        let paths = fill_concentric_internal(expolygon, &params).map_err(|message| {
+            ModuleError::fatal(
+                ERR_ARACHNE_FAILED,
+                format!("gyroid-infill: concentric internal fill failed: {message}"),
+            )
+        })?;
+        for path in paths {
+            let mut path = path;
+            path.order_lock = Some(tag);
+            let _ = output.push_solid_path(path);
+        }
+    }
+    let _ = output.push_narrow_internal_solid_fill(narrow.to_vec());
+    Ok(())
 }
 
 #[slicer_module]
@@ -195,6 +372,10 @@ impl LayerModule for GyroidInfill {
         let thick_bridges = config.require_bool("thick_bridges")?;
         let thick_internal_bridges = config.require_bool("thick_internal_bridges")?;
 
+        let detect_narrow_internal_solid_infill =
+            config.require_bool("detect_narrow_internal_solid_infill")?;
+        let seam_gap = read_seam_gap(config)?;
+
         Ok(Self {
             density,
             base_angle,
@@ -214,6 +395,8 @@ impl LayerModule for GyroidInfill {
                 .get_float("model_rotation_deg")
                 .map(|value| value as f32)
                 .unwrap_or(0.0),
+            detect_narrow_internal_solid_infill,
+            seam_gap,
         })
     }
 
@@ -233,6 +416,9 @@ impl LayerModule for GyroidInfill {
         // base; the host owns the role speed, matching rectilinear-infill.
         let speed_factor = 1.0;
         let first_layer = layer_index == 0;
+        // Packet 64: one invocation-wide order-lock allocator, so every narrow
+        // ExPolygon's concentric loops get a distinct ADR-0062 tag.
+        let mut locks = OrderLockAllocator::new();
 
         // Per-role per-polygon emit (Q3 + Q5 partition contract): the host
         // pre-partitions every region's wall-inset into five pairwise-disjoint
@@ -358,6 +544,80 @@ impl LayerModule for GyroidInfill {
                 }
             };
 
+            // ── Packet 64: narrow internal-solid split (canonical
+            // `group_fills` → `split_solid_surface`, `Fill/Fill.cpp`) ────────
+            //
+            // The split domain is `union_ex` of every polygon this holder emits
+            // as `InternalSolidInfill`: the top and bottom buckets when their
+            // shell index ≥ 1, plus the whole internal-solid bucket. Gyroid's
+            // canonical pattern is not line-based, so it takes the geometric
+            // core branch (spec D2). Exposed depth-0 shells are never split.
+            let internal_role = ExtrusionRole::InternalSolidInfill;
+            let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
+            let bottom_role = solid_fill_role(
+                region.bottom_shell_index(),
+                ExtrusionRole::BottomSolidInfill,
+            );
+            let detect_narrow =
+                read_detect_narrow(region, self.detect_narrow_internal_solid_infill)?;
+            let narrow_split: Option<(NarrowSplit, f64, Point2)> = if detect_narrow
+                && region.should_emit(internal_role.clone())
+            {
+                let mut domain: Vec<ExPolygon> = Vec::new();
+                if top_role == internal_role {
+                    domain.extend(region.top_solid_fill().iter().cloned());
+                }
+                if bottom_role == internal_role {
+                    domain.extend(region.bottom_solid_fill().iter().cloned());
+                }
+                domain.extend(region.internal_solid_fill().iter().cloned());
+                if domain.is_empty() {
+                    None
+                } else {
+                    let width = resolve_role_width(
+                        internal_role.clone(),
+                        first_layer,
+                        false,
+                        &region_width_context,
+                    );
+                    let spacing_mm = line_width_to_spacing(width, layer_height).map_err(|err| {
+                        ModuleError::fatal(ERR_NEGATIVE_SPACING, format!("gyroid-infill: {err}"))
+                    })?;
+                    let split = split_solid_surface(
+                        &union_ex(&domain),
+                        f64::from(spacing_mm),
+                        SplitBranch::GeometricCore,
+                    );
+                    if split.narrow.is_empty() {
+                        None
+                    } else {
+                        // Resolve the seam origin before emitting anything:
+                        // canonical `last_pos = (0, 0)` in the centred
+                        // object frame is the object's XY bbox centre in
+                        // world millimetres, and a missing bounds read must
+                        // abort with no paths and no bucket (AC-N3).
+                        let bounds =
+                            slicer_sdk::host::object_bounds(region.object_id()).map_err(|err| {
+                                ModuleError::fatal(
+                                    ERR_OBJECT_BOUNDS_UNAVAILABLE,
+                                    format!(
+                                        "gyroid-infill: object_bounds unavailable for {}: {err}",
+                                        region.object_id()
+                                    ),
+                                )
+                            })?;
+                        let seam_origin = Point2::from_mm(
+                            (bounds.min.x + bounds.max.x) * 0.5,
+                            (bounds.min.y + bounds.max.y) * 0.5,
+                        );
+                        Some((split, f64::from(spacing_mm), seam_origin))
+                    }
+                }
+            } else {
+                None
+            };
+            let internal_replaced = narrow_split.is_some();
+
             // Sparse role: canonical `sparse_infill_density` and the resolved
             // sparse width.
             let sparse_width = resolve_role_width(
@@ -387,48 +647,47 @@ impl LayerModule for GyroidInfill {
             // 100% (the two surface-density keys are packet 14's, not yet
             // declared here). The emitted role decides the width: depth 0 is
             // TopSolidInfill, deeper shells are InternalSolidInfill.
-            let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
             let top_width =
                 resolve_role_width(top_role.clone(), first_layer, false, &region_width_context);
-            emit_polys(
-                region.top_solid_fill(),
-                top_role.clone(),
-                top_role,
-                SOLID_DENSITY,
-                top_width,
-                top_width,
-                1.0,
-                true,
-                region_angle_deg,
-                1,
-                0.0,
-                output,
-            );
+            if !(internal_replaced && top_role == internal_role) {
+                emit_polys(
+                    region.top_solid_fill(),
+                    top_role.clone(),
+                    top_role.clone(),
+                    SOLID_DENSITY,
+                    top_width,
+                    top_width,
+                    1.0,
+                    true,
+                    region_angle_deg,
+                    1,
+                    0.0,
+                    output,
+                );
+            }
 
-            let bottom_role = solid_fill_role(
-                region.bottom_shell_index(),
-                ExtrusionRole::BottomSolidInfill,
-            );
             let bottom_width = resolve_role_width(
                 bottom_role.clone(),
                 first_layer,
                 false,
                 &region_width_context,
             );
-            emit_polys(
-                region.bottom_solid_fill(),
-                bottom_role.clone(),
-                bottom_role,
-                SOLID_DENSITY,
-                bottom_width,
-                bottom_width,
-                1.0,
-                true,
-                region_angle_deg,
-                1,
-                0.0,
-                output,
-            );
+            if !(internal_replaced && bottom_role == internal_role) {
+                emit_polys(
+                    region.bottom_solid_fill(),
+                    bottom_role.clone(),
+                    bottom_role.clone(),
+                    SOLID_DENSITY,
+                    bottom_width,
+                    bottom_width,
+                    1.0,
+                    true,
+                    region_angle_deg,
+                    1,
+                    0.0,
+                    output,
+                );
+            }
 
             let internal_width = resolve_role_width(
                 ExtrusionRole::InternalSolidInfill,
@@ -436,22 +695,70 @@ impl LayerModule for GyroidInfill {
                 false,
                 &region_width_context,
             );
-            emit_polys(
-                region.internal_solid_fill(),
-                // The internal bucket's role: the internal-solid label at
-                // `internal_solid_infill_line_width`, gated on its own claim.
-                ExtrusionRole::InternalSolidInfill,
-                ExtrusionRole::InternalSolidInfill,
-                SOLID_DENSITY,
-                internal_width,
-                internal_width,
-                1.0,
-                true,
-                region_angle_deg,
-                1,
-                0.0,
-                output,
-            );
+            if let Some((split, spacing_mm, seam_origin)) = narrow_split.as_ref() {
+                // Packet 64 D3: all three sources share one role, so the normal
+                // part is emitted once over the union-derived `normal`. Gyroid
+                // emits raw waves, so it clips to the module-side
+                // pattern-specific boundary packet 12's ADR-0025 amendment
+                // permits (`raw_emitter_clip_domain`); wall-side boundaries
+                // keep their pre-packet linker semantics.
+                // Gyroid waves are generated over an expanded bbox of their
+                // input polygon, so generating over the clip domain alone would
+                // leave waves in the narrow part. The raw output is clipped to
+                // the module-side boundary instead.
+                let clip = raw_emitter_clip_domain(split, *spacing_mm);
+                let mut normal_paths: Vec<ExtrusionPath3D> = Vec::new();
+                for expoly in &split.normal {
+                    let mut paths = self.fill_expolygon(
+                        expoly,
+                        z,
+                        speed_factor,
+                        SOLID_DENSITY,
+                        internal_width,
+                        internal_width,
+                        1.0,
+                        region_angle_deg,
+                        1,
+                        0.0,
+                    );
+                    for path in &mut paths {
+                        path.role = ExtrusionRole::InternalSolidInfill;
+                    }
+                    normal_paths.extend(paths);
+                }
+                for path in clip_paths_to_domain(normal_paths, &clip) {
+                    let _ = output.push_solid_path(path);
+                }
+                let seam_gap = read_region_seam_gap(region, self.seam_gap)?;
+                emit_concentric_narrow(
+                    *seam_origin,
+                    &split.narrow,
+                    *spacing_mm,
+                    f64::from(layer_height),
+                    f64::from(region_width_context.nozzle_diameter),
+                    seam_gap,
+                    z,
+                    &mut locks,
+                    output,
+                )?;
+            } else {
+                emit_polys(
+                    region.internal_solid_fill(),
+                    // The internal bucket's role: the internal-solid label at
+                    // `internal_solid_infill_line_width`, gated on its own claim.
+                    ExtrusionRole::InternalSolidInfill,
+                    ExtrusionRole::InternalSolidInfill,
+                    SOLID_DENSITY,
+                    internal_width,
+                    internal_width,
+                    1.0,
+                    true,
+                    region_angle_deg,
+                    1,
+                    0.0,
+                    output,
+                );
+            }
 
             // Bridges: canonical `Layer::make_fills` overrides every bridge
             // surface to 100 then applies `bridge_density` (external) or

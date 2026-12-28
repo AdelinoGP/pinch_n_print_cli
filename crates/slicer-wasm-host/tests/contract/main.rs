@@ -20,6 +20,7 @@ mod finalization_role_round_trip_tdd;
 mod finalization_view_motion_data_tdd;
 mod host_services_tdd;
 mod infill_holder_resolution_painted_region_tdd;
+mod infill_narrow_internal_solid_channel_tdd;
 mod infill_postprocess_empty_commit_tdd;
 mod infill_postprocess_view_identity_tdd;
 mod layer_collection_builder_contract_tdd;

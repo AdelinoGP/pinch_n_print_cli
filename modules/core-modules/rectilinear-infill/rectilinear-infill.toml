@@ -241,6 +241,24 @@ display     = "Model rotation"
 group       = "Infill"
 description = "Host-published per-object model rotation in degrees, added to the fill angle when align_infill_direction_to_model is on."
 
+[config.schema.detect_narrow_internal_solid_infill]
+type    = "bool"
+default = true
+display = "Detect Narrow Internal Solid Infill"
+group   = "Strength"
+denied_scopes = ["tool"]
+description = "Split every internal-solid area into a normal part and a narrow part filled with the concentric-internal override (canonical group_fills + split_solid_surface, Fill/Fill.cpp)."
+
+[config.schema.seam_gap]
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+default = "10%"
+min     = 0.0
+display = "Seam gap"
+group   = "Strength"
+denied_scopes = ["extruder", "tool"]
+description = "Length clipped from the end of every concentric path (canonical Layer::make_fills loop_clipping; FillConcentricInternal::fill_surface_extrusion clip_end)."
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = true

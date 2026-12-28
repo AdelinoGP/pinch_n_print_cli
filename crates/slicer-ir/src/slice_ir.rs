@@ -574,9 +574,14 @@ pub const CURRENT_PERIMETER_IR_SCHEMA_VERSION: SemVer = SemVer {
 /// carrier so raft-fill groups commit by full source identity. IR Versioning
 /// Contract: "New optional field added | Minor (1.0 → 1.1) | Yes — old modules
 /// ignore it".
+///
+/// Minor bump to 1.3.0 (packet orca-feature-gaps_64) adds the additive,
+/// `#[serde(default)]` `InfillRegion.narrow_internal_solid_fill` polygon bucket:
+/// the internal-solid holder's `split_solid_surface` narrow expolygons, which
+/// `Layer::InfillPostProcess` consumers re-emit verbatim (ADR-0028).
 pub const CURRENT_INFILL_IR_SCHEMA_VERSION: SemVer = SemVer {
     major: 1,
-    minor: 2,
+    minor: 3,
     patch: 0,
 };
 
@@ -3806,6 +3811,13 @@ pub struct InfillRegion {
     /// Internal bridge paths generated over sparse infill.
     #[serde(default)]
     pub internal_bridge_infill: Vec<ExtrusionPath3D>,
+    /// Narrow internal-solid polygons the holder filled with
+    /// `FillConcentricInternal` (canonical `split_solid_surface`'s narrow part).
+    /// Published so `Layer::InfillPostProcess` consumers (`infill-gap-fill`) can
+    /// exclude the exact narrow area; every post-process module re-emits the
+    /// bucket verbatim (ADR-0028 full re-emit contract).
+    #[serde(default)]
+    pub narrow_internal_solid_fill: Vec<ExPolygon>,
 }
 
 /// Raft-fill polygon group attributed to one source region.

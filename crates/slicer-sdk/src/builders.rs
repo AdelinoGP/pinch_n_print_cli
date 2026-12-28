@@ -39,6 +39,9 @@ pub struct InfillOutputBuilder {
     solid_paths: Vec<ExtrusionPath3D>,
     ironing_paths: Vec<ExtrusionPath3D>,
     raft_fill: Vec<Vec<ExPolygon>>,
+    /// Narrow internal-solid polygon groups (canonical `split_solid_surface`
+    /// narrow part) — one group per `push_narrow_internal_solid_fill` call.
+    narrow_internal_solid_fill: Vec<Vec<ExPolygon>>,
     /// Explicit origin set by `begin_region` — the highest-precedence
     /// origin for per-region infill output pushes. Carries the full region
     /// identity (`object_id`, `region_id`, `variant_chain`); the macro drain
@@ -54,6 +57,9 @@ pub struct InfillOutputBuilder {
     /// Per-`push_ironing_path` origin tags, parallel to `ironing_paths`.
     ironing_path_origins: Vec<Option<RegionOrigin>>,
     raft_fill_origins: Vec<Option<RegionOrigin>>,
+    /// Per-`push_narrow_internal_solid_fill` origin tags, parallel to
+    /// `narrow_internal_solid_fill`.
+    narrow_internal_solid_fill_origins: Vec<Option<RegionOrigin>>,
 }
 
 impl InfillOutputBuilder {
@@ -64,11 +70,13 @@ impl InfillOutputBuilder {
             solid_paths: Vec::new(),
             ironing_paths: Vec::new(),
             raft_fill: Vec::new(),
+            narrow_internal_solid_fill: Vec::new(),
             current_origin: None,
             sparse_path_origins: Vec::new(),
             solid_path_origins: Vec::new(),
             ironing_path_origins: Vec::new(),
             raft_fill_origins: Vec::new(),
+            narrow_internal_solid_fill_origins: Vec::new(),
         }
     }
 
@@ -123,6 +131,23 @@ impl InfillOutputBuilder {
         Ok(())
     }
 
+    /// Push a narrow internal-solid polygon group.
+    ///
+    /// Canonical `split_solid_surface` (`Fill/Fill.cpp`) hands the narrow part
+    /// of an internal-solid surface to `FillConcentricInternal`; this bucket
+    /// publishes that exact area so `Layer::InfillPostProcess` consumers can
+    /// exclude it from gap fill (packet 64 D6). Every post-process module
+    /// re-emits it verbatim under ADR-0028's full re-emit contract.
+    pub fn push_narrow_internal_solid_fill(
+        &mut self,
+        polygons: Vec<ExPolygon>,
+    ) -> Result<(), String> {
+        self.narrow_internal_solid_fill.push(polygons);
+        self.narrow_internal_solid_fill_origins
+            .push(self.current_origin.clone());
+        Ok(())
+    }
+
     /// Get all sparse paths (for testing).
     #[doc(hidden)]
     pub fn sparse_paths(&self) -> &[ExtrusionPath3D] {
@@ -167,6 +192,18 @@ impl InfillOutputBuilder {
     #[doc(hidden)]
     pub fn raft_fill_origins(&self) -> &[Option<RegionOrigin>] {
         &self.raft_fill_origins
+    }
+
+    /// Get all narrow internal-solid polygon groups (for testing).
+    #[doc(hidden)]
+    pub fn narrow_internal_solid_fill(&self) -> &[Vec<ExPolygon>] {
+        &self.narrow_internal_solid_fill
+    }
+
+    /// Per-group origin tags for narrow internal-solid polygons (macro drain).
+    #[doc(hidden)]
+    pub fn narrow_internal_solid_fill_origins(&self) -> &[Option<RegionOrigin>] {
+        &self.narrow_internal_solid_fill_origins
     }
 }
 

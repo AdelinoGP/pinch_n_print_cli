@@ -130,7 +130,7 @@ pub const STAGES: &[StageSpec] = &[
         tier_id: TIER_LAYER,
         trait_name: "LayerModule",
         wit_dir: "layer-infill-postprocess",
-        wit_package: "slicer:layer-infill-postprocess@1.0.0",
+        wit_package: "slicer:layer-infill-postprocess@2.0.0",
         wit_interface: "infill-postprocess",
         wit_world: "infill-postprocess-module",
     },

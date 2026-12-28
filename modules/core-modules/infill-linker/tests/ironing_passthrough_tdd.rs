@@ -53,6 +53,7 @@ fn prior_infill() -> Vec<InfillRegion> {
                 path(ExtrusionRole::Ironing, 1.25, 3.0),
             ],
             internal_bridge_infill: Vec::new(),
+            narrow_internal_solid_fill: Vec::new(),
         },
         // exhaustive: this carrier fixture explicitly sets every InfillRegion field used by the roundtrip assertion.
         InfillRegion {
@@ -63,6 +64,7 @@ fn prior_infill() -> Vec<InfillRegion> {
             solid_infill: vec![],
             ironing: vec![path(ExtrusionRole::Ironing, 0.66, -2.0)],
             internal_bridge_infill: Vec::new(),
+            narrow_internal_solid_fill: Vec::new(),
         },
     ]
 }

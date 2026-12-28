@@ -304,6 +304,11 @@ pub fn infill_ir_to_prior_regions(
                 .map(ir_to_wit_extrusion_path)
                 .collect(),
             ironing: r.ironing.iter().map(ir_to_wit_extrusion_path).collect(),
+            narrow_internal_solid_fill: r
+                .narrow_internal_solid_fill
+                .iter()
+                .map(crate::marshal::leaf::ir_to_wit_expolygon)
+                .collect(),
         })
         .collect()
 }
@@ -496,9 +501,15 @@ pub fn convert_infill_output(
         .collect::<Result<_, _>>()?;
     let raft_fill = collected.raft_fill.clone();
 
+    let narrow_polygons = collected.narrow_internal_solid_fill.clone();
+
     let any_tagged = collected.sparse_path_origins.iter().any(Option::is_some)
         || collected.solid_path_origins.iter().any(Option::is_some)
-        || collected.ironing_path_origins.iter().any(Option::is_some);
+        || collected.ironing_path_origins.iter().any(Option::is_some)
+        || collected
+            .narrow_internal_solid_fill_origins
+            .iter()
+            .any(Option::is_some);
 
     fn mint_infill_region(o: &OriginId) -> slicer_ir::InfillRegion {
         slicer_ir::InfillRegion {
@@ -509,6 +520,7 @@ pub fn convert_infill_output(
             solid_infill: Vec::new(),
             ironing: Vec::new(),
             internal_bridge_infill: Vec::new(),
+            narrow_internal_solid_fill: Vec::new(),
         }
     }
 
@@ -546,6 +558,18 @@ pub fn convert_infill_output(
             },
         )
         .map_err(|e| infill_untagged_msg(e, "ironing"))?;
+
+    bucket
+        .drain(
+            "narrow_internal_solid_fill",
+            narrow_polygons,
+            &collected.narrow_internal_solid_fill_origins,
+            |r, polygons| {
+                r.narrow_internal_solid_fill
+                    .extend(wit_to_ir_expolygons(&polygons));
+            },
+        )
+        .map_err(|e| infill_untagged_msg(e, "narrow_internal_solid_fill"))?;
 
     let mut regions = bucket.into_regions();
     enforce_authored_coloring(&mut regions, authored);

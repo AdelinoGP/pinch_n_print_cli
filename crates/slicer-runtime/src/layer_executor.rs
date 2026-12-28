@@ -4226,6 +4226,12 @@ fn merge_infill_ir(existing: &mut InfillIR, incoming: InfillIR) {
                 target
                     .internal_bridge_infill
                     .extend(new_region.internal_bridge_infill);
+                // Packet 64: one holder writes the narrow internal-solid bucket
+                // per region under the internal-solid claim, so concatenation is
+                // the Layer::Infill merge rule (same as the path buckets).
+                target
+                    .narrow_internal_solid_fill
+                    .extend(new_region.narrow_internal_solid_fill);
             }
             None => existing.regions.push(new_region),
         }
@@ -4235,6 +4241,53 @@ fn merge_infill_ir(existing: &mut InfillIR, incoming: InfillIR) {
 
 #[cfg(test)]
 mod tests {
+    /// Packet 64: `merge_infill_ir` concatenates the narrow internal-solid
+    /// bucket, exactly as it concatenates the path buckets. One holder writes it
+    /// per region under the internal-solid claim, so concatenation is the
+    /// `Layer::Infill` merge rule.
+    #[test]
+    fn merge_infill_ir_concatenates_the_narrow_internal_solid_bucket() {
+        let rectangle = |min_x: f32, max_x: f32| slicer_ir::ExPolygon {
+            contour: slicer_ir::Polygon {
+                points: vec![
+                    slicer_ir::Point2::from_mm(min_x, 0.0),
+                    slicer_ir::Point2::from_mm(max_x, 0.0),
+                    slicer_ir::Point2::from_mm(max_x, 1.0),
+                    slicer_ir::Point2::from_mm(min_x, 1.0),
+                ],
+            },
+            holes: Vec::new(),
+        };
+        // exhaustive: this fixture pins every InfillRegion field the merge assertion reads.
+        let region = |polygons: Vec<slicer_ir::ExPolygon>| slicer_ir::InfillRegion {
+            object_id: "obj".to_string(),
+            region_id: 0,
+            variant_chain: Vec::new(),
+            sparse_infill: Vec::new(),
+            solid_infill: Vec::new(),
+            ironing: Vec::new(),
+            internal_bridge_infill: Vec::new(),
+            narrow_internal_solid_fill: polygons,
+        };
+        let mut existing = slicer_ir::InfillIR {
+            regions: vec![region(vec![rectangle(0.0, 1.0)])],
+            ..slicer_ir::InfillIR::default()
+        };
+        let incoming = slicer_ir::InfillIR {
+            regions: vec![region(vec![rectangle(2.0, 3.0)])],
+            ..slicer_ir::InfillIR::default()
+        };
+
+        super::merge_infill_ir(&mut existing, incoming);
+
+        assert_eq!(existing.regions.len(), 1, "one region per identity");
+        assert_eq!(
+            existing.regions[0].narrow_internal_solid_fill,
+            vec![rectangle(0.0, 1.0), rectangle(2.0, 3.0)],
+            "the narrow bucket must concatenate across Layer::Infill outputs"
+        );
+    }
+
     #[test]
     fn ensure_infill_slot_committed_fills_an_unoccupied_infill_slot() {
         // Regression (wave_overhang_bridge_fill_e2e): work-free layers left
@@ -4752,6 +4805,7 @@ mod tests {
                 ],
                 ironing: vec![path(ExtrusionRole::Ironing)],
                 internal_bridge_infill: vec![path(ExtrusionRole::InternalBridgeInfill)],
+                narrow_internal_solid_fill: Vec::new(),
             }],
         };
 

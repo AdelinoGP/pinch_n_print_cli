@@ -846,6 +846,7 @@ fn infill_region(jitter: f32) -> InfillRegion {
         )],
         ironing: vec![support_segment(2, ExtrusionRole::Ironing, jitter)],
         internal_bridge_infill: Vec::new(),
+        narrow_internal_solid_fill: Vec::new(),
     }
 }
 

@@ -4474,7 +4474,8 @@ pub fn deconstruct_layer_ctx(
             let empty = infill.sparse_paths.is_empty()
                 && infill.solid_paths.is_empty()
                 && infill.ironing_paths.is_empty()
-                && infill.raft_fill.is_empty();
+                && infill.raft_fill.is_empty()
+                && infill.narrow_internal_solid_fill.is_empty();
             if empty && stage_id == "Layer::InfillPostProcess" {
                 // The stage's contract is replace-with-complete-re-emit
                 // (ADR-0028 §Amendment Change 3), so an invocation that ran and

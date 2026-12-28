@@ -3,7 +3,7 @@ package slicer:layer-preparation@1.0.0;
 interface preparation-types {
     use slicer:types/geometry.{point2, point3, point3-with-width, bounding-box3};
     use slicer:config/config-types.{config-view};
-    use slicer:ir-handles/ir-handles@1.0.0.{ex-polygon, paint-semantic, surface-group-id, surface-group, quartile-band, seam-position};
+    use slicer:ir-handles/ir-handles@2.0.0.{ex-polygon, paint-semantic, surface-group-id, surface-group, quartile-band, seam-position};
 
     enum preparation-error {
         not-ready,
@@ -526,7 +526,7 @@ world prepared-infill-module {
 }
 
 world prepared-infill-postprocess-module {
-    include slicer:layer-infill-postprocess/infill-postprocess-module@1.0.0;
+    include slicer:layer-infill-postprocess/infill-postprocess-module@2.0.0;
     import preparation-types;
     import plan-access;
     export prepare;

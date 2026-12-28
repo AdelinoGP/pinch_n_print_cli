@@ -493,14 +493,14 @@ pub mod layer_perimeters {
         // and `slicer:config/config-types` interfaces.
         with: {
             "slicer:config/config-types.config-view": super::ConfigViewData,
-            "slicer:ir-handles/ir-handles@1.0.0.slice-region-view": super::SliceRegionData,
-            "slicer:ir-handles/ir-handles@1.0.0.perimeter-region-view": super::PerimeterRegionData,
-            "slicer:ir-handles/ir-handles@1.0.0.infill-output-builder": super::InfillOutputBuilderData,
-            "slicer:ir-handles/ir-handles@1.0.0.perimeter-output-builder": super::PerimeterOutputBuilderData,
-            "slicer:ir-handles/ir-handles@1.0.0.gcode-output-builder": super::GcodeOutputBuilderData,
-            "slicer:ir-handles/ir-handles@1.0.0.layer-collection-builder": super::LayerCollectionBuilderData,
-            "slicer:ir-handles/ir-handles@1.0.0.support-output-builder": super::SupportOutputBuilderData,
-            "slicer:ir-handles/ir-handles@1.0.0.paint-region-layer-view": super::PaintRegionLayerData,
+            "slicer:ir-handles/ir-handles@2.0.0.slice-region-view": super::SliceRegionData,
+            "slicer:ir-handles/ir-handles@2.0.0.perimeter-region-view": super::PerimeterRegionData,
+            "slicer:ir-handles/ir-handles@2.0.0.infill-output-builder": super::InfillOutputBuilderData,
+            "slicer:ir-handles/ir-handles@2.0.0.perimeter-output-builder": super::PerimeterOutputBuilderData,
+            "slicer:ir-handles/ir-handles@2.0.0.gcode-output-builder": super::GcodeOutputBuilderData,
+            "slicer:ir-handles/ir-handles@2.0.0.layer-collection-builder": super::LayerCollectionBuilderData,
+            "slicer:ir-handles/ir-handles@2.0.0.support-output-builder": super::SupportOutputBuilderData,
+            "slicer:ir-handles/ir-handles@2.0.0.paint-region-layer-view": super::PaintRegionLayerData,
         },
     });
     #[cfg(not(feature = "wasmtime"))]
@@ -542,7 +542,7 @@ pub mod layer_perimeters_postprocess {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
     #[cfg(not(feature = "wasmtime"))]
@@ -555,7 +555,7 @@ pub mod layer_perimeters_postprocess {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
         generate_all,
     });
@@ -578,7 +578,7 @@ pub mod layer_infill {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
             // Specialist query-view resources imported by this world; the
             // record types (`support-plan-entry-view` etc.) are generated
             // locally per world, only the resource backing structs are
@@ -597,7 +597,7 @@ pub mod layer_infill {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
             // Specialist query-view resources imported by this world; the
             // record types (`support-plan-entry-view` etc.) are generated
             // locally per world, only the resource backing structs are
@@ -624,7 +624,7 @@ pub mod layer_infill_postprocess {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
     #[cfg(not(feature = "wasmtime"))]
@@ -637,7 +637,7 @@ pub mod layer_infill_postprocess {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
         generate_all,
     });
@@ -660,7 +660,7 @@ pub mod layer_support {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
             // Specialist support-query resource imported by this world
             // (packet layer-module-preparation_01, W7a).
             "slicer:support-queries/support-queries@1.0.0.support-query-view":
@@ -677,7 +677,7 @@ pub mod layer_support {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
             // Specialist support-query resource imported by this world
             // (packet layer-module-preparation_01, W7a).
         },
@@ -702,7 +702,7 @@ pub mod layer_anchored_events {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
     #[cfg(not(feature = "wasmtime"))]
@@ -715,7 +715,7 @@ pub mod layer_anchored_events {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
         generate_all,
     });
@@ -738,7 +738,7 @@ pub mod layer_support_postprocess {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
             "slicer:support-queries/support-queries@1.0.0.support-query-view":
                 super::SupportQueryViewData,
         },
@@ -753,7 +753,7 @@ pub mod layer_support_postprocess {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,        },
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,        },
         generate_all,
     });
     #[cfg(feature = "wasmtime")]
@@ -775,7 +775,7 @@ pub mod layer_path_optimization {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
     #[cfg(not(feature = "wasmtime"))]
@@ -788,7 +788,7 @@ pub mod layer_path_optimization {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
         generate_all,
     });
@@ -811,7 +811,7 @@ pub mod prepass_mesh_analysis {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
     #[cfg(not(feature = "wasmtime"))]
@@ -824,7 +824,7 @@ pub mod prepass_mesh_analysis {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
         generate_all,
     });
@@ -856,7 +856,7 @@ pub mod prepass_layer_planning {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
     #[cfg(not(feature = "wasmtime"))]
@@ -869,7 +869,7 @@ pub mod prepass_layer_planning {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
         generate_all,
     });
@@ -900,7 +900,7 @@ pub mod prepass_seam_planning {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
     #[cfg(not(feature = "wasmtime"))]
@@ -913,7 +913,7 @@ pub mod prepass_seam_planning {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
         generate_all,
     });
@@ -950,7 +950,7 @@ pub mod prepass_slice_postprocess {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
             "slicer:prepass-types/prepass-types": super::prepass_seam_planning::slicer::prepass_types::prepass_types,
         },
     });
@@ -964,7 +964,7 @@ pub mod prepass_slice_postprocess {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
             "slicer:prepass-types/prepass-types": super::prepass_seam_planning::slicer::prepass_types::prepass_types,
         },
         generate_all,
@@ -997,7 +997,7 @@ pub mod prepass_support_geometry {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
             "slicer:prepass-types/prepass-types": super::prepass_seam_planning::slicer::prepass_types::prepass_types,
         },
     });
@@ -1011,7 +1011,7 @@ pub mod prepass_support_geometry {
             "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
             "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
             "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
             "slicer:prepass-types/prepass-types": super::prepass_seam_planning::slicer::prepass_types::prepass_types,
         },
         generate_all,
@@ -1461,7 +1461,7 @@ pub mod finalization_layer {
             // See the identical note in the `prepass` bindgen! block above:
             // `host-services#generate-arachne-walls` (packet 112, Step 9A)
             // transitively pulls in `slicer:ir-handles/ir-handles`.
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
     #[cfg(not(feature = "wasmtime"))]
@@ -1478,7 +1478,7 @@ pub mod finalization_layer {
             // See the identical note in the `prepass` bindgen! block above:
             // `host-services#generate-arachne-walls` (packet 112, Step 9A)
             // transitively pulls in `slicer:ir-handles/ir-handles`.
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
         generate_all,
     });
@@ -1573,7 +1573,7 @@ pub mod postpass_gcode {
             // See the identical note in the `prepass` bindgen! block above:
             // `host-services#generate-arachne-walls` (packet 112, Step 9A)
             // transitively pulls in `slicer:ir-handles/ir-handles`.
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
     #[cfg(not(feature = "wasmtime"))]
@@ -1590,7 +1590,7 @@ pub mod postpass_gcode {
             // See the identical note in the `prepass` bindgen! block above:
             // `host-services#generate-arachne-walls` (packet 112, Step 9A)
             // transitively pulls in `slicer:ir-handles/ir-handles`.
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
         generate_all,
     });
@@ -1665,7 +1665,7 @@ pub mod postpass_text {
             // See the identical note in the `prepass` bindgen! block above:
             // `host-services#generate-arachne-walls` (packet 112, Step 9A)
             // transitively pulls in `slicer:ir-handles/ir-handles`.
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
     #[cfg(not(feature = "wasmtime"))]
@@ -1682,7 +1682,7 @@ pub mod postpass_text {
             // See the identical note in the `prepass` bindgen! block above:
             // `host-services#generate-arachne-walls` (packet 112, Step 9A)
             // transitively pulls in `slicer:ir-handles/ir-handles`.
-            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:ir-handles/ir-handles@2.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
         generate_all,
     });
@@ -4986,6 +4986,19 @@ impl ir::HostInfillOutputBuilder for HostExecutionContext {
         let origin = self.effective_perimeter_origin();
         self.infill_output.raft_fill.push(polygons);
         self.infill_output.raft_fill_origins.push(origin);
+        self.record_write("InfillIR");
+        Ok(Ok(()))
+    }
+    fn push_narrow_internal_solid_fill(
+        &mut self,
+        _self_: Resource<InfillOutputBuilderData>,
+        polygons: Vec<ExPolygon>,
+    ) -> wasmtime::Result<Result<(), String>> {
+        let origin = self.effective_perimeter_origin();
+        self.infill_output.narrow_internal_solid_fill.push(polygons);
+        self.infill_output
+            .narrow_internal_solid_fill_origins
+            .push(origin);
         self.record_write("InfillIR");
         Ok(Ok(()))
     }

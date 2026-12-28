@@ -1,7 +1,7 @@
 package slicer:layer-support-postprocess@2.0.0;
 
 interface support-postprocess {
-    use slicer:ir-handles/ir-handles@1.0.0.{layer-idx, slice-region-view,
+    use slicer:ir-handles/ir-handles@2.0.0.{layer-idx, slice-region-view,
         prior-support-entry, support-output-builder};
     use slicer:support-queries/support-queries@1.0.0.{support-query-view};
     use slicer:config/config-types.{config-view};
@@ -18,7 +18,7 @@ world support-postprocess-module {
     import slicer:common/host-services;
     import slicer:common/profiling;
     import slicer:config/config-types;
-    import slicer:ir-handles/ir-handles@1.0.0;
+    import slicer:ir-handles/ir-handles@2.0.0;
     import slicer:support-queries/support-queries@1.0.0;
     export support-postprocess;
 }

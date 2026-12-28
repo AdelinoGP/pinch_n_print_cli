@@ -62,7 +62,7 @@ Compatibility decisions must use all four dimensions:
   `run-infill-postprocess` by bumping the `world-layer` tier world 1.0.0 →
   2.0.0. That version is historical: packet 164 replaced the tier worlds with
   fresh per-stage packages, all cut at `@1.0.0` (today
-  `slicer:layer-infill-postprocess@1.0.0` — see
+  `slicer:layer-infill-postprocess@2.0.0` — see
   `docs/03_wit_and_manifest.md`). The rule survives the reset: the next
   parameter added to a per-stage export costs that package a major bump.
 - **WIT world versions are advisory.** They are erased from guest binaries at

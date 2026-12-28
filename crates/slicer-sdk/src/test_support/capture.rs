@@ -34,6 +34,7 @@ pub struct InfillOutputCapture {
     sparse_paths: Vec<ExtrusionPath3D>,
     solid_paths: Vec<ExtrusionPath3D>,
     ironing_paths: Vec<ExtrusionPath3D>,
+    narrow_internal_solid_fill: Vec<Vec<ExPolygon>>,
 }
 
 impl InfillOutputCapture {
@@ -107,6 +108,32 @@ impl InfillOutputCapture {
     /// ```
     pub fn push_ironing_path(&mut self, path: ExtrusionPath3D) {
         self.ironing_paths.push(path);
+    }
+
+    /// Push a narrow internal-solid polygon group (packet 64 mirror of
+    /// [`slicer_sdk::builders::InfillOutputBuilder::push_narrow_internal_solid_fill`]).
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use slicer_ir::{ExPolygon, Polygon};
+    /// use slicer_sdk::test_support::capture::InfillOutputCapture;
+    ///
+    /// let mut cap = InfillOutputCapture::new();
+    /// cap.push_narrow_internal_solid_fill(vec![ExPolygon {
+    ///     contour: Polygon { points: vec![] },
+    ///     holes: vec![],
+    /// }]);
+    /// assert_eq!(cap.narrow_internal_solid_fill().len(), 1);
+    /// ```
+    pub fn push_narrow_internal_solid_fill(&mut self, polygons: Vec<ExPolygon>) {
+        self.narrow_internal_solid_fill.push(polygons);
+    }
+
+    /// Borrow every captured narrow internal-solid polygon group.
+    #[must_use]
+    pub fn narrow_internal_solid_fill(&self) -> &[Vec<ExPolygon>] {
+        &self.narrow_internal_solid_fill
     }
 
     /// Borrow all captured sparse infill paths.

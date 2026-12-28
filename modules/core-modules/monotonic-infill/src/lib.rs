@@ -29,10 +29,13 @@ use slicer_core::fill_lines::{fill_surface_by_lines, LinesParams};
 use slicer_core::flow::{
     flow_to_width, line_width_to_spacing, resolve_role_width, RoleWidthContext,
 };
+use slicer_core::narrow_solid::{split_solid_surface, NarrowSplit, SplitBranch};
+use slicer_core::polygon_ops::union_ex;
 use slicer_ir::{
-    ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth,
+    ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Point3WithWidth,
 };
 use slicer_sdk::builders::InfillOutputBuilder;
+use slicer_sdk::concentric_internal::{fill_concentric_internal, ConcentricInternalParams};
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
@@ -47,6 +50,10 @@ const DEFAULT_LAYER_HEIGHT_MM: f32 = 0.2;
 const ERR_ORDER_LOCK_EXHAUSTED: u32 = 2;
 /// Module-local fatal error code: the resolved width produced non-positive spacing.
 const ERR_NEGATIVE_SPACING: u32 = 3;
+/// Module-local fatal error code: a percent `seam_gap` reached the module.
+const ERR_SEAM_GAP_PERCENT: u32 = 4;
+/// Module-local fatal error code: the Arachne wall generator failed.
+const ERR_ARACHNE_FAILED: u32 = 5;
 
 /// Monotonic solid infill generator.
 pub struct MonotonicInfill {
@@ -63,6 +70,13 @@ pub struct MonotonicInfill {
     zaa_dont_alternate_fill_direction: bool,
     /// Resolved per-role width inputs.
     width_context: RoleWidthContext,
+    /// Canonical `detect_narrow_internal_solid_infill`: split every
+    /// internal-solid area into a normal part and a narrow part filled with
+    /// `FillConcentricInternal`.
+    detect_narrow_internal_solid_infill: bool,
+    /// Canonical `seam_gap` in millimetres (canonical `Layer::make_fills`
+    /// `loop_clipping`), applied to every concentric loop end.
+    seam_gap: f64,
 }
 
 fn solid_fill_role(shell_index: Option<u8>, exposed: ExtrusionRole) -> ExtrusionRole {
@@ -78,6 +92,110 @@ fn width_value(config: &ConfigView, key: &str) -> f32 {
         Some(ConfigValue::Int(w)) => *w as f32,
         _ => 0.0,
     }
+}
+
+/// Read `detect_narrow_internal_solid_infill` per region (canonical reads
+/// `layerm->region().config().detect_narrow_internal_solid_infill`), falling
+/// back to the module-level value when the region carries no view. A non-bool
+/// value is fatal and names the key (`ConfigView::require_bool`).
+fn read_detect_narrow(region: &SliceRegionView, fallback: bool) -> Result<bool, ModuleError> {
+    match region.config() {
+        Some(view) if view.get("detect_narrow_internal_solid_infill").is_some() => {
+            Ok(view.require_bool("detect_narrow_internal_solid_infill")?)
+        }
+        _ => Ok(fallback),
+    }
+}
+
+/// Read `seam_gap` in millimetres, rejecting every percent spelling that
+/// reaches a module (canonical `Layer::make_fills` passes the resolved absolute
+/// millimetres).
+fn read_seam_gap(config: &ConfigView) -> Result<f64, ModuleError> {
+    if let Some(raw) = config.get("seam_gap") {
+        let percent_error = || {
+            ModuleError::fatal(
+                ERR_SEAM_GAP_PERCENT,
+                "monotonic-infill: seam_gap percent value reached the module; expected absolute millimetres after expansion",
+            )
+        };
+        match raw {
+            ConfigValue::FloatOrPercent {
+                is_percent: true, ..
+            } => return Err(percent_error()),
+            ConfigValue::Percent(_) => return Err(percent_error()),
+            ConfigValue::String(text) if text.trim().ends_with('%') => return Err(percent_error()),
+            _ => {}
+        }
+    }
+    config.require_float("seam_gap").map_err(|err| {
+        ModuleError::fatal(
+            ERR_SEAM_GAP_PERCENT,
+            format!("monotonic-infill: invalid seam_gap: {err}"),
+        )
+    })
+}
+
+/// Per-region `seam_gap`, falling back to the module value.
+fn read_region_seam_gap(region: &SliceRegionView, fallback: f64) -> Result<f64, ModuleError> {
+    match region.config() {
+        Some(view) if view.get("seam_gap").is_some() => read_seam_gap(view),
+        _ => Ok(fallback),
+    }
+}
+
+/// Fill the narrow part of one region with canonical `FillConcentricInternal`
+/// (spec D4) and publish the bucket.
+///
+/// One order-lock tag per narrow ExPolygon: canonical
+/// `FillConcentricInternal::no_sort()` is an atomic authored sequence
+/// (ADR-0062). `seam_origin` is the object's XY bbox centre — canonical
+/// `last_pos = (0, 0)` in the centred object frame — which the caller resolves
+/// through `slicer_sdk::host::object_bounds` (spec D4, AC-N3). This fill
+/// performs no host read.
+#[allow(clippy::too_many_arguments)]
+fn emit_concentric_narrow(
+    seam_origin: Point2,
+    narrow: &[ExPolygon],
+    spacing_mm: f64,
+    layer_height_mm: f64,
+    nozzle_mm: f64,
+    seam_gap_mm: f64,
+    z: f32,
+    locks: &mut OrderLockAllocator,
+    output: &mut InfillOutputBuilder,
+) -> Result<(), ModuleError> {
+    if narrow.is_empty() {
+        return Ok(());
+    }
+    for expolygon in narrow {
+        let tag = locks.allocate().ok_or_else(|| {
+            ModuleError::fatal(
+                ERR_ORDER_LOCK_EXHAUSTED,
+                "monotonic-infill: order-lock tag space exhausted",
+            )
+        })?;
+        let params = ConcentricInternalParams {
+            spacing_mm,
+            layer_height_mm,
+            nozzle_diameter_mm: nozzle_mm,
+            loop_clipping_mm: seam_gap_mm,
+            seam_origin,
+            z,
+        };
+        let paths = fill_concentric_internal(expolygon, &params).map_err(|message| {
+            ModuleError::fatal(
+                ERR_ARACHNE_FAILED,
+                format!("monotonic-infill: concentric internal fill failed: {message}"),
+            )
+        })?;
+        for path in paths {
+            let mut path = path;
+            path.order_lock = Some(tag);
+            let _ = output.push_solid_path(path);
+        }
+    }
+    let _ = output.push_narrow_internal_solid_fill(narrow.to_vec());
+    Ok(())
 }
 
 #[slicer_module]
@@ -113,6 +231,9 @@ impl LayerModule for MonotonicInfill {
                 .get_bool("zaa_dont_alternate_fill_direction")
                 .unwrap_or(false),
             width_context,
+            detect_narrow_internal_solid_infill: config
+                .require_bool("detect_narrow_internal_solid_infill")?,
+            seam_gap: read_seam_gap(config)?,
         })
     }
 
@@ -197,6 +318,21 @@ impl LayerModule for MonotonicInfill {
                 };
             let angle_rad = f64::from(solid_infill_direction).to_radians() + layer_angle;
 
+            // ── Packet 64: narrow internal-solid split (canonical
+            // `group_fills` → `split_solid_surface`, `Fill/Fill.cpp`) ────────
+            //
+            // The split domain is `union_ex` of every polygon this holder emits
+            // as `InternalSolidInfill`: the top and bottom buckets when their
+            // shell index ≥ 1, plus the whole internal-solid bucket. Monotonic
+            // is line-based in canonical, and its scan lines run along
+            // `angle_rad` (`solid_infill_direction` + the per-layer alternation,
+            // packet 12). Exposed depth-0 shells are never split.
+            let internal_role = ExtrusionRole::InternalSolidInfill;
+            let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
+            let bottom_role = solid_fill_role(
+                region.bottom_shell_index(),
+                ExtrusionRole::BottomSolidInfill,
+            );
             let mut region_width_context = self.width_context;
             region_width_context.line_width = slicer_sdk::config_resolution::resolve_float(
                 region,
@@ -208,6 +344,49 @@ impl LayerModule for MonotonicInfill {
                 .and_then(|c| c.get_float("nozzle_diameter"))
                 .map(|value| value as f32)
                 .unwrap_or(self.width_context.nozzle_diameter);
+
+            let detect_narrow =
+                read_detect_narrow(region, self.detect_narrow_internal_solid_infill)?;
+            let narrow_split: Option<(NarrowSplit, f64)> = if detect_narrow
+                && region.should_emit(internal_role.clone())
+            {
+                let mut domain: Vec<ExPolygon> = Vec::new();
+                if top_role == internal_role {
+                    domain.extend(region.top_solid_fill().iter().cloned());
+                }
+                if bottom_role == internal_role {
+                    domain.extend(region.bottom_solid_fill().iter().cloned());
+                }
+                domain.extend(region.internal_solid_fill().iter().cloned());
+                if domain.is_empty() {
+                    None
+                } else {
+                    let width = resolve_role_width(
+                        internal_role.clone(),
+                        first_layer,
+                        false,
+                        &region_width_context,
+                    );
+                    let spacing_mm = line_width_to_spacing(width, layer_height).map_err(|err| {
+                        ModuleError::fatal(ERR_NEGATIVE_SPACING, format!("monotonic-infill: {err}"))
+                    })?;
+                    let split = split_solid_surface(
+                        &union_ex(&domain),
+                        f64::from(spacing_mm),
+                        SplitBranch::LineBased {
+                            line_direction_rad: angle_rad,
+                        },
+                    );
+                    if split.narrow.is_empty() {
+                        None
+                    } else {
+                        Some((split, f64::from(spacing_mm)))
+                    }
+                }
+            } else {
+                None
+            };
+            let internal_replaced = narrow_split.is_some();
 
             let mut emit_set = |polys: &[ExPolygon],
                                 role: ExtrusionRole,
@@ -279,21 +458,46 @@ impl LayerModule for MonotonicInfill {
             };
 
             // Top shells: depth 0 is TopSolidInfill, depth >= 1 internal solid.
-            let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
-            emit_set(region.top_solid_fill(), top_role, output)?;
+            if !(internal_replaced && top_role == internal_role) {
+                emit_set(region.top_solid_fill(), top_role.clone(), output)?;
+            }
 
-            let bottom_role = solid_fill_role(
-                region.bottom_shell_index(),
-                ExtrusionRole::BottomSolidInfill,
-            );
-            emit_set(region.bottom_solid_fill(), bottom_role, output)?;
+            if !(internal_replaced && bottom_role == internal_role) {
+                emit_set(region.bottom_solid_fill(), bottom_role.clone(), output)?;
+            }
 
-            // Converted islands / internal bucket always use InternalSolidInfill.
-            emit_set(
-                region.internal_solid_fill(),
-                ExtrusionRole::InternalSolidInfill,
-                output,
-            )?;
+            if let Some((split, spacing_mm)) = narrow_split.as_ref() {
+                // Packet 64 D3: monotonic is self-clipping, so the normal part
+                // goes straight to `fill_surface_by_lines`, which applies
+                // canonical's own `ExPolygonWithOffset` inset. All three
+                // sources share one role, so the normal part is emitted once
+                // over the union-derived `normal`.
+                emit_set(&split.normal, ExtrusionRole::InternalSolidInfill, output)?;
+
+                let seam_gap = read_region_seam_gap(region, self.seam_gap)?;
+                // Reuse the object bbox already resolved above for the fill
+                // reference: canonical `last_pos = (0, 0)` in the centred
+                // object frame is its centre in world millimetres.
+                let seam_origin = reference;
+                emit_concentric_narrow(
+                    seam_origin,
+                    &split.narrow,
+                    *spacing_mm,
+                    f64::from(layer_height),
+                    f64::from(region_width_context.nozzle_diameter),
+                    seam_gap,
+                    z,
+                    &mut locks,
+                    output,
+                )?;
+            } else {
+                // Converted islands / internal bucket always use InternalSolidInfill.
+                emit_set(
+                    region.internal_solid_fill(),
+                    ExtrusionRole::InternalSolidInfill,
+                    output,
+                )?;
+            }
         }
         Ok(())
     }

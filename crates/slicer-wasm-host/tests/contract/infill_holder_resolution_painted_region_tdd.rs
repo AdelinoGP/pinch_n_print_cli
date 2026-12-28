@@ -158,6 +158,13 @@ fn build_module_config() -> Arc<ConfigView> {
     // Fail-closed migration keys (gyroid-infill.toml / rectilinear-infill.toml
     // manifest defaults): required reads since the fallback removal.
     map.insert("infill_direction".into(), ConfigValue::Float(45.0));
+    // Packet 12 / packet 64 required reads (manifest defaults).
+    map.insert("fill_multiline".into(), ConfigValue::Int(1));
+    map.insert(
+        "detect_narrow_internal_solid_infill".into(),
+        ConfigValue::Bool(true),
+    );
+    map.insert("seam_gap".into(), ConfigValue::Float(0.04));
     Arc::new(ConfigView::from_map(map))
 }
 
