@@ -38,7 +38,7 @@ travel_speed               = { default = 120.0, range = "> 0" }
 travel_speed_z             = { default = 0.0,   range = ">= 0", note = "0 = use travel_speed for Z" }
 initial_layer_speed        = { default = 30.0,  range = "> 0" }
 initial_layer_infill_speed = { default = 60.0,  range = "> 0" }
-initial_layer_travel_speed = { default = 120.0, range = "> 0" }
+initial_layer_travel_speed = { default = 120.0, range = "> 0", type = "float_or_percent", note = "canonical coFloatsOrPercents over travel_speed; percent resolves in FeedrateConfig::from_raw_config" }
 wipe_speed                 = { default = 96.0,  range = ">= 0", note = "canonical min 0; canonical coFloatOrPercent over travel_speed" }
 filament_ironing_speed     = { default = 0.0,   range = ">= 0", note = "0 = use ironing_speed" }
 overhang_1_4_speed         = { default = 0.0,   range = ">= 0", note = "0 = no override (packet 57)" }
@@ -285,3 +285,5 @@ travel_slope                       = { default = 3.0, type = "float", range = "[
 z_offset                           = { default = 0.0, type = "float", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat key z_offset, default 0.0 mm; additive shift applied to every emitted Z coordinate (GCode::_do_export / change_layer); VectorScope::None" }
 retraction_distances_when_cut      = { default = 18.0, type = "float", range = "[10, 18]", vector_scope = "tool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats key retraction_distances_when_cut, default 18.0 mm, min 10 max 18; published as singular [retraction_distance_when_cut] and plural [retraction_distances_when_cut] (GCode::set_extruder / update_placeholder_parser_with_variant_params); VectorScope::Tool" }
 retraction_distances_when_ec       = { default = 10.0, type = "float", range = "[0, 10]", vector_scope = "tool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats nullable key retraction_distances_when_ec, default 10.0 mm, min 0 max 10 (non-nullable port representation); published as singular [retraction_distance_when_ec] and plural [retraction_distances_when_ec]; VectorScope::Tool" }
+# Packet orca-feature-gaps_37: first-layer speeds and the slow-down ramp.
+slow_down_layers                       = { default = 0, type = "int", range = ">= 0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt, default 0, min 0; linear ramp from initial_layer_* to role speed over the first N model layers (GCode.cpp::_extrude)" }

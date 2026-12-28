@@ -447,8 +447,8 @@ pub fn execute_postpass_with_owned_capture(
     // geometry without modifying ordered_entities. The layers arrive owned;
     // reconciling in place avoids the historical whole-print `to_vec` copy.
     let mut reconciled_layers: Vec<LayerCollectionIR> = layer_irs;
-    let travel_f = emitter.travel_feedrate_mm_per_min();
     for layer in &mut reconciled_layers {
+        let travel_f = emitter.travel_feedrate_for_layer_mm_per_min(layer.global_layer_index);
         slicer_gcode::reconcile_finalization_travel(layer, travel_f);
     }
 

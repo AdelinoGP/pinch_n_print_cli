@@ -32,7 +32,7 @@ max-ir-schema     = "5.0.0"
 type          = "enum"
 values        = ["everywhere", "topbottom", "nowhere"]
 default       = "nowhere"
-denied_scopes = ["tool"]
+denied_scopes = ["extruder", "tool"]
 display       = "Apply gap fill"
 group         = "Strength"
 

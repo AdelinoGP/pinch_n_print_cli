@@ -83,6 +83,32 @@ fn format_scaled_fixed(scaled: i128, decimals: u32) -> String {
     out
 }
 
+/// First-layer extrusion base speed (`GCode::_extrude`, `GCode.cpp`) for one
+/// emission fixture role on `layer_index` (no `slow_down_layers` ramp in this
+/// property config; `resolved` carries no `slow_down_layers` extension).
+fn expected_emission_base_speed(
+    config: &FeedrateConfig,
+    role: &ExtrusionRole,
+    layer_index: u32,
+) -> f32 {
+    let mut speed = expected_base_speed_mm_per_s(config, RoleSlot::from_role(role));
+    if layer_index == 0 && !matches!(role, ExtrusionRole::BottomSolidInfill) {
+        let perimeter = matches!(
+            role,
+            ExtrusionRole::OuterWall | ExtrusionRole::InnerWall | ExtrusionRole::ThinWall
+        );
+        speed = if perimeter || matches!(role, ExtrusionRole::Brim) {
+            config.initial_layer_speed
+        } else {
+            config.initial_layer_infill_speed
+        };
+    }
+    if matches!(role, ExtrusionRole::Skirt) && config.skirt_speed > 0.0 {
+        speed = config.skirt_speed;
+    }
+    speed
+}
+
 /// Independent trimmed decimal rendering of one f32 coordinate.
 ///
 /// On the declared domain (`1/8` mm XY, `1/4` mm Z) the value times
@@ -1660,7 +1686,7 @@ fn emission_feedrate_config() -> FeedrateConfig {
 /// block is not modelled here), wipe-tower retract synthesis disabled in the
 /// positive domain, and a dyadic first-layer height.
 fn emission_resolved_config() -> slicer_ir::ResolvedConfig {
-    slicer_ir::ResolvedConfig {
+    let mut resolved = slicer_ir::ResolvedConfig {
         disable_m73: true,
         enable_prime_tower: false,
         filament_diameter: 1.75,
@@ -1668,7 +1694,14 @@ fn emission_resolved_config() -> slicer_ir::ResolvedConfig {
         retract_length: 2.0,
         filament_density: None,
         ..slicer_ir::ResolvedConfig::default()
-    }
+    };
+    // The state model covers extrusion/travel/retract/tool-change commands,
+    // not the packet-24 object-label comments.
+    resolved.extensions.insert(
+        "gcode_label_objects".to_owned(),
+        slicer_ir::ConfigValue::Bool(false),
+    );
+    resolved
 }
 
 /// The documented `;TYPE:` label for a role.
@@ -1770,10 +1803,6 @@ fn build_emission_model(
     let initial_layer_print_height = resolved.initial_layer_print_height as f32;
     let mut prev_role: Option<ExtrusionRole> = None;
     let mut tools_with_moves = std::collections::BTreeSet::new();
-    let travel_f = feedrate_from_base_mm_per_s(
-        expected_base_speed_mm_per_s(feedrate, RoleSlot::CustomTravel),
-        1.0,
-    );
     let travel_role = ExtrusionRole::Custom("Travel".to_string());
 
     for layer in layers {
@@ -1787,6 +1816,12 @@ fn build_emission_model(
         }
         emitted_layers += 1;
 
+        let layer_travel_speed = if layer.global_layer_index == 0 {
+            feedrate.initial_layer_travel_speed
+        } else {
+            feedrate.travel_speed
+        };
+        let travel_f = feedrate_from_base_mm_per_s(layer_travel_speed, 1.0);
         let height_delta = match prev_layer_z {
             Some(previous) => layer.z - previous,
             None => initial_layer_print_height,
@@ -1884,7 +1919,7 @@ fn build_emission_model(
                 let factor = profile
                     .and_then(|factors| factors.get(point_index).copied())
                     .unwrap_or(entity.path.speed_factor);
-                let base = expected_base_speed_mm_per_s(feedrate, RoleSlot::from_role(role));
+                let base = expected_emission_base_speed(feedrate, role, layer.global_layer_index);
                 commands.push(ModelCommand::Move {
                     x: Some(point.x),
                     y: Some(point.y),
@@ -2701,8 +2736,10 @@ fn emission_negative_modes() -> Result<(), String> {
             point.flow_factor = flow;
         }
         entity.path.speed_factor = speed_factor;
+        // Non-first-layer row so the automatic-volumetric branch owns the zero
+        // base speed instead of the canonical first-layer override.
         let layer = slicer_ir::LayerCollectionIR {
-            global_layer_index: 0,
+            global_layer_index: 1,
             z: 0.25,
             ordered_entities: vec![entity],
             ..Default::default()
@@ -2773,7 +2810,7 @@ fn emission_negative_modes() -> Result<(), String> {
         point.flow_factor = 1.0;
     }
     let layer = slicer_ir::LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: 0.25,
         ordered_entities: vec![entity],
         ..Default::default()

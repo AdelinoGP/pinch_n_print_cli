@@ -158,6 +158,8 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     // Packet orca-feature-gaps_23: firmware retraction and Z offset.
     "use_firmware_retraction",
     "z_offset",
+    // Packet orca-feature-gaps_37: first-layer speeds and slow-down ramp.
+    "slow_down_layers",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool

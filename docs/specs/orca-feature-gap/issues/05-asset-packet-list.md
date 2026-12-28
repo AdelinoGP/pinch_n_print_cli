@@ -623,6 +623,8 @@ consumed.
 
 **Authored by ticket 65 (2026-09-07): 1 key in, none shed, packet 291.** Tier B held, owner `crates/slicer-gcode` stands but the seam corrected (feedrate.rs is the speed table only — the arm is a per-entity blend in emit.rs over that table); canonical scalarity IS held (coInt scalar — no ticket-125 vector arm); defaults ARE identity (`0`/`1` inert by the `> 1` gate, AC-2 pins it).
 
+**Implemented in `orca-feature-gaps_37_slow-down-layers-initial-layer-speed` (2026-12-28, re-authored under ticket 219 absorbing ticket 208):** `slow_down_layers` is live in `HOST_RUNTIME_KEYS` (`int`, default `0`, `min = 0`) on the `ResolvedConfig::extensions` carrier, and the three live-but-unread `FeedrateConfig` keys `initial_layer_speed`, `initial_layer_infill_speed`, and `initial_layer_travel_speed` are wired into `DefaultGCodeEmitter::resolve_extrusion_feedrate` (canonical `GCode.cpp::_extrude` first-layer / over-raft selection and `slow_down_layers` linear ramp, `support_raft_layers`-offset) and `postpass.rs` per-layer `reconcile_finalization_travel` travel feedrate. Recorded divergences and Rule 9 deferrals are in DEV-243.
+
 ### P59 — Speed / Jerk (XY) — emitter (8 keys, Tier B; packet 292)
 
 `default_jerk`, `default_junction_deviation`, `infill_jerk`, `initial_layer_jerk`, `inner_wall_jerk`, `outer_wall_jerk`, `top_surface_jerk`, `travel_jerk`

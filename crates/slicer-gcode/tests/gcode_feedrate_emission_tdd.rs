@@ -14,7 +14,7 @@ fn per_role_speed_resolves_to_f_token() {
     // Expected F tokens: 1800 / 3600 / 7200 mm/min on the first print move
     // of each region.
     let mut layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: 0.2,
         ordered_entities: vec![],
         tool_changes: vec![],
@@ -58,7 +58,7 @@ fn per_role_speed_resolves_to_f_token() {
             tool_index: *entity_id as u32,
             region_key: RegionKey {
                 region_id: *entity_id,
-                global_layer_index: 0,
+                global_layer_index: 1,
                 object_id: "obj".to_string(),
                 variant_chain: Vec::new(),
             },
@@ -116,7 +116,7 @@ fn per_role_speed_resolves_to_f_token() {
 #[test]
 fn speed_factor_modulates_role_speed() {
     let mut layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: 0.2,
         ordered_entities: vec![],
         tool_changes: vec![],
@@ -154,7 +154,7 @@ fn speed_factor_modulates_role_speed() {
         path,
         region_key: RegionKey {
             region_id: 0,
-            global_layer_index: 0,
+            global_layer_index: 1,
             object_id: "obj".to_string(),
             variant_chain: Vec::new(),
         },
@@ -702,7 +702,7 @@ fn per_point_speed_profile_varies_f_within_one_entity() {
     );
 
     let layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: 0.2,
         ordered_entities: vec![entity],
         speed_profiles: vec![EntitySpeedProfile {
@@ -760,7 +760,7 @@ fn per_point_speed_profile_indexes_original_points_after_simplification() {
     );
 
     let layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: 0.2,
         ordered_entities: vec![entity],
         speed_profiles: vec![EntitySpeedProfile {
@@ -831,7 +831,7 @@ fn unprofiled_entity_in_a_profiled_layer_keeps_whole_entity_speed() {
     unprofiled.path.speed_factor = 0.5;
 
     let layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: 0.2,
         ordered_entities: vec![profiled, unprofiled],
         speed_profiles: vec![EntitySpeedProfile {
@@ -914,7 +914,7 @@ fn per_point_profile_replaces_rather_than_scales_whole_entity_speed_factor() {
     entity.path.speed_factor = 0.5;
 
     let layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: 0.2,
         ordered_entities: vec![entity],
         speed_profiles: vec![EntitySpeedProfile {
@@ -1035,7 +1035,10 @@ fn raw_config_source_wires_feedrate_table_into_emitted_f_values() {
         FeedrateConfig::from_raw_config(&raw),
     );
 
+    // Non-first-layer fixture: role speeds (not layer-0 initial-layer speeds)
+    // are the contract under test.
     let mut layer = LayerCollectionIR {
+        global_layer_index: 1,
         z: 0.2,
         ..Default::default()
     };

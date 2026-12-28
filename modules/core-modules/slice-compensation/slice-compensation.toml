@@ -95,9 +95,10 @@ min  = 0.0
 group = "Quality"
 
 [config.schema.nozzle_diameter]
-type         = "float"
-vector_scope = "extruder"
-group        = "Quality"
+type          = "float"
+vector_scope  = "extruder"
+group         = "Quality"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
 [config.schema.outer_wall_line_width]
 type     = "float_or_percent"

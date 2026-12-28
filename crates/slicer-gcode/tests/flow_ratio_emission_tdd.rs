@@ -229,7 +229,7 @@ fn default_identity_mixed_roles_emit_unscaled_e_and_f() {
             )
         })
         .collect();
-    let gcode = emit_default(ResolvedConfig::default(), &[layer(0, entities)])
+    let gcode = emit_default(ResolvedConfig::default(), &[layer(1, entities)])
         .expect("default mixed-role fixture must emit");
     let deltas = extrusion_deltas(&gcode);
     assert_eq!(
@@ -655,7 +655,7 @@ fn adr_0072_auto_feedrate_receives_effective_flow_factor() {
         },
     ];
     let layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: 0.25,
         ordered_entities: vec![entity(1, 0, ExtrusionRole::OuterWall, path, None)],
         ..Default::default()
@@ -926,7 +926,7 @@ fn order_locked_entity_bypasses_all_ratio_scaling() {
         ConfigValue::Float(12.0),
     );
     let layer = layer(
-        0,
+        1,
         vec![
             entity(
                 1,
@@ -955,8 +955,9 @@ fn order_locked_entity_bypasses_all_ratio_scaling() {
         "locked segment E is unscaled",
     );
     assert_eq!(deltas[0].f, 9000.0, "locked segment F is unscaled");
-    // Unlocked segment: 0.5^4 ratio chain * PCHIP(0.5 mm).
-    let unlocked_factor = 0.5_f64.powi(4) * PCHIP_AT_0_5_MM;
+    // Unlocked segment on layer 1: 0.5^3 ratio chain (print, filament,
+    // internal-solid; first_layer_flow_ratio is layer-0 only) * PCHIP(0.5 mm).
+    let unlocked_factor = 0.5_f64.powi(3) * PCHIP_AT_0_5_MM;
     assert_close(
         f64::from(deltas[1].e),
         expected_e(0.5, unlocked_factor),

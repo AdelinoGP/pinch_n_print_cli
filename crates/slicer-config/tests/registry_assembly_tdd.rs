@@ -1316,6 +1316,10 @@ fn live_host_channels_carry_the_adr_0075_vector_axes() {
             "nozzle_temperature_range_high",
             // Packet orca-feature-gaps_69: per-tool filament hardness requirement.
             "required_nozzle_HRC",
+            // Packet orca-feature-gaps_23: per-tool wipe & cut/EC distance keys.
+            "retract_after_wipe",
+            "retraction_distances_when_cut",
+            "retraction_distances_when_ec",
             "supertack_plate_temp",
             "supertack_plate_temp_initial_layer",
             "textured_cool_plate_temp",
@@ -1351,6 +1355,7 @@ fn live_host_channels_carry_the_adr_0075_vector_axes() {
             "outer_wall_acceleration",
             "outer_wall_jerk",
             "pressure_advance",
+            "retract_before_wipe",
             "retract_length",
             "retract_length_toolchange",
             "retract_lift_above",
@@ -1358,11 +1363,17 @@ fn live_host_channels_carry_the_adr_0075_vector_axes() {
             "retract_lift_enforce",
             "retract_restart_extra",
             "retract_restart_extra_toolchange",
+            "retract_when_changing_layer",
+            "retraction_minimum_travel",
             "sparse_infill_acceleration",
             "top_surface_acceleration",
             "top_surface_jerk",
             "travel_acceleration",
             "travel_jerk",
+            "travel_slope",
+            "wipe",
+            "wipe_distance",
+            "z_hop_types",
         ]
     );
     let machine_pairs = registry

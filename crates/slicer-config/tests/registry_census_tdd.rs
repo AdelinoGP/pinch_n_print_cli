@@ -374,8 +374,9 @@ fn host_runtime_rows_are_exact() {
     // retraction/restart/lift/cut-placeholder rows + five packet-25 spiral-vase
     // rows + four packet-24 G-code output-mode rows + one packet-48
     // counterbore-hole-bridging row + twelve packet-23 retraction/wipe/lift/
-    // firmware/cut-placeholder rows = 179.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 179);
+    // firmware/cut-placeholder rows + one packet orca-feature-gaps_37
+    // slow_down_layers row = 180.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 180);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -773,6 +774,8 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "z_offset",
             "retraction_distances_when_cut",
             "retraction_distances_when_ec",
+            // Packet orca-feature-gaps_37: first-layer speeds and slow-down ramp.
+            "slow_down_layers",
         ]
     );
 
@@ -2099,8 +2102,11 @@ fn gap_fill_target_is_a_module_enum_key() {
         manifest["config"]["schema"]["gap_fill_target"]["denied_scopes"]
             .as_array()
             .expect("denied_scopes array"),
-        &vec![toml::Value::String("tool".to_string())],
-        "gap scope is not a filament property, so `tool` is denied"
+        &vec![
+            toml::Value::String("extruder".to_string()),
+            toml::Value::String("tool".to_string()),
+        ],
+        "gap scope is not an extruder/filament property, so `extruder` and `tool` are denied"
     );
     assert!(registry.entry("filter_out_gap_fill").is_some());
 
