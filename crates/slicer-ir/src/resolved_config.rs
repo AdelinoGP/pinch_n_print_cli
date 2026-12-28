@@ -30,6 +30,7 @@
 #[cfg(test)]
 use std::collections::HashMap;
 
+use crate::bed_temp::{BedTempFormula, BedType};
 use crate::config_schema::VectorScope;
 
 use crate::slice_ir::{ConfigValue, InfillType, SupportType, WallGenerator};
@@ -2885,6 +2886,227 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         selector: false,
         denied_scopes: &[],
         vector_scope: VectorScope::None,
+    },
+    // P38 + P78 (packet orca-feature-gaps_70): canonical bed-plate type,
+    // formula selector, multi-bed compatibility gate, and the 12 per-filament
+    // plate-temperature vectors. All canonical `init_fff_params`
+    // (`PrintConfig.cpp`) declarations; read by `Print::validate`
+    // (`Print.cpp`), `GCode.cpp` (`get_bed_temperature`,
+    // `get_highest_bed_temperature`, `_print_first_layer_bed_temperature`,
+    // `process_layer`, `_do_export`) and `machine-gcode-emit`.
+    HostRuntimeKey {
+        key: "curr_bed_type",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("Cool Plate"),
+        meta: HostKeyMeta {
+            display: Some("Bed Type"),
+            group: Some("Machine G-code"),
+            values: BedType::CONFIG_VALUES,
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "bed_temperature_formula",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("by_highest_temp"),
+        meta: HostKeyMeta {
+            display: Some("Bed Temperature Formula"),
+            group: Some("Machine G-code"),
+            values: BedTempFormula::CONFIG_VALUES,
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "support_multi_bed_types",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta {
+            display: Some("Support Multi Bed Types"),
+            group: Some("Machine G-code"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "cool_plate_temp",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("35"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(300.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "cool_plate_temp_initial_layer",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("35"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(120.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "eng_plate_temp",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("45"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(300.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "eng_plate_temp_initial_layer",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("45"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(300.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "hot_plate_temp",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("45"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(300.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "hot_plate_temp_initial_layer",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("45"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(300.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "textured_plate_temp",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("45"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(300.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "textured_plate_temp_initial_layer",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("45"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(300.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "textured_cool_plate_temp",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("40"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(300.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "textured_cool_plate_temp_initial_layer",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("40"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(120.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "supertack_plate_temp",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("35"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(120.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "supertack_plate_temp_initial_layer",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("35"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(120.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
     },
 ];
 

@@ -12,6 +12,8 @@
 // pushed the invocation past ~117 fields. 512 leaves headroom for further
 // printer families.
 
+/// Canonical bed-plate type and bed-temperature selection model (packet 70).
+pub mod bed_temp;
 /// Belt-printer kinematics (ticket 10, P2.2/P2.3).
 pub mod belt;
 pub mod config_schema;

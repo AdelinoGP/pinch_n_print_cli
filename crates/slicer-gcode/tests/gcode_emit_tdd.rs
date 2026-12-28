@@ -3015,3 +3015,338 @@ fn second_layer_nozzle_temperature_multi_tool_used_only() {
         "only used tool 0 differs from its initial-layer temperature; tool 1 matches and unused tool 2 must not emit"
     );
 }
+
+// ============================================================================
+// Packet orca-feature-gaps_70: layer-2 bed-temperature transition
+// ============================================================================
+
+/// One two-point Outer-Wall entity on `tool` at `z`.
+fn bed_temp_entity(entity_id: u64, tool: u32, z: f32) -> PrintEntity {
+    let mut entity = print_entity_fixture_with_id(
+        vec![
+            point3_with_width(0.0, 0.0, z),
+            point3_with_width(1.0, 0.0, z),
+        ],
+        ExtrusionRole::OuterWall,
+        entity_id,
+    );
+    entity.tool_index = tool;
+    entity
+}
+
+/// One layer row carrying `entities`.
+fn bed_temp_row(index: u32, z: f32, entities: Vec<PrintEntity>) -> LayerCollectionIR {
+    let mut row = layer_collection_fixture(index, z);
+    row.ordered_entities = entities;
+    row
+}
+
+/// A two-layer single-tool print, one entity per layer on tool 0.
+fn bed_temp_two_layer_rows() -> Vec<LayerCollectionIR> {
+    vec![
+        bed_temp_row(0, 0.2, vec![bed_temp_entity(1, 0, 0.2)]),
+        bed_temp_row(1, 0.4, vec![bed_temp_entity(2, 0, 0.4)]),
+    ]
+}
+
+/// Every `Raw` command text in stream order.
+fn bed_temp_raw_lines(gcode_ir: &GCodeIR) -> Vec<&str> {
+    gcode_ir.commands.iter().filter_map(raw_text).collect()
+}
+
+/// Emitter carrying only global `extensions` (single-tool plate selection).
+fn bed_temp_emitter(
+    extensions: &[(&str, ConfigValue)],
+    flavor: slicer_gcode::GcodeFlavor,
+) -> DefaultGCodeEmitter {
+    let mut config = ResolvedConfig::default();
+    for (key, value) in extensions {
+        config.extensions.insert((*key).to_string(), value.clone());
+    }
+    DefaultGCodeEmitter::new("1.0.0-test".to_string())
+        .with_resolved_config(config)
+        .with_flavor(flavor)
+}
+
+/// AC-4: canonical Cool Plate defaults are 35 °C initial and 35 °C other-layer.
+/// On Marlin the start sync seeds writer state at 35, so layer 2's 35 is equal
+/// and `GCodeWriter::set_bed_temperature` de-dupes it — no `M140` at all.
+#[test]
+fn second_layer_bed_temperature_cool_plate_stays_silent() {
+    let emitter = bed_temp_emitter(
+        &[
+            ("curr_bed_type", ConfigValue::String("Cool Plate".into())),
+            ("cool_plate_temp_initial_layer", ConfigValue::Int(35)),
+            ("cool_plate_temp", ConfigValue::Int(35)),
+        ],
+        slicer_gcode::GcodeFlavor::Marlin,
+    );
+    let gcode_ir = emitter
+        .emit_gcode(&bed_temp_two_layer_rows())
+        .expect("two-layer fixture must emit");
+    let lines = bed_temp_raw_lines(&gcode_ir);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| **line == ";LAYER_CHANGE")
+            .count(),
+        2,
+        "fixture must actually emit two layers: {lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.starts_with("M140")),
+        "35 == 35 must de-dupe: no M140 on layer 2, got {:?}",
+        lines
+            .iter()
+            .filter(|l| l.starts_with("M140"))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// AC-4: High Temp Plate 70 initial -> 60 other emits exactly one
+/// `M140 S60 ; set bed temperature` on layer 2, after `;HEIGHT:` and before
+/// that layer's moves (`GCode::process_layer` / `GCodeWriter::set_bed_temperature`).
+#[test]
+fn second_layer_bed_temperature_drop_emits_once_between_height_and_moves() {
+    let emitter = bed_temp_emitter(
+        &[
+            (
+                "curr_bed_type",
+                ConfigValue::String("High Temp Plate".into()),
+            ),
+            ("hot_plate_temp_initial_layer", ConfigValue::Int(70)),
+            ("hot_plate_temp", ConfigValue::Int(60)),
+        ],
+        slicer_gcode::GcodeFlavor::Marlin,
+    );
+    let gcode_ir = emitter
+        .emit_gcode(&bed_temp_two_layer_rows())
+        .expect("two-layer fixture must emit");
+    let lines = bed_temp_raw_lines(&gcode_ir);
+    let layer_markers: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| (*line == ";LAYER_CHANGE").then_some(index))
+        .collect();
+    assert_eq!(layer_markers.len(), 2);
+    let layer2 = layer_markers[1];
+    let height2 = lines[layer2..]
+        .iter()
+        .position(|line| *line == ";HEIGHT:0.2")
+        .map(|offset| layer2 + offset)
+        .expect("layer 2 must emit ;HEIGHT:");
+    assert_eq!(
+        lines[height2 + 1],
+        "M140 S60 ; set bed temperature",
+        "layer-2 M140 must immediately follow ;LAYER_CHANGE / ;Z: / ;HEIGHT:"
+    );
+    assert_eq!(
+        lines.iter().filter(|line| line.starts_with("M140")).count(),
+        1,
+        "exactly one M140 on a two-layer print: {lines:?}"
+    );
+    let layer2_command = gcode_ir
+        .commands
+        .iter()
+        .enumerate()
+        .filter_map(|(index, command)| {
+            (raw_text(command) == Some(";LAYER_CHANGE")).then_some(index)
+        })
+        .nth(1)
+        .expect("second layer-change command must exist");
+    let first_move_after = gcode_ir
+        .commands
+        .iter()
+        .enumerate()
+        .skip(layer2_command)
+        .find_map(|(index, command)| matches!(command, GCodeCommand::Move { .. }).then_some(index))
+        .expect("layer 2 must emit a move");
+    let m140_command = gcode_ir
+        .commands
+        .iter()
+        .position(|command| raw_text(command) == Some("M140 S60 ; set bed temperature"))
+        .expect("M140 raw command must exist");
+    assert!(
+        m140_command < first_move_after,
+        "M140 ({m140_command}) must precede layer 2's first move ({first_move_after})"
+    );
+}
+
+/// AC-4: on a two-tool print using tools 0 and 1 (first move on tool 0),
+/// `by_highest_temp` selects max over used tools (initial 80 -> other 75),
+/// while `by_first_filament` reads tool 0 only (initial 60 -> other 55). Tool 2
+/// is configured but unused and must not affect either formula.
+#[test]
+fn second_layer_bed_temperature_formula_selects_highest_or_first_filament() {
+    use std::collections::BTreeMap;
+
+    let tool_config = |initial: i64, other: i64| {
+        let mut config = ResolvedConfig::default();
+        config.extensions.insert(
+            "hot_plate_temp_initial_layer".into(),
+            ConfigValue::Int(initial),
+        );
+        config
+            .extensions
+            .insert("hot_plate_temp".into(), ConfigValue::Int(other));
+        config
+    };
+    let tool_configs: BTreeMap<u32, ResolvedConfig> = BTreeMap::from([
+        (0, tool_config(60, 55)),
+        (1, tool_config(80, 75)),
+        (2, tool_config(110, 100)),
+    ]);
+    let run = |formula: &str| -> Vec<String> {
+        let mut config = ResolvedConfig::default();
+        config.extensions.insert(
+            "curr_bed_type".into(),
+            ConfigValue::String("High Temp Plate".into()),
+        );
+        config.extensions.insert(
+            "bed_temperature_formula".into(),
+            ConfigValue::String(formula.into()),
+        );
+        let emitter = DefaultGCodeEmitter::new("1.0.0-test".to_string())
+            .with_resolved_config(config)
+            .with_tool_configs(tool_configs.clone());
+        let rows = vec![
+            bed_temp_row(
+                0,
+                0.2,
+                vec![bed_temp_entity(1, 0, 0.2), bed_temp_entity(2, 1, 0.2)],
+            ),
+            bed_temp_row(1, 0.4, vec![bed_temp_entity(3, 0, 0.4)]),
+        ];
+        emitter
+            .emit_gcode(&rows)
+            .expect("two-tool fixture must emit")
+            .commands
+            .iter()
+            .filter_map(raw_text)
+            .filter(|line| line.starts_with("M140"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(
+        run("by_highest_temp"),
+        vec!["M140 S75 ; set bed temperature".to_string()],
+        "highest temp: initial max(60,80)=80 -> other max(55,75)=75; unused tool 2 ignored"
+    );
+    assert_eq!(
+        run("by_first_filament"),
+        vec!["M140 S55 ; set bed temperature".to_string()],
+        "first filament: tool 0 initial 60 -> other 55"
+    );
+}
+
+/// AC-4 / canonical `GCode::process_layer`: `btfFirstFilament`'s
+/// `first_extruder_id` is `layer_tools.extruders.front()` for the layer being
+/// processed, so the layer-2 transition reads the second layer's first tool.
+/// Here layer 1 starts on tool 0 (initial 60), while layer 2 starts on tool 1
+/// (other 75): `by_first_filament` must emit `M140 S75`, not tool 0's 55.
+#[test]
+fn second_layer_bed_temperature_first_filament_reads_layer_two_first_tool() {
+    use std::collections::BTreeMap;
+
+    let tool_config = |initial: i64, other: i64| {
+        let mut config = ResolvedConfig::default();
+        config.extensions.insert(
+            "hot_plate_temp_initial_layer".into(),
+            ConfigValue::Int(initial),
+        );
+        config
+            .extensions
+            .insert("hot_plate_temp".into(), ConfigValue::Int(other));
+        config
+    };
+    let tool_configs: BTreeMap<u32, ResolvedConfig> =
+        BTreeMap::from([(0, tool_config(60, 55)), (1, tool_config(80, 75))]);
+    let mut config = ResolvedConfig::default();
+    config.extensions.insert(
+        "curr_bed_type".into(),
+        ConfigValue::String("High Temp Plate".into()),
+    );
+    config.extensions.insert(
+        "bed_temperature_formula".into(),
+        ConfigValue::String("by_first_filament".into()),
+    );
+    let emitter = DefaultGCodeEmitter::new("1.0.0-test".to_string())
+        .with_resolved_config(config)
+        .with_tool_configs(tool_configs);
+    let rows = vec![
+        bed_temp_row(
+            0,
+            0.2,
+            vec![bed_temp_entity(1, 0, 0.2), bed_temp_entity(2, 1, 0.2)],
+        ),
+        bed_temp_row(
+            1,
+            0.4,
+            vec![bed_temp_entity(3, 1, 0.4), bed_temp_entity(4, 0, 0.4)],
+        ),
+    ];
+    let gcode_ir = emitter
+        .emit_gcode(&rows)
+        .expect("two-tool fixture must emit");
+    let m140: Vec<&str> = gcode_ir
+        .commands
+        .iter()
+        .filter_map(raw_text)
+        .filter(|line| line.starts_with("M140"))
+        .collect();
+    assert_eq!(
+        m140,
+        vec!["M140 S75 ; set bed temperature"],
+        "by_first_filament on layer 2 reads tool 1 (layer 2's first tool): 75"
+    );
+}
+
+/// AC-4: Klipper skips the start-time writer-state sync, so `last_bed_temperature`
+/// starts at 0; equal 35/35 plate values therefore still emit `M140 S35` on
+/// layer 2 (`GCode::_do_export` / `GCode::process_layer`).
+#[test]
+fn second_layer_bed_temperature_klipper_emits_equal_temperature() {
+    let emitter = bed_temp_emitter(
+        &[
+            ("curr_bed_type", ConfigValue::String("Cool Plate".into())),
+            ("cool_plate_temp_initial_layer", ConfigValue::Int(35)),
+            ("cool_plate_temp", ConfigValue::Int(35)),
+        ],
+        slicer_gcode::GcodeFlavor::Klipper,
+    );
+    let gcode_ir = emitter
+        .emit_gcode(&bed_temp_two_layer_rows())
+        .expect("two-layer fixture must emit");
+    let lines = bed_temp_raw_lines(&gcode_ir);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| **line == "M140 S35 ; set bed temperature")
+            .count(),
+        1,
+        "Klipper starts writer state at 0 so 35 != 0 emits once: {lines:?}"
+    );
+}
+
+/// AC-N2: with no `curr_bed_type` in `resolved_config.extensions`, bare
+/// `DefaultGCodeEmitter::new(...)` stays silent on every layer.
+#[test]
+fn bed_temperature_absent_stays_silent() {
+    let emitter = DefaultGCodeEmitter::new("1.0.0-test".to_string());
+    let gcode_ir = emitter
+        .emit_gcode(&bed_temp_two_layer_rows())
+        .expect("two-layer fixture must emit");
+    let lines = bed_temp_raw_lines(&gcode_ir);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| **line == ";LAYER_CHANGE")
+            .count(),
+        2,
+        "fixture must actually emit two layers: {lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.starts_with("M140")),
+        "absent curr_bed_type must emit no bed command: {lines:?}"
+    );
+}

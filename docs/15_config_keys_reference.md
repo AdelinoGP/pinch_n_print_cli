@@ -238,6 +238,7 @@ is the authoritative catalog of their defaults and ranges.
 | `activate_air_filtration_on_completion` | bool | `true` | — | — | `machine-gcode-emit` |
 | `activate_chamber_temp_control` | bool | `false` | — | — | `machine-gcode-emit` |
 | `auxiliary_fan` | bool | `false` | — | — | `machine-gcode-emit` |
+| `bed_temperature_formula` | enum | `—` | — (values: by_first_filament|by_highest_temp) | — | `machine-gcode-emit` |
 | `bed_temperature_initial_layer_single` | int | `60` | [0.0, 120.0] | — | `machine-gcode-emit` |
 | `before_layer_change_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `chamber_minimal_temperature` | int | `0` | [0.0, 1500.0] | — | `machine-gcode-emit` |
@@ -245,8 +246,13 @@ is the authoritative catalog of their defaults and ranges.
 | `change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `change_filament_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `complete_print_exhaust_fan_speed` | int | `80` | [0.0, 100.0] | — | `machine-gcode-emit` |
+| `cool_plate_temp` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
+| `cool_plate_temp_initial_layer` | int | `—` | [0.0, 120.0] | — | `machine-gcode-emit` |
+| `curr_bed_type` | enum | `—` | — (values: Cool Plate|Engineering Plate|High Temp Plate|Textured PEI Plate|Textured Cool Plate|Supertack Plate) | — | `machine-gcode-emit` |
 | `during_print_exhaust_fan_speed` | int | `60` | [0.0, 100.0] | — | `machine-gcode-emit` |
 | `enable_pressure_advance` | bool | `false` | — | — | `machine-gcode-emit` |
+| `eng_plate_temp` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
+| `eng_plate_temp_initial_layer` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
 | `filament_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `filament_end_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `filament_flush_temp` | int | `0` | [0.0, 1500.0] | — | `machine-gcode-emit` |
@@ -254,6 +260,8 @@ is the authoritative catalog of their defaults and ranges.
 | `filament_max_volumetric_speed` | float | `0.0` | >= 0.0 | — | `machine-gcode-emit` |
 | `filament_start_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `gcode_flavor` | string | `—` | — | — | `machine-gcode-emit` |
+| `hot_plate_temp` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
+| `hot_plate_temp_initial_layer` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
 | `layer_change_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `machine_end_gcode` | string | `"PRINT_END"` | — | — | `machine-gcode-emit` |
 | `machine_start_gcode` | string | `"M190 S[bed_temperature_initial_layer_single]\nM…"` | — | — | `machine-gcode-emit` |
@@ -266,8 +274,14 @@ is the authoritative catalog of their defaults and ranges.
 | `printer_structure` | enum | `"undefine"` | — (values: undefine|corexy|i3|hbot|delta) | — | `machine-gcode-emit` |
 | `printing_by_object_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `process_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `supertack_plate_temp` | int | `—` | [0.0, 120.0] | — | `machine-gcode-emit` |
+| `supertack_plate_temp_initial_layer` | int | `—` | [0.0, 120.0] | — | `machine-gcode-emit` |
 | `support_air_filtration` | bool | `true` | — | — | `machine-gcode-emit` |
 | `temperature_vitrification` | int | `100` | — | — | `machine-gcode-emit` |
+| `textured_cool_plate_temp` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
+| `textured_cool_plate_temp_initial_layer` | int | `—` | [0.0, 120.0] | — | `machine-gcode-emit` |
+| `textured_plate_temp` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
+| `textured_plate_temp_initial_layer` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
 | `time_lapse_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `monotonic-infill` |
 | `infill_direction` | float | `—` | [0.0, 360.0] | — | `monotonic-infill` |
@@ -685,12 +699,20 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `top_fill_holder` | string | `"rectilinear-infill"` | — (holder of claim:top-fill (packet 37)) | — | `resolved_config.rs::ResolvedConfig` |
 | `top_shell_layers` | int | `3` | [1, 10] (deviates from OrcaSlicer's 4) | — | `resolved_config.rs::ResolvedConfig` |
 | `align_infill_direction_to_model` | bool | `false` | — (canonical coBool, default false; each angle-computing fill module adds the model rotation to its fill angle (canonical Layer::make_fills)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `bed_temperature_formula` | string | `"by_highest_temp"` | — (canonical coEnum BedTempFormula (by_first_filament | by_highest_temp), default by_highest_temp; selects first-filament vs max-over-used-tools bed temperature) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `bottom_surface_filament_id` | int | `0` | — (canonical coInt, 1-based tool for bottom-surface roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `cool_plate_temp` | int | `35` | — (canonical coInts Cool Plate other-layers temp, default 35, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `cool_plate_temp_initial_layer` | int | `35` | — (canonical coInts Cool Plate initial-layer temp, default 35, range 0 to 120; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `curr_bed_type` | string | `"Cool Plate"` | — (canonical coEnum BedType (wire enum, 6 selectable plates), default Cool Plate; selects the active plate's *_plate_temp_initial_layer / *_plate_temp vector pair) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `eng_plate_temp` | int | `45` | — (canonical coInts Engineering Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `eng_plate_temp_initial_layer` | int | `45` | — (canonical coInts Engineering Plate initial-layer temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `extruder_clearance_height_to_lid` | float | `120.0` | — (canonical coFloat `extruder_clearance_height_to_lid`, default 120 mm, min 0; vertical limit when no later instance overlaps in Y) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `extruder_clearance_height_to_rod` | float | `40.0` | — (canonical coFloat `extruder_clearance_height_to_rod`, default 40 mm, min 0; vertical limit when a later instance overlaps in Y) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `extruder_clearance_radius` | float | `40.0` | — (canonical coFloat `extruder_clearance_radius`, default 40 mm, min 0; per-hull inflation radius) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `filament_map` | int-list | `[]` | — (canonical 1-based `int-list` tool -> extruder map; emptied = unauthored, so absence stays distinguishable from an authored map and defaults from the topology) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `gcode_add_line_number` | bool | `false` | — (prefix every exported G-code line with N<line> (canonical PostProcessor.cpp::gcode_add_line_number); false = byte-identical output (wayfinder ticket 91 / P84)) | — | `run.rs::DEFAULT_GCODE_ADD_LINE_NUMBER` |
+| `hot_plate_temp` | int | `45` | — (canonical coInts High Temp Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `hot_plate_temp_initial_layer` | int | `45` | — (canonical coInts High Temp Plate initial-layer temp, default 45, range 0 to 300 (port sets min 0; canonical omits def->min); VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `inner_wall_filament_id` | int | `0` | — (canonical coInt, 1-based tool for inner-wall roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `internal_solid_filament_id` | int | `0` | — (canonical coInt, 1-based tool for internal-solid roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `model_rotation_deg` | float | `0.0` | — (effective fallback 0.0; the registry row is unseeded (host-published per-object build-item Z rotation in degrees, overwriting any authored value)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -703,7 +725,14 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `post_process` | list | `[]` | — (commands run against the exported G-code in order (canonical PostProcessor.cpp::run_post_process_scripts); each gets the <output>.pp working-copy path as its final argument; empty = byte-identical output. Slice config only — a value carried by model metadata is refused (DEV-206) (wayfinder ticket 92 / P85)) | — | `run.rs::DEFAULT_POST_PROCESS` |
 | `print_sequence` | enum | `"by layer"` | — (canonical coEnum `print_sequence`, default by layer; by object selects sequential-print clearance validation) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `sparse_infill_filament_id` | int | `0` | — (canonical coInt, 1-based tool for sparse-infill roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `supertack_plate_temp` | int | `35` | — (canonical coInts Supertack Plate other-layers temp, default 35, range 0 to 120; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `supertack_plate_temp_initial_layer` | int | `35` | — (canonical coInts Supertack Plate initial-layer temp, default 35, range 0 to 120; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `support_base_fill_holder` | string | `"traditional-support-body"` | — (claim:support-base-fill holder per region (ADR-0076); default traditional-support-body, honeycomb selects traditional-support-body-honeycomb) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `support_multi_bed_types` | bool | `false` | — (canonical coBool, default false; when true, Print::validate rejects any used filament whose other-layers plate temp is 0) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `textured_cool_plate_temp` | int | `40` | — (canonical coInts Textured Cool Plate other-layers temp, default 40, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `textured_cool_plate_temp_initial_layer` | int | `40` | — (canonical coInts Textured Cool Plate initial-layer temp, default 40, range 0 to 120; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `textured_plate_temp` | int | `45` | — (canonical coInts Textured PEI Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `textured_plate_temp_initial_layer` | int | `45` | — (canonical coInts Textured PEI Plate initial-layer temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `thumbnail_path` | string | `""` | — (absent/empty = no THUMBNAIL_BLOCK; CLI --thumbnail overrides (packet 55)) | — | `pipeline.rs::DEFAULT_THUMBNAIL_PATH` |
 | `top_surface_filament_id` | int | `0` | — (canonical coInt, 1-based tool for top-surface roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `use_relative_e_distances` | bool | `true` | — (false selects M82; serializer issues G92 E0 on mode change (packet 54)) | — | `run.rs::DEFAULT_USE_RELATIVE_E_DISTANCES` |

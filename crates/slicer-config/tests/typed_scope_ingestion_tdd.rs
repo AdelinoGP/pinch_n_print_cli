@@ -16,6 +16,7 @@ use slicer_ir::ConfigValue;
 struct ParsedManifest {
     module_id: String,
     field_types: BTreeMap<String, String>,
+    field_values: BTreeMap<String, Vec<String>>,
 }
 
 fn workspace_root() -> PathBuf {
@@ -109,9 +110,26 @@ fn parse_real_manifests() -> Vec<ParsedManifest> {
                 .iter()
                 .map(|(key, value)| (key.clone(), manifest_field_type(value, key, &path)))
                 .collect();
+            let field_values = manifest_schema(&document, &path)
+                .iter()
+                .filter_map(|(key, value)| {
+                    let values = value
+                        .as_table()
+                        .and_then(|table| table.get("values"))
+                        .and_then(toml::Value::as_array)?;
+                    Some((
+                        key.clone(),
+                        values
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_owned))
+                            .collect(),
+                    ))
+                })
+                .collect();
             ParsedManifest {
                 module_id,
                 field_types,
+                field_values,
             }
         })
         .collect()
@@ -142,9 +160,13 @@ fn host_field_types() -> BTreeMap<String, String> {
             .or_insert_with(|| field_type.to_owned());
     }
     for row in HOST_RUNTIME_KEYS {
+        // The reconciled declaration type is the wire-type override when one
+        // is set (`"enum"` over a `"string"` row, e.g. `curr_bed_type`),
+        // matching `runtime_declaration` in `slicer-config`.
+        let field_type = row.meta.wire_type.unwrap_or(row.field_type);
         field_types
             .entry(row.key.to_owned())
-            .or_insert_with(|| row.field_type.to_owned());
+            .or_insert_with(|| field_type.to_owned());
     }
     field_types
 }
@@ -170,10 +192,12 @@ fn real_registry() -> slicer_config::ConfigSchemaRegistry {
                     .into_iter()
                     .map(|(key, field_type)| {
                         let field_type = host_types.get(&key).cloned().unwrap_or(field_type);
+                        let values = manifest.field_values.get(&key).cloned();
                         (
                             key,
                             ConfigFieldEntry {
                                 field_type,
+                                values,
                                 ..Default::default()
                             },
                         )

@@ -438,16 +438,16 @@ fn count_occurrences(haystack: &str, needle: &str) -> usize {
 // POSITIVE TESTS (10)
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-/// AC-1: default config; out.gcode contains M190 S60, M109 S200, and
-/// PRINT_START EXTRUDER=200 BED=60 each exactly once.
+/// AC-1: default config; out.gcode contains canonical Cool Plate M190 S35,
+/// M109 S200, and PRINT_START EXTRUDER=200 BED=35 each exactly once.
 #[test]
 fn start_gcode_default_substitutes() {
     let gcode = slice_default();
 
     assert_eq!(
-        count_occurrences(&gcode, "M190 S60"),
+        count_occurrences(&gcode, "M190 S35"),
         1,
-        "M190 S60 must appear exactly once; gcode head:\n{}",
+        "M190 S35 must appear exactly once; gcode head:\n{}",
         &gcode[..gcode.len().min(600)]
     );
     assert_eq!(
@@ -456,9 +456,9 @@ fn start_gcode_default_substitutes() {
         "M109 S200 must appear exactly once"
     );
     assert_eq!(
-        count_occurrences(&gcode, "PRINT_START EXTRUDER=200 BED=60"),
+        count_occurrences(&gcode, "PRINT_START EXTRUDER=200 BED=35"),
         1,
-        "PRINT_START EXTRUDER=200 BED=60 must appear exactly once"
+        "PRINT_START EXTRUDER=200 BED=35 must appear exactly once"
     );
 }
 
@@ -492,7 +492,7 @@ fn end_gcode_default_emits_print_end() {
     }
 }
 
-/// AC-3: default config; byte-offset of M190 S60 is after HEADER_BLOCK_END,
+/// AC-3: default config; byte-offset of M190 S35 is after HEADER_BLOCK_END,
 /// before the first M82/M83 line, and before the first G1 with non-zero E token.
 #[test]
 fn start_block_position_before_extrusion_mode_and_first_g1() {
@@ -503,8 +503,8 @@ fn start_block_position_before_extrusion_mode_and_first_g1() {
         .expect("HEADER_BLOCK_END must be present â€” not yet emitted (red)");
 
     let m190_offset = gcode
-        .find("M190 S60")
-        .expect("M190 S60 must be present in gcode â€” not yet emitted (red)");
+        .find("M190 S35")
+        .expect("M190 S35 must be present in gcode â€” not yet emitted (red)");
 
     // Find first M82 or M83
     let m82_offset = gcode.find("\nM82").map(|p| p + 1);
@@ -764,7 +764,11 @@ fn extrusion_mode_still_emitted_after_promotion() {
     );
 }
 
-/// AC-6: user.json with machine_start_gcode override; no default start commands.
+/// AC-6: user.json with machine_start_gcode override; the default template's
+/// own commands disappear, while canonical `GCode::_do_export` still calls
+/// `_print_first_layer_bed_temperature(wait = true)` ahead of the resolved
+/// start template when it sets no bed temperature (`custom_gcode_sets_temperature`
+/// is false), so the synthesized Cool Plate `M190 S35` is expected.
 #[test]
 fn user_override_replaces_default() {
     let mut raw: HashMap<ConfigKey, ConfigValue> = HashMap::new();
@@ -803,9 +807,23 @@ fn user_override_replaces_default() {
         "custom start gcode 'G1 Z5 F600' must appear exactly once in start block"
     );
 
+    assert_eq!(
+        count_occurrences(
+            start_block,
+            "M190 S35 ; set bed temperature and wait for it to be reached"
+        ),
+        1,
+        "canonical non-Klipper PrintStart synthesizes M190 from the plate default when the template sets no bed temperature; start block:\n{start_block}"
+    );
+    let m190_offset = start_block
+        .find("M190 S35 ; set bed temperature and wait for it to be reached")
+        .expect("synthesized M190 must be in the start block");
+    let g28_offset = start_block
+        .find("G28 ; home all")
+        .expect("custom G28 must be in the start block");
     assert!(
-        !gcode.contains("M190"),
-        "M190 must NOT appear when start gcode is overridden (got override)"
+        m190_offset < g28_offset,
+        "synthesized M190 must precede the resolved machine_start_gcode"
     );
     assert!(
         !gcode.contains("M109"),
@@ -818,15 +836,21 @@ fn user_override_replaces_default() {
 }
 
 /// AC-7: temperature values in substitution use overridden config values.
+/// Bed temperature is now derived from the active plate's initial-layer vector
+/// (`curr_bed_type` + `cool_plate_temp_initial_layer`), not the legacy scalar.
 #[test]
 fn substitution_uses_overridden_temp_values() {
     let mut raw: HashMap<ConfigKey, ConfigValue> = HashMap::new();
-    // Both keys are declared `int` by `machine-gcode-emit.toml`; production
-    // ingestion coerces any authored spelling (including the GUI's string
-    // numbering) to `Int` before the module view is bound. This harness
-    // reifies the raw source directly, so seed the post-ingestion type.
+    // Both keys are declared by the registry; production ingestion coerces any
+    // authored spelling (including the GUI's string numbering) to the declared
+    // type before the module view is bound. This harness reifies the raw source
+    // directly, so seed the post-ingestion types.
     raw.insert(
-        "bed_temperature_initial_layer_single".to_string(),
+        "curr_bed_type".to_string(),
+        ConfigValue::String("Cool Plate".to_string()),
+    );
+    raw.insert(
+        "cool_plate_temp_initial_layer".to_string(),
         ConfigValue::Int(65),
     );
     raw.insert(
@@ -838,7 +862,7 @@ fn substitution_uses_overridden_temp_values() {
     assert_eq!(
         count_occurrences(&gcode, "M190 S65"),
         1,
-        "M190 S65 must appear exactly once with overridden bed temp"
+        "M190 S65 must appear exactly once with overridden plate temp"
     );
     assert_eq!(
         count_occurrences(&gcode, "M109 S220"),
@@ -857,9 +881,9 @@ fn substitution_uses_overridden_temp_values() {
     // parameters legitimately collide with those digits (measured 2026-08-24:
     // an `M73 Q24 S60` progress line tripped the old `contains("S60")`).
     assert_eq!(
-        count_occurrences(&gcode, "M190 S60"),
+        count_occurrences(&gcode, "M190 S35"),
         0,
-        "default bed temp must not appear in M190 when overridden to 65"
+        "default Cool Plate bed temp must not appear in M190 when overridden to 65"
     );
     assert_eq!(
         count_occurrences(&gcode, "M109 S200"),
@@ -871,8 +895,8 @@ fn substitution_uses_overridden_temp_values() {
         "default EXTRUDER=200 must NOT appear when overridden"
     );
     assert!(
-        !gcode.contains("BED=60"),
-        "default BED=60 must NOT appear when overridden"
+        !gcode.contains("BED=35"),
+        "default BED=35 must NOT appear when overridden"
     );
 }
 

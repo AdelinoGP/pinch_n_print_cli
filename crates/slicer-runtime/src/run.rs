@@ -578,6 +578,100 @@ fn painted_tool_indices(object: &slicer_ir::ObjectMesh) -> std::collections::BTr
     tools
 }
 
+/// Every tool index a slice may print with, for the multi-bed compatibility
+/// gate (`Print::validate`, `Print.cpp`).
+///
+/// Mirrors canonical `this->extruders()` semantics: objects default to tool 0
+/// when no `extruder` is authored, modifiers contribute their `extruder`,
+/// paint carries both channels, feature-filament selectors contribute when
+/// set, and support uses the support/interface tools only when support is
+/// enabled. An unreferenced filament slot is deliberately absent so a `0`
+/// plate temperature on an unused tool never rejects the print.
+fn collect_used_plate_validation_tools(
+    objects: &[slicer_ir::ObjectMesh],
+    support_tools: &crate::layer_executor::SupportToolSelection,
+    support_enabled: bool,
+) -> std::collections::BTreeSet<u32> {
+    let mut tools = std::collections::BTreeSet::new();
+    for object in objects {
+        tools.insert(model_tool_reference(&object.config.data).unwrap_or(0));
+        for modifier in &object.modifier_volumes {
+            if let Some(tool) = model_tool_reference(&modifier.config_delta.fields) {
+                tools.insert(tool);
+            }
+        }
+        tools.extend(painted_tool_indices(object));
+    }
+    for tool in [
+        support_tools.feature_filaments.sparse,
+        support_tools.feature_filaments.internal_solid,
+        support_tools.feature_filaments.top_surface,
+        support_tools.feature_filaments.bottom_surface,
+        support_tools.feature_filaments.inner_wall,
+        support_tools.feature_filaments.outer_wall,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        tools.insert(tool);
+    }
+    if support_enabled {
+        tools.insert(support_tools.support_tool);
+        tools.insert(support_tools.interface_tool);
+    }
+    tools
+}
+
+/// Pre-slice `support_multi_bed_types` compatibility gate.
+///
+/// Ported from `Print::validate` (`Print.cpp`): when the user opts into
+/// `support_multi_bed_types`, every used filament must support the active
+/// `curr_bed_type`. The check reads the **other-layers** key
+/// (`get_bed_temp_key(curr_bed_type)`), not the initial-layer key, and rejects
+/// any used tool whose value is `0`. The vendor-identity arm
+/// (`is_BBL_printer()`) is deliberately out of scope in this port.
+fn validate_bed_plate_compatibility(
+    default: &ResolvedConfig,
+    per_tool: &BTreeMap<u32, ResolvedConfig>,
+    objects: &[slicer_ir::ObjectMesh],
+    support_tools: &crate::layer_executor::SupportToolSelection,
+) -> Result<(), SliceRunError> {
+    if default.extensions.get("support_multi_bed_types") != Some(&ConfigValue::Bool(true)) {
+        return Ok(());
+    }
+    let bed_type = match default.extensions.get("curr_bed_type") {
+        Some(ConfigValue::String(name)) => {
+            match slicer_ir::bed_temp::BedType::parse_config_str(name) {
+                Some(bed_type) => bed_type,
+                None => return Ok(()),
+            }
+        }
+        _ => return Ok(()),
+    };
+    let bed_temp_key = bed_type.temp_key();
+    let used_tools =
+        collect_used_plate_validation_tools(objects, support_tools, default.support_enabled);
+    for tool in used_tools {
+        let config = per_tool.get(&tool).unwrap_or(default);
+        let temp = match config.extensions.get(bed_temp_key) {
+            Some(ConfigValue::Int(value)) => Some(*value),
+            _ => match default.extensions.get(bed_temp_key) {
+                Some(ConfigValue::Int(value)) => Some(*value),
+                _ => None,
+            },
+        };
+        if temp == Some(0) {
+            return Err(SliceRunError::config_resolution(format!(
+                "Plate does not support filament {} on {} ({} = 0)",
+                tool + 1,
+                bed_type.as_config_str(),
+                bed_temp_key
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Whether the model's paint references two or more distinct tool indices —
 /// the condition for the MMU wipe-tower auto-enable in `run_slice_shared`.
 /// Pure so the branch condition is unit-testable without a slice.
@@ -3158,6 +3252,16 @@ fn run_slice_shared(
     };
     let (relative, support_tools) =
         resolved_host_options(&default_resolved_config, topology.tool_count);
+    // Pre-slice multi-bed compatibility gate (`Print::validate`, `Print.cpp`):
+    // runs before any pipeline execution, mirroring `validate_printable_height`
+    // and `validate_sequential_print_clearance`.
+    validate_bed_plate_compatibility(
+        &default_resolved_config,
+        &per_tool_configs_map,
+        &mesh_ir.objects,
+        &support_tools,
+    )
+    .map_err(PreparationVisualCaptureError::Slice)?;
     // Canonical `gcode_add_line_number` (`PrintConfig.cpp` coBool default 0).
     // `extract_bool` also accepts an `Int` 0/1, the hand-written-JSON spelling
     // `is_declared_bool_key` cannot classify; an absent or mistyped value keeps

@@ -337,6 +337,80 @@ fn host_runtime_keys_match_constants() {
     }
 }
 
+/// Packet `orca-feature-gaps_70`: locks the 15 P38 + P78 bed-temperature rows
+/// in `docs/config/host-keys.toml` (type, default, and `vector_scope`) against
+/// their `HOST_RUNTIME_KEYS` declarations, matching the `nozzle_diameter` /
+/// `filament_map` precedent above. Oracle: the registry table in
+/// `crates/slicer-ir/src/resolved_config.rs` and canonical
+/// `PrintConfig.cpp` `init_fff_params`.
+#[test]
+fn p38_p78_bed_temperature_keys_match_host_runtime_declarations() {
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let keys = [
+        "curr_bed_type",
+        "bed_temperature_formula",
+        "support_multi_bed_types",
+        "cool_plate_temp",
+        "cool_plate_temp_initial_layer",
+        "eng_plate_temp",
+        "eng_plate_temp_initial_layer",
+        "hot_plate_temp",
+        "hot_plate_temp_initial_layer",
+        "textured_plate_temp",
+        "textured_plate_temp_initial_layer",
+        "textured_cool_plate_temp",
+        "textured_cool_plate_temp_initial_layer",
+        "supertack_plate_temp",
+        "supertack_plate_temp_initial_layer",
+    ];
+    for key in keys {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(row.field_type),
+            "host-keys.toml {key} type != HOST_RUNTIME_KEYS field_type"
+        );
+        let expected_default = row
+            .default
+            .unwrap_or_else(|| panic!("{key} must carry a canonical default"));
+        match &doc["default"] {
+            toml::Value::String(value) => assert_eq!(
+                value, expected_default,
+                "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+            ),
+            toml::Value::Boolean(value) => assert_eq!(
+                value.to_string(),
+                expected_default,
+                "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+            ),
+            toml::Value::Integer(value) => assert_eq!(
+                value.to_string(),
+                expected_default,
+                "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+            ),
+            other => panic!("host-keys.toml {key} default has unexpected shape {other:?}"),
+        }
+        let expected_scope = match row.vector_scope {
+            slicer_ir::VectorScope::None => None,
+            slicer_ir::VectorScope::Tool => Some("tool"),
+            slicer_ir::VectorScope::Extruder => Some("extruder"),
+        };
+        assert_eq!(
+            doc.get("vector_scope").and_then(toml::Value::as_str),
+            expected_scope,
+            "host-keys.toml {key} vector_scope != HOST_RUNTIME_KEYS vector_scope"
+        );
+    }
+}
+
 #[test]
 fn resolved_config_keys_match_default() {
     let v = host_keys();

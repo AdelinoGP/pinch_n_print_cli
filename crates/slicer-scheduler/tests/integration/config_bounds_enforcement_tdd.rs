@@ -7,9 +7,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use slicer_config::{ExpansionContext, RegistryLoadError, ResolutionError, ResolutionTarget};
+use slicer_config::{
+    resolve_scope_stack, ExpansionContext, RegistryLoadError, ResolutionError, ResolutionTarget,
+};
 use slicer_ir::{ConfigValue, ResolvedConfig, SemVer};
-use slicer_scheduler::config_resolution::resolve_config;
+use slicer_scheduler::config_resolution::{ingest_resolution_config, resolve_config};
 use slicer_scheduler::{
     load_module_from_paths, BoundsDeclaration, ConfigBoundsIndex, ConfigFieldEntry,
     ConfigResolutionError, ConfigSchema, LoadedModule, LoadedModuleBuilder,
@@ -935,6 +937,105 @@ fn p92_thermal_and_exhaust_bounds() {
 /// `RegistryLoadError::TypeDisagreement` match, including the sorted
 /// declarer ids. No `#[should_panic]`:
 /// asserting on the `Err` is the panic-free proof.
+/// AC-N1 (packet `orca-feature-gaps_70`): the bed-temperature keys reject bad
+/// enum domains, out-of-bounds plate temperatures, and a per-tool `curr_bed_type`
+/// (denied scope), all naming the offending key. Oracle: `init_fff_params`
+/// (`PrintConfig.cpp`) enum values / bounds and `PrintConfig.hpp`'s printer
+/// scope. The real `machine-gcode-emit` manifest is the subject because the
+/// scheduler bounds index aggregates numeric bounds and enum domains from
+/// loaded module schemas.
+#[test]
+fn p38_p78_bed_temp_bounds() {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml");
+    let wasm = manifest.with_extension("wasm");
+    let module = load_module_from_paths(&manifest, &wasm)
+        .unwrap_or_else(|error| panic!("real machine-gcode-emit manifest must load: {error:?}"));
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
+    let expansion = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    };
+    let resolve = |key: &str, value: ConfigValue| -> Result<ResolvedConfig, ResolutionError> {
+        let mut source = HashMap::new();
+        source.insert(key.to_string(), value);
+        resolve_config(&source, &bounds, &ResolutionTarget::default(), &expansion)
+    };
+
+    for (key, value) in [
+        ("curr_bed_type", "Default Plate"),
+        ("curr_bed_type", "Glass Plate"),
+        ("bed_temperature_formula", "average"),
+    ] {
+        let error = resolve(key, ConfigValue::String(value.to_string()))
+            .expect_err("an invalid enum value must reject");
+        match error {
+            ResolutionError::Application(ConfigResolutionError::TypeMismatch {
+                key: rejected_key,
+                expected,
+                actual,
+            }) => {
+                assert_eq!(rejected_key, key, "enum rejection must name the key");
+                assert_eq!(
+                    expected, "one of the manifest-declared enum values",
+                    "enum rejection must be the manifest-domain TypeMismatch"
+                );
+                assert!(
+                    actual.contains(value),
+                    "enum rejection must echo the unsupported value {value:?}, got {actual:?}"
+                );
+            }
+            other => panic!("expected enum TypeMismatch for {key} = {value:?}, got {other:?}"),
+        }
+    }
+
+    for (key, value) in [
+        ("cool_plate_temp_initial_layer", 121),
+        ("supertack_plate_temp", 121),
+        ("hot_plate_temp_initial_layer", -1),
+        ("cool_plate_temp", 301),
+    ] {
+        let error = resolve(key, ConfigValue::Int(value))
+            .expect_err("an out-of-bounds plate temperature must reject");
+        match error {
+            ResolutionError::Application(ConfigResolutionError::OutOfRange {
+                key: rejected_key,
+                value: rejected_value,
+                ..
+            }) => {
+                assert_eq!(rejected_key, key, "bounds rejection must name the key");
+                assert_eq!(rejected_value, value as f64);
+            }
+            other => panic!("expected OutOfRange for {key} = {value}, got {other:?}"),
+        }
+    }
+
+    let mut scoped_source = HashMap::new();
+    scoped_source.insert(
+        "tool_config:0:curr_bed_type".to_string(),
+        ConfigValue::String("Cool Plate".to_string()),
+    );
+    let scoped = ingest_resolution_config(&scoped_source, &bounds)
+        .expect("a declared per-tool statement must ingest");
+    let error = resolve_scope_stack(
+        bounds.registry(),
+        &scoped,
+        &ResolutionTarget {
+            tool_index: Some(0),
+            ..ResolutionTarget::default()
+        },
+        &expansion,
+    )
+    .expect_err("curr_bed_type is printer-level and must be denied at tool scope");
+    match error {
+        ResolutionError::ScopeDenied { key, scope } => {
+            assert_eq!(key, "curr_bed_type");
+            assert_eq!(scope, slicer_config::ConfigScope::Tool(0));
+        }
+        other => panic!("expected ScopeDenied for tool_config:0:curr_bed_type, got {other:?}"),
+    }
+}
+
 #[test]
 fn config_schema_type_disagreement_is_a_typed_error() {
     // Two modules declaring the same key with different field_types.
