@@ -1,5 +1,8 @@
 /// Internal bridge-over-infill geometry.
 pub mod bridge_over_infill;
+/// Counterbore hole bridging (`PerimeterGenerator::process_no_bridge`).
+#[cfg(feature = "host-algos")]
+pub mod counterbore_bridge;
 /// Mesh analysis utilities.
 #[cfg(feature = "host-algos")]
 pub mod mesh_analysis;

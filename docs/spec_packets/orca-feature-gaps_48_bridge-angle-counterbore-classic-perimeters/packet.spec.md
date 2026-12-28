@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_48_bridge-angle-counterbore-classic-perimeters
-status: draft
+status: implemented
 legacy_id: 302-bridge-angle-counterbore-classic-perimeters (P77)
 backlog_source: docs/specs/orca-feature-gap/issues/84-author-packet-p77-quality-bridging-classic-perimeters.md
 reauthored_by: docs/specs/orca-feature-gap/issues/217-reauthor-shell-prepass-and-slice-compensation.md
@@ -135,3 +135,73 @@ Run every `cargo test` with `mkdir -p target && <cmd>` and assert non-zero passe
 ## Open questions
 
 None blocking authoring. At `/swarm` closure, run the Rule 8 live differential against `orca-slicer.exe` (see `implementation-plan.md`).
+
+## Closure record
+
+### Files changed
+
+- `crates/slicer-ir/src/resolved_config.rs`: appended `HOST_RUNTIME_KEYS` row `counterbore_hole_bridging` (`field_type: "string"`, `scope: SCOPE_PRINT`, default `"none"`, object-capable `denied_scopes: &[]`, `HostKeyMeta` wire enum `["none", "partiallybridge", "sacrificiallayer"]`, `selector: false`, `VectorScope::None`). No `ResolvedConfig` struct field, no `ORCA_CONFIG_PADDING` edit, no `bridge_angle` change.
+- `docs/config/host-keys.toml`: added the `[host_runtime]` `counterbore_hole_bridging` row with matching type/default; regenerated `docs/15_config_keys_reference.md` via `cargo xtask gen-config-docs` (659 module keys, 168 host keys, 33 Orca deviations).
+- `crates/slicer-core/src/algos/counterbore_bridge.rs` (new, AGPLv3 porting header): `CounterboreHoleBridging` enum + `parse`; `BridgeDetector` subset (`initialize`, `direction_candidates`, `detect_angle`, precise/non-precise `coverage`, `get_trapezoids3_half` / `get_trapezoids2`); `apply_counterbore_to_region` porting `PerimeterGenerator::process_no_bridge` (`chbFilled` sacrificiallayer + `chbBridges` partiallybridge); `classify_counterbore_bridges_in_slices` whole-slice pass mirroring `classify_unsupported_bridges_in_slices` (previous layer snapshot via `SliceIR::object_reference_footprint`, per-region `RegionMapIR::config_for`).
+- `crates/slicer-core/src/algos/mod.rs`: registered `counterbore_bridge` under `#[cfg(feature = "host-algos")]`.
+- `crates/slicer-runtime/src/slice_postprocess_prepass.rs`: calls `classify_counterbore_bridges_in_slices(&mut new_vec, Some(region_map.as_ref()))` immediately after `classify_unsupported_bridges_in_slices` and before the shell passes, `convert_small_sparse_islands`, `update_external_bridge_orientation` and `gate_internal_bridge_sites`; unit tests `counterbore_defaults_leave_regions_untouched`, `counterbore_hole_free_spans_unaffected`, `counterbore_unknown_spelling_rejected_or_noop`.
+- `crates/slicer-runtime/tests/executor/counterbore_bridging_tdd.rs` (new) + `crates/slicer-runtime/tests/executor/main.rs`: AC-3/AC-4/AC-5/AC-6 executor tests (`counterbore_filled_authors_hole_interior_as_bridge`, `counterbore_partial_leaves_hole_interior_unbridged`, `counterbore_supported_hole_remains_open`, `counterbore_respects_uncompensated_footprint`).
+- `crates/slicer-config/src/lib.rs`: unit test `host_runtime_keys_counterbore_hole_bridging_reconciles` (AC-1: row shape, `assemble_registry` enum domain/default, `resolve_scope_stack` default + object override).
+- Test edits: `crates/slicer-config/tests/registry_census_tdd.rs` roster count 149 → 150 and key list append (packet key addition); no other checks weakened.
+- `docs/DEVIATION_LOG.md`: appended `DEV-241` (re-derived next free ID after `DEV-240` at write time) for the `detect_surfaces_type` / `Layer::make_perimeters` deferrals and the non-mutating sibling-surface carve.
+- `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` & `05-asset-packet-list.md`: recorded the `_48(b)` implemented / `_48(a)` ticket-221 split. No `map.md`, `docs/07_implementation_status.md`, or new numbered issue files touched.
+
+### Implementation notes
+
+- **Mode semantics.** `sacrificiallayer` ports `chbFilled`: shrink unsupported islands by `-perimeter_spacing`, keep convex simplified islands intersecting `bridgeable` whose `bridged_infill_margin`-grown contour stays inside `last ∪ offset(bridgeable, margin + spacing/2)`, restore by `+(perimeter_spacing + bridge_anchor_offset)` clamped to `last`, erase holes whose `ext_perimeter_width / 2` wall band has zero overlap with `lower_slices` (safety-offset diff), and author the resulting span (spanning the unsupported hole interior) into `region.bridge_areas` / `region.is_bridge`. `partiallybridge` ports `chbBridges`' mask pipeline (simplify/opening/remaining-union/reshrink/anchor-band/open) leaving the hole center open. `none` / unset / unparsable spellings short-circuit before any mutation.
+- **Sibling-surface carve.** Canonical re-carves sibling surfaces inside an erased hole by shrinking them into holes of the bridge span and replacing the sibling surface. This port leaves `region.polygons` intact and subtracts `offset2_ex(sibling, -margin - spacing, +spacing)` from the authored bridge span, yielding the same net fill footprint (recorded in `DEV-241`).
+- **`BRIDGE_INFILL_MARGIN` = 1.0 mm** (`libslic3r.h`), `bridge_anchor_offset = min(1.0, perimeter_spacing, ext_perimeter_width)`; `BridgeDetector` coverage spacing = `perimeter_spacing / 4`; safety offsets follow the tree's `SCALED_EPSILON_MM = 0.0001` convention (`classify_unsupported_bridge_areas`).
+
+### Verification results (closing tree)
+
+- `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` — exit 0 (58 lockfiles synced, 27 root-workspace members skipped, 75 guests built, final `--check` exit 0).
+- `cargo xtask gen-config-docs && cargo xtask gen-config-docs --check` — exit 0 (`659 module keys, 168 host keys, 33 Orca deviation(s)`).
+- `cargo build --workspace` — exit 0.
+- `cargo check --workspace --all-targets` — exit 0.
+- `cargo check --target wasm32-unknown-unknown -p pnp-wasm` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (`0 violation(s) in 0 file(s) (watchlist: 248 types)`).
+- `cargo xtask check-test-quality` — exit 0 (`0 finding(s) in 0 file(s) [enforce mode]`).
+- `cargo xtask check-fmt` — exit 0 (`91 package(s) clean`).
+- `cargo test -p slicer-config --lib host_runtime_keys` — 1 passed, 0 failed.
+- `cargo test -p slicer-runtime --lib counterbore` — 3 passed, 0 failed.
+- `cargo test -p slicer-runtime --test executor -- counterbore` — 4 passed, 0 failed (269 filtered).
+- `cargo test -p slicer-config --test registry_census_tdd` — 11 passed, 0 failed.
+- `cargo test -p slicer-runtime --test unit -- host_keys_doc_lock_tdd` — 9 passed, 0 failed.
+- `cargo test -p slicer-config --test registry_assembly_tdd` — 34 passed, 0 failed.
+- Observation (unrelated pre-existing): `cargo test -p slicer-config --test scope_eligibility_tdd whole_print_denials_include_extruder` fails on `concentric-infill denies seam_gap at tool scope but leaves it statable per extruder`; none of the packet changes touch that manifest or key.
+
+### Rule 8 live differential against installed OrcaSlicer
+
+- **Installed binary:** `C:\Program Files\OrcaSlicer\orca-slicer.exe`, G-code header `; generated by OrcaSlicer 2.5.1` (2026-12-28).
+- **Oracle checkout:** `D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented`, HEAD `3e1daccd7c` (`PerimeterGenerator::process_no_bridge`, `BridgeDetector.cpp`).
+- **Presets:** `target/orca-vendor` (`BBL.json` version `02.08.00.16`): machine `Bambu Lab X1 Carbon 0.4 nozzle.json`, process `0.20mm Standard @BBL X1C.json`, filament `Bambu PLA Basic @BBL X1C.json`.
+- **Models:** synthetic 3MFs under `target/scratch/orca-diff-48/models/` (scratch, ignored): `stepped_counterbore.3mf` (lower slab z 0..1 with 12 mm square cavity, upper slab z 1..2 with 6 mm centered through-hole), `supported_hole.3mf` (20×20×2 block with continuous 6 mm through-hole), `hole_free_overhang.3mf` (10×5 pillar z 0..1 + 20×10 ledge z 1..2).
+- **Commands:** Orca `orca-slicer.exe --slice 0 --load-settings "<machine>;<process>" --load-filaments "<filament>" --arrange 0 --counterbore-hole-bridging=<mode> --outputdir <dir> <model>` (note: installed CLI accepts only the hyphenated option name; `--counterbore_hole_bridging` is rejected as an invalid option). Port `target/debug/pnp_cli.exe slice --model <model> --module-dir modules/core-modules --no-default-module-paths --config target/scratch/orca-diff-48/port/cfg_<mode>.json --output <dir>/port.gcode --no-progress-events` with config `layer_height 0.2, line_width 0.42, outer_wall_line_width 0.42, inner_wall_line_width 0.45, sparse_infill_line_width 0.45, wall_loops 2, top/bottom_shell_layers 4, sparse_infill_density 20, counterbore_hole_bridging <mode>`.
+- **Metric:** layer-6 (first upper layer, z 1.0–1.2) bridge-role extrusion length (mm), layer-6 bridge hole-interior grid coverage (fraction of 0.5 mm samples inside the centered 5×5 mm test square within 0.3 mm of a bridge extrusion), and per-engine mode invariance. Analyzer: `target/scratch/orca-diff-48/analyze.py`; raw results `target/scratch/orca-diff-48/results.json`.
+
+| Case | Mode | OrcaSlicer 2.5.1 layer-6 bridge len / hole-interior coverage / bbox | Port layer-6 bridge len / hole-interior coverage / bbox | Verdict |
+|---|---|---|---|---|
+| stepped_counterbore | `none` | 439.38 mm / 0.182 / [121.04, 118.61, 134.96, 133.39] | 224.96 mm / 0.000 / [122.02, 122.38, 133.98, 133.69] | Both center-open; absolute footprint differs (pre-existing engine/bridge-baseline difference) |
+| stepped_counterbore | `partiallybridge` | 204.97 mm / 0.273 / [121.61, 120.11, 134.39, 131.89] | 262.92 mm / 0.000 / [121.96, 121.61, 134.03, 134.39] | Center open in both; smaller than sacrificial on both engines. Orca shrinks the bridge footprint vs `none` (−234.4 mm), port grows it vs `none` (+37.9 mm) because the port unions the partial span into the normal unsupported rim — recorded follow-up candidate |
+| stepped_counterbore | `sacrificiallayer` | 435.68 mm / 1.000 / [122.11, 119.61, 133.89, 132.23] | 275.90 mm / 0.000 / [121.96, 121.61, 134.03, 134.39] | **Known Rule 9 divergence:** SliceIR `bridge_areas` spans the hole center (executor AC-3 green), but G-code leaves hole interior unextruded because `region_partition::sync_perimeter_infill_areas_into_slice` intersects `bridge_areas` with the hole-bearing slice polygons; canonical `Layer::make_perimeters` extra-fill recovery is deferred to issue 277 / `DEV-241` |
+| supported_hole | `none` / `partiallybridge` / `sacrificiallayer` | 625.36 mm / 0.182 / [118.81, 116.81, 137.19, 134.99] identical across all 3 modes (`Internal Bridge` role on layer 6) | 0.00 mm layer-6, 527.68 mm bridge-role total on layer 7, identical across all 3 modes | Mode invariance holds on both engines (hole wall supported → no counterbore bridge) |
+| hole_free_overhang | `none` / `partiallybridge` / `sacrificiallayer` | 376.93 mm / 0.909 / [118.81, 121.81, 137.03, 129.99] identical across all 3 modes | 196.50 mm / 0.545 / [128.02, 124.32, 137.04, 131.86] identical across all 3 modes (plus 151.48 mm internal-bridge layer 7 identical) | Mode invariance holds on both engines (no holes → no counterbore bridge) |
+
+### Rule 9 deferral candidates (returned unnumbered — orchestrator assigns IDs)
+
+1. `PrintObject::detect_surfaces_type` (`PrintObject.cpp`) `chbFilled` slice-union treatment: count sacrificial fill as solid support for layers above; not ported here (`DEV-241`, existing issue 277).
+2. `Layer::make_perimeters` (`Layer.cpp`) `chbFilled` extra-fill recovery after region merging: needed for the G-code sacrificial layer to actually extrude across the hole interior (observed: Orca hole coverage 1.000 vs port 0.000 while SliceIR `bridge_areas` covers the center); not ported here (`DEV-241`, existing issue 277).
+3. Partial-mode bridge-footprint reconciliation: the port unions `chbBridges` spans into `region.bridge_areas` alongside the normal unsupported-bottom rim (port layer-6 bridge length `none` 224.96 → `partiallybridge` 262.92), whereas installed Orca 2.5.1 shows `none` 439.38 → `partiallybridge` 204.97 (canonical `process_no_bridge` subtracts unsupported fill from `last`/replaces bridge surfaces); evaluate whether `bridge_areas` should replace or subtract the normal rim in `partiallybridge`.
+4. Sibling-surface carve currently applied as a subtraction from the authored bridge span while `region.polygons` stays intact (net fill equivalent; differs from canonical's in-place sibling surface mutation / new-surface split) — recorded in `DEV-241`.
+
+### Human visual verification artifacts
+
+- `D:\slicerProject\review_artifacts\gcode\pkt48-counterbore-none.gcode`
+- `D:\slicerProject\review_artifacts\gcode\pkt48-counterbore-partiallybridge.gcode`
+- `D:\slicerProject\review_artifacts\gcode\pkt48-counterbore-sacrificiallayer.gcode`

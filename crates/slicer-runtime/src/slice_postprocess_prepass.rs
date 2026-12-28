@@ -178,6 +178,19 @@ pub fn commit_shell_classification_builtin(
         Some(region_map.as_ref()),
     );
 
+    // Counterbore hole bridging (packet 48): canonical
+    // `PerimeterGenerator::process_no_bridge`, run per region strictly after
+    // the unsupported-bottom classifier (which supplies the unsupported rim)
+    // and before the shell passes, `convert_small_sparse_islands`,
+    // `update_external_bridge_orientation` and `gate_internal_bridge_sites`.
+    // It reads the previous layer's reference footprint
+    // (`SliceIR::object_reference_footprint`) and unions its spans into
+    // `region.bridge_areas`.
+    slicer_core::algos::counterbore_bridge::classify_counterbore_bridges_in_slices(
+        &mut new_vec,
+        Some(region_map.as_ref()),
+    );
+
     // Build per-region timelines: ordered Vec<usize> of slice indices where
     // the region appears, keyed by the region's full source identity (the same
     // key `SliceIR::find_region` matches). Slices retain their
@@ -3381,5 +3394,216 @@ mod tests {
         assert!(!missed, "nothing was speculated, so nothing can miss");
         assert_eq!(calls.get(), 2);
         assert_eq!(outcomes, vec![(0, None), (1, None)]);
+    }
+}
+
+#[cfg(test)]
+mod counterbore_tests {
+    use std::collections::HashMap;
+
+    use slicer_core::algos::counterbore_bridge::{
+        classify_counterbore_bridges_in_slices, CounterboreHoleBridging,
+    };
+    use slicer_ir::{
+        ConfigValue, ExPolygon, Point2, Polygon, RegionKey, RegionMapIR, RegionPlan,
+        ResolvedConfig, SliceIR, SlicedRegion, CURRENT_SLICE_IR_SCHEMA_VERSION,
+    };
+
+    const OBJECT: &str = "o";
+
+    fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> ExPolygon {
+        ExPolygon {
+            contour: Polygon {
+                points: vec![
+                    Point2::from_mm(x0, y0),
+                    Point2::from_mm(x1, y0),
+                    Point2::from_mm(x1, y1),
+                    Point2::from_mm(x0, y1),
+                ],
+            },
+            holes: Vec::new(),
+        }
+    }
+
+    fn rect_with_hole(x0: f32, y0: f32, x1: f32, y1: f32, h: f32) -> ExPolygon {
+        ExPolygon {
+            contour: rect(x0, y0, x1, y1).contour,
+            holes: vec![Polygon {
+                points: vec![
+                    Point2::from_mm(-h, -h),
+                    Point2::from_mm(-h, h),
+                    Point2::from_mm(h, h),
+                    Point2::from_mm(h, -h),
+                ],
+            }],
+        }
+    }
+
+    fn slice(index: u32, polygons: Vec<ExPolygon>) -> SliceIR {
+        SliceIR {
+            schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
+            global_layer_index: index,
+            z: 0.2 * (index + 1) as f32,
+            regions: vec![SlicedRegion {
+                object_id: OBJECT.to_owned(),
+                region_id: 0,
+                polygons: polygons.clone(),
+                infill_areas: polygons,
+                effective_layer_height: 0.2,
+                ..SlicedRegion::default()
+            }],
+        }
+    }
+
+    fn region_map(mode: Option<&str>, layers: u32) -> RegionMapIR {
+        let mut config = ResolvedConfig {
+            line_width: 0.4,
+            top_shell_layers: 1,
+            bottom_shell_layers: 1,
+            ..ResolvedConfig::default()
+        };
+        if let Some(mode) = mode {
+            config.extensions.insert(
+                "counterbore_hole_bridging".to_owned(),
+                ConfigValue::String(mode.to_owned()),
+            );
+        }
+        let mut region_map = RegionMapIR::default();
+        let id = region_map.intern_config(config);
+        for global_layer_index in 0..layers {
+            region_map.entries.insert(
+                RegionKey {
+                    global_layer_index,
+                    object_id: OBJECT.to_owned(),
+                    region_id: 0,
+                    variant_chain: Vec::new(),
+                },
+                RegionPlan {
+                    config: id,
+                    ..RegionPlan::default()
+                },
+            );
+        }
+        region_map
+    }
+
+    fn stepped() -> Vec<SliceIR> {
+        vec![
+            slice(0, vec![rect_with_hole(-10.0, -10.0, 10.0, 10.0, 6.0)]),
+            slice(1, vec![rect_with_hole(-10.0, -10.0, 10.0, 10.0, 3.0)]),
+        ]
+    }
+
+    fn hole_free() -> Vec<SliceIR> {
+        vec![
+            slice(0, vec![rect(-5.0, -5.0, 5.0, 5.0)]),
+            slice(1, vec![rect(-5.0, -5.0, 25.0, 5.0)]),
+        ]
+    }
+
+    fn cuboid() -> Vec<SliceIR> {
+        let square = vec![rect(-5.0, -5.0, 5.0, 5.0)];
+        vec![slice(0, square.clone()), slice(1, square)]
+    }
+
+    /// AC-2: unset vs explicit `"none"` produce byte-identical `SliceIR` on
+    /// both a plain cuboid and the stepped-hole counterbore fixture.
+    #[test]
+    fn counterbore_defaults_leave_regions_untouched() {
+        for (name, make) in [
+            ("cuboid", cuboid as fn() -> Vec<SliceIR>),
+            ("stepped", stepped as fn() -> Vec<SliceIR>),
+        ] {
+            let layers = make();
+            let mut unset = layers.clone();
+            let mut explicit_none = layers.clone();
+            let mut baseline = layers.clone();
+            classify_counterbore_bridges_in_slices(&mut unset, Some(&region_map(None, 2)));
+            classify_counterbore_bridges_in_slices(
+                &mut explicit_none,
+                Some(&region_map(Some("none"), 2)),
+            );
+            let unset_bytes = serde_json::to_vec(&unset).expect("serialize unset");
+            let explicit_bytes = serde_json::to_vec(&explicit_none).expect("serialize none");
+            assert_eq!(
+                unset_bytes, explicit_bytes,
+                "{name}: unset vs explicit none must be byte-identical SliceIR"
+            );
+            assert_eq!(
+                unset, baseline,
+                "{name}: the counterbore pass must not mutate either config"
+            );
+            // `baseline` is dropped only after the pass; keep it referenced.
+            baseline.clear();
+        }
+    }
+
+    /// AC-N1: a hole-free overhang has no counterbore bridge and produces
+    /// identical `bridge_areas` across none / partiallybridge / sacrificiallayer.
+    #[test]
+    fn counterbore_hole_free_spans_unaffected() {
+        let mut results: HashMap<&str, Vec<SliceIR>> = HashMap::new();
+        for mode in ["none", "partiallybridge", "sacrificiallayer"] {
+            let mut slices = hole_free();
+            let map = region_map(Some(mode), 2);
+            slicer_core::algos::prepass_slice::classify_unsupported_bridges_in_slices(
+                &mut slices,
+                Some(&map),
+            );
+            classify_counterbore_bridges_in_slices(&mut slices, Some(&map));
+            results.insert(mode, slices);
+        }
+        let baseline = &results["none"];
+        assert!(
+            !baseline[1].regions[0].bridge_areas.is_empty(),
+            "fixture precondition: the hole-free overhang must be classified as a bridge"
+        );
+        for mode in ["partiallybridge", "sacrificiallayer"] {
+            let candidate = &results[mode];
+            assert_eq!(
+                candidate[1].regions[0].bridge_areas, baseline[1].regions[0].bridge_areas,
+                "{mode}: hole-free bridge_areas must match none"
+            );
+            assert_eq!(
+                candidate[1].regions[0].is_bridge, baseline[1].regions[0].is_bridge,
+                "{mode}: hole-free is_bridge must match none"
+            );
+        }
+    }
+
+    /// AC-N2: an unrecognised spelling falls back to `none` with zero mutation.
+    #[test]
+    fn counterbore_unknown_spelling_rejected_or_noop() {
+        assert_eq!(
+            CounterboreHoleBridging::parse("invalid_mode"),
+            CounterboreHoleBridging::None
+        );
+        assert_eq!(
+            CounterboreHoleBridging::CONFIG_VALUES,
+            ["none", "partiallybridge", "sacrificiallayer"]
+        );
+
+        let mut slices = stepped();
+        let map = region_map(Some("invalid_mode"), 2);
+        slicer_core::algos::prepass_slice::classify_unsupported_bridges_in_slices(
+            &mut slices,
+            Some(&map),
+        );
+        let before = serde_json::to_vec(&slices).expect("serialize before");
+        let before_region = slices[1].regions[0].clone();
+        classify_counterbore_bridges_in_slices(&mut slices, Some(&map));
+        let after = serde_json::to_vec(&slices).expect("serialize after");
+        assert_eq!(
+            before, after,
+            "unknown spelling must leave the slices byte-identical"
+        );
+        assert_eq!(
+            slices[1].regions[0].bridge_areas, before_region.bridge_areas,
+            "unknown spelling must not author new bridge areas"
+        );
+        assert_eq!(
+            slices[1].regions[0].is_bridge, before_region.is_bridge,
+            "unknown spelling must not change is_bridge"
+        );
     }
 }

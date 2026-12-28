@@ -747,9 +747,9 @@ are the feature's core semantic, so no substitute clamp). **Re-filed as
 
 `interface_shells`
 
-### P77 — Quality / Bridging — classic-perimeters (2 keys, Tier B; packet 302)
+### P77 — Quality / Bridging — classic-perimeters (2 keys, Tier B; split packets)
 
-**Authored by ticket 84 (2026-09-10): the 2 keys in, none shed, packet 302.** Tier B held; the owner is a seam, not a module — host prepass `commit_shell_classification_builtin` (post-detection `bridge_orientation_deg` overwrite at `bridge_angle > 0`, the live `internal_bridge_angle` arm's exact semantics; hole-bearing unsupported-span authoring into `bridge_areas` — whole spans in `sacrificiallayer`, rims only in `partiallybridge`). Defaults are identity (`0` = automatic = pre-packet shape; `none` = off = pre-packet shape, AC-pinned); unknown enum spellings fall back to `none` (the `flat_bridge_closing_join` precedent); neither key has a padding twin (honest absence, rides 132). DEV-193 (relative-angle + align-offset + slice-union + reslice non-borrows). No queue-count change.
+**Authored by ticket 84 (2026-09-10): the 2 keys in, none shed; split at re-authoring (packet `orca-feature-gaps_48`, 2026-12-28).** `_48(b)` `counterbore_hole_bridging` is **implemented** in packet `orca-feature-gaps_48` (`HOST_RUNTIME_KEYS` enum default `none`, host prepass `PrePass::ShellClassification` `classify_counterbore_bridges_in_slices` porting `PerimeterGenerator::process_no_bridge`'s `chbFilled`/`chbBridges` branches and the `BridgeDetector` coverage subset; defaults byte-identical; `DEV-241` records the `detect_surfaces_type` upper-layer support and `Layer::make_perimeters` extra-fill deferrals, issue 277). `_48(a)` `bridge_angle` (plus `relative_bridge_angle` and deletion of its `ORCA_CONFIG_PADDING` twin) moved to ticket [221](221-direct-config-and-surface-keys.md) and is not part of packet 48's closure.
 
 `bridge_angle`, `counterbore_hole_bridging`
 

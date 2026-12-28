@@ -499,9 +499,9 @@ findings (the one flagged row was a stale-asset artifact).
 | `time_cost` | B | crates/slicer-gcode (estimator.rs) |
 
 ### Quality / Bridging
-| `bridge_angle` | B | classic-perimeters + arachne-perimeters (LayerRegion.cpp + PerimeterGenerator.cpp) — **in packet 302** by ticket 84 |
+| `bridge_angle` | B | classic-perimeters + arachne-perimeters (LayerRegion.cpp + PerimeterGenerator.cpp) — **split to ticket 221** (`_48(a)`; packet `orca-feature-gaps_48` owns `_48(b)` only) |
 | `bridge_density` | B | infill modules — **live** (ticket 34, direct implementation): divides bridge line spacing in `RectilinearInfill::run_infill` and `wave-overhangs`' fallback fill. `max` corrected 120→125 against the oracle. Not read by `gyroid-infill` (ticket 127); bare-number spelling misread (ticket 128) |
-| `counterbore_hole_bridging` | B | classic-perimeters + arachne-perimeters — **in packet 302** by ticket 84 |
+| `counterbore_hole_bridging` | B | **implemented** by packet `orca-feature-gaps_48` (`_48(b)`, 2026-12-28): `HOST_RUNTIME_KEYS` + host prepass `PrePass::ShellClassification` (`classify_counterbore_bridges_in_slices`, porting `PerimeterGenerator::process_no_bridge`'s `chbFilled`/`chbBridges` branches + `BridgeDetector` coverage subset); defaults to `none` byte-identically; `DEV-241` records the `detect_surfaces_type` / `Layer::make_perimeters` deferrals (issue 277) |
 | `dont_filter_internal_bridges` | B | bridge-over-infill (host prepass qualification + InfillPostProcess construction seam, PrintObject.cpp) — **live** (ticket 82, no packet: multiplier 3/1 + partial-gate bypass in `gate_internal_bridge_sites` + short-line filter in the construction arm; bool `false` = canonical `ibfDisabled`) |
 | `enable_extra_bridge_layer` | B | bridge-over-infill (host prepass qualification + InfillPostProcess construction seam, PrintObject.cpp) — **live** (ticket 82, no packet: carrier-free duplicate pass in `gate_internal_bridge_sites`; bool `false` = canonical `eblDisabled`) |
 | `internal_bridge_angle` | B | bridge-over-infill (host prepass qualification + InfillPostProcess construction seam, PrintObject.cpp) — **live** (ticket 82, no packet: `angle_override` into `determine_bridging_angle`; default 0.0 = canonical automatic; range [0, 180] matches) |
