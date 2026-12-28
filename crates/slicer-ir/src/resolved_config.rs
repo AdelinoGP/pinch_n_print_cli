@@ -4891,6 +4891,150 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: &[],
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_23: retraction minimum travel, layer-change
+    // retract, wipe split, firmware retraction, Z-hop style/slope, Z offset,
+    // and cut/EC distance placeholders. Canonical
+    // `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`) declarations; all
+    // ride the `extensions` carrier (zero new typed fields).
+    HostRuntimeKey {
+        key: "retraction_minimum_travel",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("2.0"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "retract_when_changing_layer",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "wipe",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "wipe_distance",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "retract_before_wipe",
+        field_type: "percent",
+        scope: SCOPE_PRINTER,
+        default: Some("100"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "retract_after_wipe",
+        field_type: "percent",
+        scope: SCOPE_FILAMENT,
+        default: Some("0"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "use_firmware_retraction",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "z_hop_types",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("slope"),
+        meta: HostKeyMeta {
+            values: &["auto", "normal", "slope", "spiral"],
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "travel_slope",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("3.0"),
+        meta: HostKeyMeta {
+            min: Some(1.0),
+            max: Some(90.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "z_offset",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("0.0"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "retraction_distances_when_cut",
+        field_type: "float",
+        scope: SCOPE_FILAMENT,
+        default: Some("18.0"),
+        meta: HostKeyMeta {
+            min: Some(10.0),
+            max: Some(18.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "retraction_distances_when_ec",
+        field_type: "float",
+        scope: SCOPE_FILAMENT,
+        default: Some("10.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(10.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -7849,6 +7993,9 @@ mod scope_eligibility_tests {
         "accel_to_decel_factor",
         // Packet orca-feature-gaps_25: spiral vase mode selector.
         "spiral_mode",
+        // Packet orca-feature-gaps_23: firmware retraction and Z offset.
+        "use_firmware_retraction",
+        "z_offset",
     ];
 
     /// AC-1 tool-capable host keys. `nozzle_diameter` and `extruder_offset`
@@ -7912,6 +8059,18 @@ mod scope_eligibility_tests {
         "retract_lift_below",
         "retract_lift_enforce",
         "long_retractions_when_cut",
+        // Packet orca-feature-gaps_23: retraction minimum travel, layer-change
+        // retract, wipe split, Z-hop style/slope, and cut/EC placeholders.
+        "retraction_minimum_travel",
+        "retract_when_changing_layer",
+        "wipe",
+        "wipe_distance",
+        "retract_before_wipe",
+        "retract_after_wipe",
+        "z_hop_types",
+        "travel_slope",
+        "retraction_distances_when_cut",
+        "retraction_distances_when_ec",
     ];
 
     /// Packet 11: host-published per-object key with its own denied set

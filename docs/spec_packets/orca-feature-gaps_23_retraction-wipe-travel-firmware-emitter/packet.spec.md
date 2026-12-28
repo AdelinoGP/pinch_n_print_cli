@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_23_retraction-wipe-travel-firmware-emitter
-status: draft
+status: implemented
 ---
 
 # Retraction minimum travel, layer-change gate, wipe move & before/after split, firmware mode, Z-hop style/slope, Z offset, and cut/EC distance placeholders
@@ -180,3 +180,86 @@ Note on `retract_after_wipe`: ticket `214` explicitly assigns `vector_scope = "t
 ## Open questions
 
 None. Wait on Rule 8 live differential only at `/swarm` closure.
+
+## Implementation closure record (2026-12-28)
+
+Implemented on branch `pkt/23-retraction-wipe-travel-firmware-emitter` off `ae6737e1c` (includes Packet 22 and 25).
+
+### Files changed
+
+- `crates/slicer-ir/src/resolved_config.rs`: appended the twelve `HOST_RUNTIME_KEYS` rows (`retraction_minimum_travel`, `retract_when_changing_layer`, `wipe`, `wipe_distance`, `retract_before_wipe`, `retract_after_wipe`, `use_firmware_retraction`, `z_hop_types`, `travel_slope`, `z_offset`, `retraction_distances_when_cut`, `retraction_distances_when_ec`) with the specified types/defaults/bounds/`wire_type: enum`/`vector_scope`/`TOOL_CAPABLE_SCOPES` or `WHOLE_PRINT_ONLY_SCOPES`; zero new typed `ResolvedConfig` fields and `CURRENT_REGION_MAP_IR_SCHEMA_VERSION` untouched; AC-1 test rosters updated.
+- `crates/slicer-gcode/src/emit.rs`: added `ZHopType` + strict `parse_z_hop_type`, `WipeRetractionLengths` + `calculate_wipe_retraction_lengths` (canonical `Wipe::calculateWipeRetractionLengths` arithmetic with percent clamping, `max(wipe_speed, 10.0)`, during cap and excess rolled into before), `build_wipe_retrace` reverse-retrace builder, `attached_travel_xy_length`, per-tool helpers (`tool_extension_percent`, `retraction_minimum_travel_for_tool`, `retract_when_changing_layer_for_tool`, `wipe_for_tool`, `wipe_distance_for_tool`, `retract_before_wipe_for_tool`, `retract_after_wipe_for_tool`, `z_hop_type_for_tool`, `travel_slope_for_tool`, `firmware_retraction_enabled`, `effective_retract_mode`, `z_offset`, `role_based_wipe_speed_enabled`, `effective_wipe_speed_mm_s`), up-front `validate_z_hop_types`, layer-change retract, minimum-travel gate on entity retract/wipe/unretract pairs, wipe moves (`ExtrusionRole::Custom("Wipe")`) with negative during-wipe E deltas, vertical/slope Z-hop shape, `z_offset` on every emitted `Move.z` (including inter-object lift; `;Z:` comments stay unshifted), and `use_firmware_retraction` overriding `RetractMode::Firmware` across all emitted retract/unretract sites.
+- `modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml`: declared `retraction_distances_when_cut` and `retraction_distances_when_ec` (`float`, `vector_scope = "tool"`, `TOOL_CAPABLE_SCOPES` denials, **no `default`**).
+- `modules/core-modules/machine-gcode-emit/src/lib.rs`: `build_vector_lookup` publishes plural comma-separated `retraction_distances_when_cut` / `retraction_distances_when_ec` over `0..tool_count()`; `base_lookup` joins them; `site_lookup` publishes singular `retraction_distance_when_cut` / `retraction_distance_when_ec` for the active tool.
+- Docs: `docs/config/host-keys.toml` (twelve rows), `docs/15_config_keys_reference.md` (regenerated), `docs/DEVIATION_LOG.md` (`DEV-242`), this closure record. No `ORCA_CONFIG_PADDING` edits.
+- Tests: `crates/slicer-config/tests/registry_census_tdd.rs` (`packet23_retraction_wipe_rows_carry_canonical_registry_shape`, count `162 → 174`, ordered roster), `crates/slicer-config/tests/typed_scope_ingestion_tdd.rs` (`retraction_bounds_reject`, `retraction_wipe_tool_vectors_explode_per_scope`), `crates/slicer-config/tests/scope_eligibility_tdd.rs` (roster entries), `crates/slicer-runtime/tests/unit/host_keys_doc_lock_tdd.rs` (`packet23_retraction_wipe_keys_match_host_runtime_declarations`), `crates/slicer-gcode/tests/gcode_emit_tdd.rs` (`minimum_travel_gates_retract`, `retract_on_layer_change`, `wipe_emits_move`, `wipe_split_before_during_after`, `firmware_mode_selects_g10_g11`, `hop_type_selects_shape`, `hop_type_rejects_unknown`, `z_offset_shifts_targets`), `crates/slicer-gcode/tests/by_object_emission_tdd.rs` (`inter_object_lift_preserves_z_hop_and_applies_z_offset`), `modules/core-modules/machine-gcode-emit/tests/machine_gcode_emit_tdd.rs` (`cut_and_ec_distance_placeholders`), `crates/slicer-runtime/tests/e2e/imex_acceptance_tdd.rs` (`imex_acceptance_tdd_transforms_wipe_moves_onto_secondary_heads`).
+
+### Implementation notes
+
+- `retract_before_wipe` / `retract_after_wipe` percent helpers read `ConfigValue::Percent`, `Float`, and `Int` through the per-tool → global → default lookup (`100` / `0` defaults); `retract_after_wipe` is clamped to `1 - retract_before_wipe`.
+- Wipe retrace path is per-layer (cleared on every layer boundary and after a wipe consumes it) and uses the entity's emitted kept polyline, so a layer with no prior extrusion emits no wipe move.
+- `role_based_wipe_speed` hook defaults to `true` (canonical default) and reads the extension when authored; effective wipe speed uses the active role's base speed or `FeedrateConfig::wipe_speed`, floored at 10 mm/s. Packet 31 can replace the hook with its full key declaration without changing the sweep math.
+- During-wipe retraction is carried by negative relative-E deltas on the wipe `Move`s (absolute `Move.e` values account for the serializer accumulator); with firmware retraction the wipe delta is absorbed into `state.e_position` because firmware `G10`/`G11` do not move the inline E accumulator.
+- `use_firmware_retraction` is applied through `effective_retract_mode` at every `GCodeCommand::Retract` / `Unretract` push (entity pair, layer-change, both prime-tower toolchange sites, inter-object block) and preserves the incoming `TravelRetract.mode` when false.
+- Slope Z-hop uses the first attached travel destination's XY delta and `dz.atan2(d_xy) < travel_slope.to_radians()`; steep/short/zero-XY travels and the parsed-but-deferred `spiral` style fall back to a normal vertical lift. `auto` follows the slope gate when `d_xy > 0` (otherwise vertical).
+- `z_offset` adds to every emitted `Move.z` including entity extrusion Moves, Z-hop up/down, and `emit_inter_object_block`'s boundary lift; `;Z:` / `;HEIGHT:` comments stay in unshifted layer coordinates.
+- `minimum_travel_gates_retract` compares attached `travel_moves` XY length against `retraction_minimum_travel` (default 2.0); absent `travel_moves` never suppresses explicit retracts, and threshold `0.0` disables the gate.
+
+### Verification results (closing tree)
+
+- `cargo xtask build-guests --sync-locks` — exit 0 (`synced 59 lockfile(s), skipped 27 root-workspace member(s)`).
+- `cargo xtask build-guests` — exit 0 (rebuilt `machine_gcode_emit_guest` after the machine-gcode-emit manifest/lib declaration change).
+- `cargo xtask build-guests --check` — exit 0 (`EXIT_FRESH`).
+- `cargo xtask gen-config-docs` / `--check` — exit 0 (`666 module keys, 192 host keys, 33 Orca deviation(s)`).
+- `cargo build --workspace` — exit 0.
+- `cargo check --workspace --all-targets` — exit 0.
+- `cargo check --target wasm32-unknown-unknown -p pnp-wasm` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (`0 violation(s) in 0 file(s) (watchlist: 250 types)`).
+- `cargo xtask check-test-quality` — exit 0 (`0 finding(s) in 0 file(s) [enforce mode]`).
+- `cargo xtask check-fmt` — exit 0 (`92 package(s) clean`).
+- `cargo test -p slicer-config --test registry_census_tdd --test typed_scope_ingestion_tdd --test scope_eligibility_tdd` — 13 + 10 + 35 passed, 0 failed.
+- `cargo test -p slicer-runtime --test unit -- host_keys_doc_lock_tdd` — 12 passed, 0 failed (93 filtered).
+- `cargo test -p slicer-gcode --test gcode_emit_tdd --test by_object_emission_tdd` — 73 + 24 passed, 0 failed.
+- `cargo test -p machine-gcode-emit --test machine_gcode_emit_tdd` — 45 passed, 0 failed.
+- `cargo test -p slicer-runtime --test e2e -- imex_acceptance_tdd` — 6 passed, 0 failed.
+- `cargo xtask test --summary --workspace` — **FAIL (pre-existing, out of packet scope):** `modules/core-modules/part-cooling/tests/slicer_module_binding_tdd.rs::binding_surface_matches_finalization_stage` fails with `stage_export` `slicer:finalization-layer-finalization/layer-finalization@1.5.0#run` vs expected `1.4.0#run` (the canonical WIT dependency already carries `@1.5.0` at `ae6737e1c`; this packet touches neither WIT nor `part-cooling`). `VERDICT: FAIL` (`target/closure-test-summary.log` / `target/test-output.log`); all packet narrow tests above are green.
+
+### Rule 8 live differential against installed OrcaSlicer
+
+- **Installed binary:** `C:\Program Files\OrcaSlicer\orca-slicer.exe`; generated headers identify `OrcaSlicer 2.5.1` on 2026-12-28.
+- **Oracle checkout:** `D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented`; re-verified `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`) defaults/bounds/enum labels for all twelve keys, `Extruder::retract_before_wipe` / `retract_after_wipe` / `use_firmware_retraction` (`Extruder.cpp`), `Wipe::calculateWipeRetractionLengths` / `GCode::needs_retraction` / `GCode::change_layer` / `GCode::to_lift_type` / `GCode::update_placeholder_parser_with_variant_params` / `GCode::set_extruder` (`GCode.cpp`), and `GCodeWriter::travel_to_xyz` / `_retract` / `unretract` / `lazy_lift` / `eager_lift` (`GCodeWriter.cpp`).
+- **Models/presets/driver:** synthetic `target/rule8/cube_20x20x4.stl` (single-tool 20-layer cube), `target/rule8/pkt25/two_cubes.3mf` (single-tool 50-layer two-object plate for Z-hop/Z-offset), and `target/scratch/orca-diff-66/models/two_tool.3mf` (two-tool plate for cut/EC placeholders); presets from `target/orca-vendor/BBL` (`Bambu Lab A1 0.4 nozzle`, `0.20mm Standard @BBL A1`, `Bambu PLA Basic @BBL A1`). Scratch driver `target/scratch/orca-diff-23/run_diff23.py`, per-case commands `*_cmd.txt`, G-code and `results.json` under `target/scratch/orca-diff-23/out/` (gitignored under `target/`).
+- **CLI command shape (Orca):** `orca-slicer.exe --slice 0 --load-settings "<A1 machine>;<A1 process>" --load-filaments "<PLA;PLA for two-tool>" --arrange 0 --skirt-loops=0 --brim-width=0 --use-relative-e-distances=1 --machine-start-gcode=START --machine-end-gcode=END --time-lapse-gcode=;noop --change-filament-gcode=<template> --enable-prime-tower=0 --auxiliary-fan=0` plus baseline overrides (`retract_when_changing_layer=0`, `wipe=0`, `wipe_distance=1`, `retract_before_wipe=100%`, `retract_after_wipe=0%`, `retraction_minimum_travel=2`, `use_firmware_retraction=0`, `z_hop_types="Normal Lift"`, `travel_slope=3`, `z_offset=0`, `retraction_distances_when_cut=18`, `retraction_distances_when_ec=10`, `outer_wall_speed=60`) and per-case overrides. Port: `target/debug/pnp_cli.exe slice --model <model> --config <case>/port.json --output <case>/port.gcode --module-dir modules/core-modules --no-default-module-paths --no-progress-events`.
+
+| Case | Overrides (both sides) | OrcaSlicer 2.5.1 measured | Port measured | Verdict |
+|---|---|---|---|---|
+| S0 base single-tool | none beyond baseline | 20 layers; 41 retract / 40 unretract (`E-.8 F1800`); Z 0.2..4.4; 40 vertical lifts; `; Z_HEIGHT` 0.2..4.0 | 20 layers; 19 retract / 19 unretract (`E-0.80000 F1800`); Z 0.2..4.0; 0 hops; `;Z:` 0.2..4.0 | Retract length/speed identical; Orca emits extra per-layer retract/lift pairs from path/object transitions (see observations) |
+| S1 `retraction_minimum_travel=2` | `--retraction-minimum-travel=2` / `2.0` | 41 retract / 40 unretract | 19 retract / 19 unretract | Same baseline; port gate on IR fixture AC-1 |
+| S2 `retraction_minimum_travel=0` | `--retraction-minimum-travel=0` / `0.0` | 129 retract / 128 unretract (+88 short-travel retracts) | 19 retract / 19 unretract | Orca adds short-travel retracts in `needs_retraction`; port path-optimizer-default only emits the 19 long-travel pairs, emitter gate verified by AC-1 (Rule 9 candidate) |
+| S3 `retract_when_changing_layer=1` | `--retract-when-changing-layer=1` / `true` | 41 retract / 40 unretract (no delta from S0; Orca baseline already carries layer-start retract pair) | 38 retract / 19 unretract (19 layer-change retracts added before each new layer's first move; baseline 19) | Port AC-2 layer-change retract verified; observed Orca preset baseline masks the toggle delta (see observations) |
+| S4 `wipe=1`, `wipe_distance=2` | `--wipe=1 --wipe-distance=2` | 40 wipe blocks, wipe XY total 69.96 mm (avg 1.75), wipe E 0 | 19 wipe blocks, wipe XY total 38.01 mm (avg 2.00, clipped at 2.0), wipe E 0 | Wipe retrace geometry/`wipe_distance` clip matches per block; block count follows retract pair count (40 vs 19) |
+| S5 `wipe=1`, `wipe_distance=10`, `retract_before_wipe=50%`, `retract_after_wipe=25%` | `--wipe=1 --wipe-distance=10 --retract-before-wipe=50% --retract-after-wipe=25%` | 40 wipe blocks, wipe E total 7.068; regular wipe block pre `0.4` / during `0.2` / post `0.2`; short-path blocks roll excess into pre (`0.57916`, during `~0.0208`, post `0.2`) | 19 wipe blocks, wipe E total 3.800 (=19 × 0.2); pre `0.4` / during `0.2` / post `0.2` | Canonical split matches exactly; Orca extra short-path blocks follow same excess-roll-in formula (port AC-4 + short-path cap test) |
+| S6 clamp `retract_before_wipe=80%`, `retract_after_wipe=50%` | `--retract-before-wipe=80% --retract-after-wipe=50%` with wipe=1, distance=10 | retract values `0.64` and `0.16`; wipe E total 0 | retract values `0.64` and `0.16`; wipe E total 0 | Match — `after` clamped to `1 - 0.8 = 0.2` (`0.16` of `0.8`), no during-wipe E |
+| S7 `use_firmware_retraction=1` | `--use-firmware-retraction=1` | 0 inline retract lines; 41 `G10` / 40 `G11` | 0 inline retract lines; 19 `G10` / 19 `G11` | All retract/unretract commands are firmware mode in both; count delta same S0 path pair delta |
+| S8 `z_hop_types="Normal Lift"` | `--z-hop-types="Normal Lift"` with `travel_slope=3` on two-cubes | 50 layers; Z 0.2..10.4; 0 diagonal lifts, 196 vertical lifts | 50 layers; Z 0.2..10.4; 0 diagonal lifts, 50 vertical lifts | Vertical-only lift shape matches; hop count differs by path-optimizer hop frequency |
+| S9 `z_hop_types="Slope Lift"`, `travel_slope=3` | `--z-hop-types="Slope Lift" --travel-slope=3` | 145 diagonal lifts (aspect dXY/dZ 19.082), 1 vertical fallback | 45 diagonal lifts (aspect dXY/dZ 19.083), 5 vertical fallbacks | Slope aspect matches `1/tan(3°) = 19.081`; steep/short travels fall back vertical on both |
+| S10 `z_offset=0.5` | `--z-offset=0.5` on two-cubes | Move Z 0.7..10.9; `; Z_HEIGHT` comments 0.2..10.0 unshifted | Move Z 0.7..10.9; `;Z:` comments 0.2..10.0 unshifted | Match — additive shift on emitted Z, comments unshifted |
+| T1 cut/EC placeholders (two-tool) | `retraction_distances_when_cut=15`, `filament_retraction_distances_when_cut=15`, `retraction_distances_when_ec=8`; `change_filament_gcode` template `CHANGE CUT=[retraction_distance_when_cut]/[retraction_distances_when_cut] EC=[retraction_distance_when_ec]/[retraction_distances_when_ec]` | `CHANGE CUT=15/15 EC=8/8` on both tools (bare plural resolves active slot `15` / `8`; `18` filament override required `--filament-retraction-distances-when-cut=15` to override A1 default `18`) | `CHANGE CUT=15/15,15 EC=8/8,8` (singular active tool `15`/`8`; plural comma-separated per-tool vectors per AC-8) | Singular values match (`15`/`8`); port plural comma-list follows AC-8 contract while installed Orca bare plural resolves active slot (same contract split as packet 22) |
+
+### Live observations beyond the recorded rows
+
+- **Path-optimizer retraction/hop frequency:** Orca emits an extra retract/unretract pair per layer around its object-start/outer-wall travel plus short-travel retracts when `retraction_minimum_travel=0`; the port's `path-optimization-default` emits one retract pair per layer (and only where its travel policy decides). The emitter gates and shapes match at equal IR inputs (AC-1..AC-6), but live total counts stay 41/40 vs 19/19 (or 129/128 vs 19/19 at threshold 0). This is a `path-optimization-default` placement-parity gap, returned as a Rule 9 candidate.
+- **`retract_when_changing_layer` live baseline:** installed Orca's A1 preset/object-start path emits a layer-start retract pair even with `retract_when_changing_layer=0` in the config block (41 retract lines both at 0 and 1), so the toggle delta is masked in the live cube; the port adds exactly 19 layer-change `Retract` commands when enabled (19 → 38) and none when false/absent.
+- **Wipe speed/feedrate:** port defaults `outer_wall_speed=60` in the differential config to match the Orca override; role-based wipe speed and `max(..., 10.0)` floor are shared. Wipe block count follows the retract count difference; per-block geometry matches the `wipe_distance` clip.
+- **Bare plural cut/EC placeholders:** installed Orca `PlaceholderParser.cpp` resolves `[retraction_distances_when_cut]` / `[retraction_distances_when_ec]` as the active slot scalar (`15`/`8`), while the port publishes AC-8's comma-separated vector (`15,15` / `8,8`) and exposes indexed `[retraction_distances_when_cut[i]]`; already recorded as a Rule 9 candidate on packet 22 and retained here.
+- **`retraction_distances_when_cut` filament override:** Orca A1's `Bambu PLA Basic` preset carries `filament_retraction_distances_when_cut=18`; overriding only the global key rendered `18` in `set_extruder`, requiring `--filament-retraction-distances-when-cut=15` to observe `15`. Port's tool-vector host key resolves tool values via `ConfigView::for_tool` and renders `15/8` on the active tool.
+
+### Rule 9 deferral candidates (returned unnumbered — orchestrator assigns IDs)
+
+1. Full helical `G2`/`G3` spiral Z-hop generation plus `GCodeWriter::eager_lift` / `travel_to_xyz` `spiral_lift_fits_printable_area` boundary fallback (`z_hop_types = spiral` currently parses and falls back to normal vertical lift).
+2. Nullable `coFloats` model for `retraction_distances_when_ec` (`nil` omission / per-filament nullable vector) beyond the non-nullable default `10.0` host row.
+3. `path-optimization-default` retract/hop placement parity with Orca's `GCode::needs_retraction` / per-layer travel pattern (short-travel retracts and extra layer/object-start retract-lift pairs) so live counts match beyond emitter-level AC coverage.
+4. IMEX gantry-switch retract/unretract synthesis around `slicer_ir::imex::apply_imex_to_gcode`'s inserted `ToolChange` commands (same deferral as packet 22; wipe Moves already transform cleanly).
+5. Bare plural placeholder vector semantics (`[retraction_distances_when_cut]` / `_ec`) vs installed Orca active-slot resolution (shared with packet 22's `long_retractions_when_cut` observation).
+6. `long_retractions_when_ec` placeholder-only bool key (still ticket 214 queue item, out of packet 23 scope).

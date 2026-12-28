@@ -4373,3 +4373,1025 @@ fn lift_enforce_rejects_unknown() {
         other => panic!("expected GCodeEmitError::Emit, got {other:?}"),
     }
 }
+
+// ============================================================================
+// Packet orca-feature-gaps_23: minimum travel, layer-change retract, wipe,
+// firmware retraction, Z-hop shape/slope, and Z offset
+// ============================================================================
+
+fn retract_pair(after_entity_index: u32, length: f32, speed: f32) -> Vec<slicer_ir::TravelRetract> {
+    let withdraw = slicer_ir::TravelRetract {
+        after_entity_index,
+        length,
+        speed,
+        is_unretract: false,
+        ..Default::default()
+    };
+    let restore = slicer_ir::TravelRetract {
+        after_entity_index,
+        length,
+        speed,
+        is_unretract: true,
+        ..Default::default()
+    };
+    vec![withdraw, restore]
+}
+
+fn outer_wall_entity(id: u64, points: &[(f32, f32, f32)]) -> PrintEntity {
+    let mut entity = print_entity_fixture_with_id(
+        points
+            .iter()
+            .map(|&(x, y, z)| point3_with_width(x, y, z))
+            .collect(),
+        ExtrusionRole::OuterWall,
+        id,
+    );
+    entity.tool_index = 0;
+    entity
+}
+
+fn retract_lengths_and_modes(ir: &GCodeIR) -> Vec<(f32, RetractMode)> {
+    ir.commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Retract { length, mode, .. } => Some((*length, *mode)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn unretract_count(ir: &GCodeIR) -> usize {
+    ir.commands
+        .iter()
+        .filter(|command| matches!(command, GCodeCommand::Unretract { .. }))
+        .count()
+}
+
+fn wipe_move_indices(ir: &GCodeIR) -> Vec<usize> {
+    ir.commands
+        .iter()
+        .enumerate()
+        .filter_map(|(index, command)| match command {
+            GCodeCommand::Move {
+                role: ExtrusionRole::Custom(name),
+                ..
+            } if name == "Wipe" => Some(index),
+            _ => None,
+        })
+        .collect()
+}
+
+/// AC-1: `retraction_minimum_travel` gates the entity retract/unretract pair
+/// on the attached travel XY length (`GCode::needs_retraction`).
+#[test]
+fn minimum_travel_gates_retract() {
+    let fixture = || {
+        let mut layer = layer_collection_fixture(0, 0.2);
+        layer.ordered_entities = vec![
+            outer_wall_entity(1, &[(0.0, 0.0, 0.2), (1.0, 0.0, 0.2)]),
+            outer_wall_entity(2, &[(10.0, 0.0, 0.2), (11.0, 0.0, 0.2)]),
+        ];
+        layer.retracts = [retract_pair(0, 0.8, 30.0), retract_pair(1, 0.8, 30.0)].concat();
+        layer.travel_moves = vec![
+            TravelMove {
+                entity_id: 1,
+                x: Some(2.0),
+                y: Some(0.0),
+                ..Default::default()
+            },
+            TravelMove {
+                entity_id: 2,
+                x: Some(16.0),
+                y: Some(0.0),
+                ..Default::default()
+            },
+        ];
+        layer
+    };
+
+    // Default threshold 2.0: the 1.0 mm travel is suppressed, the 5.0 mm one
+    // keeps its retract/unretract pair.
+    let ir = DefaultGCodeEmitter::new("packet-23".to_string())
+        .emit_gcode(&[fixture()])
+        .expect("emit");
+    assert_eq!(
+        retract_lengths_and_modes(&ir).len(),
+        1,
+        "only the 5.0 mm travel (>= 2.0 default) may retract, got {:?}",
+        retract_lengths_and_modes(&ir)
+    );
+    assert_eq!(
+        unretract_count(&ir),
+        1,
+        "the suppressed entity must also skip its unretract"
+    );
+    let retract_index = ir
+        .commands
+        .iter()
+        .position(|command| matches!(command, GCodeCommand::Retract { .. }))
+        .expect("one retract");
+    let entity_two_start = ir
+        .commands
+        .iter()
+        .position(|command| {
+            matches!(
+                command,
+                GCodeCommand::Move { x: Some(x), .. } if (*x - 10.0).abs() < 1e-5
+            )
+        })
+        .expect("entity 2 has an extrusion move at x=10");
+    let entity_two_travel = ir
+        .commands
+        .iter()
+        .position(|command| {
+            matches!(
+                command,
+                GCodeCommand::Move {
+                    x: Some(x),
+                    role: ExtrusionRole::Custom(name),
+                    ..
+                } if name == "Travel" && (*x - 16.0).abs() < 1e-5
+            )
+        })
+        .expect("entity 2 has its travel to x=16");
+    assert!(
+        retract_index > entity_two_start && retract_index < entity_two_travel,
+        "the surviving retract must belong to the 5.0 mm-travel entity"
+    );
+
+    // Threshold 0.0 disables the gate: both entities retain their pairs.
+    let mut resolved = ResolvedConfig::default();
+    resolved.extensions.insert(
+        "retraction_minimum_travel".to_string(),
+        ConfigValue::Float(0.0),
+    );
+    let ir = DefaultGCodeEmitter::new("packet-23".to_string())
+        .with_resolved_config(resolved)
+        .emit_gcode(&[fixture()])
+        .expect("emit");
+    assert_eq!(
+        retract_lengths_and_modes(&ir).len(),
+        2,
+        "retraction_minimum_travel=0.0 must retract on both travels"
+    );
+    assert_eq!(unretract_count(&ir), 2);
+}
+
+/// AC-2: `retract_when_changing_layer` emits a `Retract` on a Z-changing layer
+/// transition using the active tool's `retraction_length`/`retraction_speed`.
+#[test]
+fn retract_on_layer_change() {
+    let layers = || {
+        vec![
+            layer_with_entity(
+                0,
+                0.2,
+                outer_wall_entity(1, &[(0.0, 0.0, 0.2), (1.0, 0.0, 0.2)]),
+            ),
+            layer_with_entity(
+                1,
+                0.4,
+                outer_wall_entity(2, &[(0.0, 0.0, 0.4), (1.0, 0.0, 0.4)]),
+            ),
+        ]
+    };
+
+    let mut resolved = ResolvedConfig::default();
+    resolved.extensions.insert(
+        "retract_when_changing_layer".to_string(),
+        ConfigValue::Bool(true),
+    );
+    resolved
+        .extensions
+        .insert("retraction_length".to_string(), ConfigValue::Float(1.1));
+    resolved
+        .extensions
+        .insert("retraction_speed".to_string(), ConfigValue::Float(25.0));
+    let ir = DefaultGCodeEmitter::new("packet-23".to_string())
+        .with_resolved_config(resolved)
+        .emit_gcode(&layers())
+        .expect("emit");
+    let retracts = retract_lengths_and_modes(&ir);
+    assert_eq!(
+        retracts.len(),
+        1,
+        "only layer 1 changes Z, got {retracts:?}"
+    );
+    assert!(
+        (retracts[0].0 - 1.1).abs() < 1e-5,
+        "layer-change retract uses retraction_length 1.1, got {}",
+        retracts[0].0
+    );
+    let z_marker = ir
+        .commands
+        .iter()
+        .position(|command| matches!(command, GCodeCommand::Raw { text } if text == ";Z:0.4"))
+        .expect("layer 1 ;Z marker");
+    let first_layer1_move = ir
+        .commands
+        .iter()
+        .enumerate()
+        .skip(z_marker)
+        .find_map(|(index, command)| matches!(command, GCodeCommand::Move { .. }).then_some(index))
+        .expect("layer 1 has a move");
+    let retract_index = ir
+        .commands
+        .iter()
+        .position(|command| matches!(command, GCodeCommand::Retract { .. }))
+        .expect("one retract");
+    assert!(
+        retract_index > z_marker && retract_index < first_layer1_move,
+        "layer-change retract must precede layer 1's first move \
+         (marker {z_marker}, retract {retract_index}, move {first_layer1_move})"
+    );
+    assert!(
+        retracts[0].1 == RetractMode::Gcode,
+        "layer-change retract defaults to Gcode mode"
+    );
+
+    // Default false: zero layer-change retracts.
+    let ir = DefaultGCodeEmitter::new("packet-23".to_string())
+        .emit_gcode(&layers())
+        .expect("emit");
+    assert_eq!(
+        retract_lengths_and_modes(&ir).len(),
+        0,
+        "retract_when_changing_layer defaults to false"
+    );
+}
+
+/// AC-3: `wipe` + `wipe_distance` retraces the last extrusion segment in
+/// reverse, with no wipe when disabled or when the layer has no prior
+/// extrusion.
+#[test]
+fn wipe_emits_move() {
+    let fixture = || {
+        let mut layer = layer_collection_fixture(0, 0.2);
+        layer.ordered_entities = vec![outer_wall_entity(1, &[(0.0, 0.0, 0.2), (10.0, 0.0, 0.2)])];
+        layer.retracts = retract_pair(0, 0.8, 30.0);
+        layer.travel_moves = vec![TravelMove {
+            entity_id: 1,
+            x: Some(30.0),
+            y: Some(0.0),
+            ..Default::default()
+        }];
+        layer
+    };
+
+    let mut resolved = ResolvedConfig::default();
+    resolved
+        .extensions
+        .insert("wipe".to_string(), ConfigValue::Bool(true));
+    resolved
+        .extensions
+        .insert("wipe_distance".to_string(), ConfigValue::Float(2.0));
+    let ir = DefaultGCodeEmitter::new("packet-23".to_string())
+        .with_resolved_config(resolved)
+        .emit_gcode(&[fixture()])
+        .expect("emit");
+    let wipe_indices = wipe_move_indices(&ir);
+    assert_eq!(wipe_indices.len(), 1, "expected one wipe retrace move");
+    let wipe_index = wipe_indices[0];
+    match &ir.commands[wipe_index] {
+        GCodeCommand::Move {
+            x, y, z, e, role, ..
+        } => {
+            assert!(matches!(role, ExtrusionRole::Custom(name) if name == "Wipe"));
+            assert!(z.is_none(), "wipe move stays on the layer Z");
+            assert!(
+                e.is_none(),
+                "default 100% before-wipe leaves no during-wipe E"
+            );
+            let wipe_x = x.expect("wipe x");
+            let wipe_y = y.expect("wipe y");
+            let dx = wipe_x - 10.0;
+            let dy = wipe_y;
+            assert!(
+                ((dx * dx + dy * dy).sqrt() - 2.0).abs() < 1e-3,
+                "wipe move must retrace exactly 2.0 mm from (10,0), got ({wipe_x},{wipe_y})"
+            );
+            assert!(
+                (wipe_x - 8.0).abs() < 1e-3 && wipe_y.abs() < 1e-3,
+                "wipe must move (10,0) -> (8,0), got ({wipe_x},{wipe_y})"
+            );
+        }
+        other => panic!("expected wipe Move, got {other:?}"),
+    }
+    let retract_index = ir
+        .commands
+        .iter()
+        .position(|command| matches!(command, GCodeCommand::Retract { .. }))
+        .expect("retract");
+    let travel_index = ir
+        .commands
+        .iter()
+        .position(|command| {
+            matches!(
+                command,
+                GCodeCommand::Move {
+                    x: Some(x),
+                    role: ExtrusionRole::Custom(name),
+                    ..
+                } if name == "Travel" && (*x - 30.0).abs() < 1e-4
+            )
+        })
+        .expect("travel to x=30");
+    assert!(
+        retract_index < wipe_index && wipe_index < travel_index,
+        "sequence must be retract ({retract_index}) -> wipe ({wipe_index}) -> travel ({travel_index})"
+    );
+
+    // Default wipe=false emits zero wipe moves.
+    let ir = DefaultGCodeEmitter::new("packet-23".to_string())
+        .emit_gcode(&[fixture()])
+        .expect("emit");
+    assert!(
+        wipe_move_indices(&ir).is_empty(),
+        "wipe=false must not emit wipe moves"
+    );
+    assert_eq!(retract_lengths_and_modes(&ir).len(), 1);
+
+    // No prior extrusion in the layer (a single-point entity emits no
+    // extrusion segment): wipe stays silent even when enabled.
+    let mut resolved = ResolvedConfig::default();
+    resolved
+        .extensions
+        .insert("wipe".to_string(), ConfigValue::Bool(true));
+    resolved
+        .extensions
+        .insert("wipe_distance".to_string(), ConfigValue::Float(2.0));
+    let mut empty_layer = layer_collection_fixture(0, 0.2);
+    empty_layer.ordered_entities = vec![outer_wall_entity(1, &[(5.0, 0.0, 0.2)])];
+    empty_layer.retracts = retract_pair(0, 0.8, 30.0);
+    empty_layer.travel_moves = vec![TravelMove {
+        entity_id: 1,
+        x: Some(30.0),
+        y: Some(0.0),
+        ..Default::default()
+    }];
+    let ir = DefaultGCodeEmitter::new("packet-23".to_string())
+        .with_resolved_config(resolved)
+        .emit_gcode(&[empty_layer])
+        .expect("emit");
+    assert!(
+        wipe_move_indices(&ir).is_empty(),
+        "a layer with no prior extrusion must emit no wipe move"
+    );
+    assert_eq!(
+        retract_lengths_and_modes(&ir).len(),
+        1,
+        "the explicit retract still emits without a wipe path"
+    );
+}
+
+/// AC-4: canonical `Wipe::calculateWipeRetractionLengths` split of a 2.0 mm
+/// retraction into before-wipe, during-wipe, and after-wipe lengths, including
+/// the `retract_after_wipe` clamp and the 100%/0% defaults.
+#[test]
+fn wipe_split_before_during_after() {
+    let fixture = || {
+        let mut layer = layer_collection_fixture(0, 0.2);
+        layer.ordered_entities = vec![outer_wall_entity(1, &[(0.0, 0.0, 0.2), (10.0, 0.0, 0.2)])];
+        layer.retracts = retract_pair(0, 2.0, 30.0);
+        layer
+    };
+    let emitter = |before: Option<f64>, after: Option<f64>| {
+        let mut resolved = ResolvedConfig::default();
+        resolved
+            .extensions
+            .insert("wipe".to_string(), ConfigValue::Bool(true));
+        resolved
+            .extensions
+            .insert("wipe_distance".to_string(), ConfigValue::Float(10.0));
+        if let Some(value) = before {
+            resolved.extensions.insert(
+                "retract_before_wipe".to_string(),
+                ConfigValue::Percent(value),
+            );
+        }
+        if let Some(value) = after {
+            resolved.extensions.insert(
+                "retract_after_wipe".to_string(),
+                ConfigValue::Percent(value),
+            );
+        }
+        DefaultGCodeEmitter::new("packet-23".to_string()).with_resolved_config(resolved)
+    };
+
+    // Returns (retract lengths in stream order, total during-wipe E retracted).
+    let analyze = |ir: &GCodeIR| -> (Vec<f32>, f32) {
+        let last_extrusion = ir
+            .commands
+            .iter()
+            .rposition(|command| {
+                matches!(
+                    command,
+                    GCodeCommand::Move {
+                        e: Some(_),
+                        role: ExtrusionRole::OuterWall,
+                        ..
+                    }
+                )
+            })
+            .expect("entity extrusion move");
+        let mut acc = match &ir.commands[last_extrusion] {
+            GCodeCommand::Move { e: Some(e), .. } => *e,
+            _ => unreachable!(),
+        };
+        let mut retract_lengths = Vec::new();
+        let mut during = 0.0_f32;
+        for command in &ir.commands[last_extrusion + 1..] {
+            match command {
+                GCodeCommand::Retract {
+                    length,
+                    mode: RetractMode::Gcode,
+                    ..
+                } => {
+                    retract_lengths.push(*length);
+                    acc -= *length;
+                }
+                GCodeCommand::Unretract {
+                    length,
+                    mode: RetractMode::Gcode,
+                    ..
+                } => {
+                    acc += *length;
+                }
+                GCodeCommand::Move {
+                    e: Some(e),
+                    role: ExtrusionRole::Custom(name),
+                    ..
+                } if name == "Wipe" => {
+                    let delta = *e - acc;
+                    assert!(
+                        delta <= 1e-6,
+                        "wipe during-retraction must move E negative, got delta {delta}"
+                    );
+                    during += -delta;
+                    acc = *e;
+                }
+                GCodeCommand::Move { e: Some(e), .. } => acc = *e,
+                _ => {}
+            }
+        }
+        (retract_lengths, during)
+    };
+
+    // (a) 50% before, 25% after of 2.0 = 1.0 before, 0.5 remaining during, 0.5 after.
+    let ir = emitter(Some(50.0), Some(25.0))
+        .emit_gcode(&[fixture()])
+        .expect("emit");
+    let (lengths, during) = analyze(&ir);
+    assert_eq!(lengths.len(), 2, "expected pre-wipe + post-wipe retracts");
+    assert!(
+        (lengths[0] - 1.0).abs() < 1e-4,
+        "pre-wipe retract must be 1.0, got {lengths:?}"
+    );
+    assert!(
+        (during - 0.5).abs() < 1e-4,
+        "during-wipe retraction must be 0.5, got {during}"
+    );
+    assert!(
+        (lengths[1] - 0.5).abs() < 1e-4,
+        "post-wipe retract must be 0.5, got {lengths:?}"
+    );
+    assert!(
+        (lengths[0] + during + lengths[1] - 2.0).abs() < 1e-5,
+        "split must sum to the total 2.0 retraction"
+    );
+
+    // (b) 80% before, 50% after clamps after to 1 - 0.8 = 0.2:
+    // 1.6 before, 0.0 during, 0.4 after.
+    let ir = emitter(Some(80.0), Some(50.0))
+        .emit_gcode(&[fixture()])
+        .expect("emit");
+    let (lengths, during) = analyze(&ir);
+    assert_eq!(lengths.len(), 2);
+    assert!(
+        (lengths[0] - 1.6).abs() < 1e-4,
+        "clamped pre-wipe retract must be 1.6, got {lengths:?}"
+    );
+    assert!(
+        during.abs() < 1e-5,
+        "clamped overflow leaves 0.0 during wipe, got {during}"
+    );
+    assert!(
+        (lengths[1] - 0.4).abs() < 1e-4,
+        "clamped post-wipe retract must be 0.4, got {lengths:?}"
+    );
+    assert!(
+        (lengths[0] + during + lengths[1] - 2.0).abs() < 1e-5,
+        "clamped split must still sum to 2.0"
+    );
+
+    // (c) defaults 100% before, 0% after: full 2.0 before wipe, no post-wipe.
+    let ir = emitter(None, None).emit_gcode(&[fixture()]).expect("emit");
+    let (lengths, during) = analyze(&ir);
+    assert_eq!(
+        lengths.len(),
+        1,
+        "default 100%/0% emits one full pre-wipe retract, got {lengths:?}"
+    );
+    assert!(
+        (lengths[0] - 2.0).abs() < 1e-4,
+        "default pre-wipe retract must be 2.0, got {lengths:?}"
+    );
+    assert!(
+        during.abs() < 1e-5,
+        "default after/before split leaves 0.0 during wipe, got {during}"
+    );
+
+    // (d) short wipe path cap: wipe_path_len 0.1 mm at 30 mm/s retract speed
+    // and 60 mm/s wipe speed caps during at 30*0.1/60 = 0.05, rolling the
+    // remaining 0.45 into before => 1.0 + 0.45 = 1.45 before, 0.05 during,
+    // 0.5 after (sum 2.0).
+    let mut resolved = ResolvedConfig::default();
+    resolved
+        .extensions
+        .insert("wipe".to_string(), ConfigValue::Bool(true));
+    resolved
+        .extensions
+        .insert("wipe_distance".to_string(), ConfigValue::Float(0.1));
+    resolved.extensions.insert(
+        "retract_before_wipe".to_string(),
+        ConfigValue::Percent(50.0),
+    );
+    resolved
+        .extensions
+        .insert("retract_after_wipe".to_string(), ConfigValue::Percent(25.0));
+    let ir = DefaultGCodeEmitter::new("packet-23".to_string())
+        .with_resolved_config(resolved)
+        .emit_gcode(&[fixture()])
+        .expect("emit");
+    let (lengths, during) = analyze(&ir);
+    assert_eq!(lengths.len(), 2);
+    assert!(
+        (lengths[0] - 1.45).abs() < 1e-4,
+        "short wipe path rolls excess 0.45 into before -> 1.45, got {lengths:?}"
+    );
+    assert!(
+        (during - 0.05).abs() < 1e-4,
+        "short wipe path caps during at 0.05, got {during}"
+    );
+    assert!(
+        (lengths[1] - 0.5).abs() < 1e-4,
+        "post-wipe stays 0.5, got {lengths:?}"
+    );
+    assert!(
+        (lengths[0] + during + lengths[1] - 2.0).abs() < 1e-5,
+        "short-path split still sums to 2.0"
+    );
+}
+
+/// AC-5: `use_firmware_retraction` forces every emitted retract/unretract to
+/// `RetractMode::Firmware` (`G10`/`G11`); false preserves per-command modes.
+#[test]
+fn firmware_mode_selects_g10_g11() {
+    let layer_with_mode = |mode: RetractMode| {
+        let mut layer = layer_collection_fixture(0, 0.2);
+        layer.ordered_entities = vec![outer_wall_entity(1, &[(0.0, 0.0, 0.2), (10.0, 0.0, 0.2)])];
+        layer.retracts = vec![
+            // exhaustive: retraction fixture pins every TravelRetract field.
+            slicer_ir::TravelRetract {
+                after_entity_index: 0,
+                length: 0.8,
+                speed: 30.0,
+                is_unretract: false,
+                mode,
+            },
+            // exhaustive: retraction fixture pins every TravelRetract field.
+            slicer_ir::TravelRetract {
+                after_entity_index: 0,
+                length: 0.8,
+                speed: 30.0,
+                is_unretract: true,
+                mode,
+            },
+        ];
+        layer
+    };
+
+    let mut resolved = ResolvedConfig::default();
+    resolved.extensions.insert(
+        "use_firmware_retraction".to_string(),
+        ConfigValue::Bool(true),
+    );
+    let ir = DefaultGCodeEmitter::new("packet-23".to_string())
+        .with_resolved_config(resolved)
+        .emit_gcode(&[layer_with_mode(RetractMode::Gcode)])
+        .expect("emit");
+    let retracts = retract_lengths_and_modes(&ir);
+    assert_eq!(retracts.len(), 1, "one entity retract");
+    assert!(
+        retracts
+            .iter()
+            .all(|(_, mode)| *mode == RetractMode::Firmware),
+        "use_firmware_retraction=true must force Retract to Firmware: {retracts:?}"
+    );
+    let unretracts: Vec<RetractMode> = ir
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Unretract { mode, .. } => Some(*mode),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unretracts, vec![RetractMode::Firmware]);
+    let text = DefaultGCodeSerializer::new()
+        .serialize_gcode(&ir)
+        .expect("serialize");
+    assert!(
+        text.lines().any(|line| line.trim() == "G10"),
+        "firmware retract must serialize as G10:\n{text}"
+    );
+    assert!(
+        text.lines().any(|line| line.trim() == "G11"),
+        "firmware unretract must serialize as G11:\n{text}"
+    );
+
+    // Default false passes TravelRetract.mode through per command.
+    let mut layer = layer_collection_fixture(0, 0.2);
+    layer.ordered_entities = vec![
+        outer_wall_entity(1, &[(0.0, 0.0, 0.2), (10.0, 0.0, 0.2)]),
+        outer_wall_entity(2, &[(20.0, 0.0, 0.2), (30.0, 0.0, 0.2)]),
+    ];
+    layer.retracts = vec![
+        // exhaustive: retraction fixture pins every TravelRetract field.
+        slicer_ir::TravelRetract {
+            after_entity_index: 0,
+            length: 0.8,
+            speed: 30.0,
+            is_unretract: false,
+            mode: RetractMode::Gcode,
+        },
+        // exhaustive: retraction fixture pins every TravelRetract field.
+        slicer_ir::TravelRetract {
+            after_entity_index: 0,
+            length: 0.8,
+            speed: 30.0,
+            is_unretract: true,
+            mode: RetractMode::Firmware,
+        },
+        // exhaustive: retraction fixture pins every TravelRetract field.
+        slicer_ir::TravelRetract {
+            after_entity_index: 1,
+            length: 0.8,
+            speed: 30.0,
+            is_unretract: false,
+            mode: RetractMode::Firmware,
+        },
+        // exhaustive: retraction fixture pins every TravelRetract field.
+        slicer_ir::TravelRetract {
+            after_entity_index: 1,
+            length: 0.8,
+            speed: 30.0,
+            is_unretract: true,
+            mode: RetractMode::Gcode,
+        },
+    ];
+    let ir = DefaultGCodeEmitter::new("packet-23".to_string())
+        .emit_gcode(&[layer])
+        .expect("emit");
+    let modes: Vec<RetractMode> = retract_lengths_and_modes(&ir)
+        .into_iter()
+        .map(|(_, mode)| mode)
+        .collect();
+    assert_eq!(
+        modes,
+        vec![RetractMode::Gcode, RetractMode::Firmware],
+        "false must preserve per-command retract modes"
+    );
+    let unretract_modes: Vec<RetractMode> = ir
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Unretract { mode, .. } => Some(*mode),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        unretract_modes,
+        vec![RetractMode::Firmware, RetractMode::Gcode],
+        "false must preserve per-command unretract modes"
+    );
+}
+
+fn hop_fixture(travel_dest_x: f32) -> LayerCollectionIR {
+    let mut layer = layer_collection_fixture(0, 0.2);
+    layer.ordered_entities = vec![outer_wall_entity(1, &[(0.0, 0.0, 0.2), (1.0, 0.0, 0.2)])];
+    layer.z_hops = vec![ZHop {
+        after_entity_index: 0,
+        hop_height: 0.4,
+    }];
+    layer.travel_moves = vec![TravelMove {
+        entity_id: 1,
+        x: Some(travel_dest_x),
+        y: Some(0.0),
+        ..Default::default()
+    }];
+    layer
+}
+
+fn hop_up_move(ir: &GCodeIR) -> &GCodeCommand {
+    ir.commands
+        .iter()
+        .find(|command| {
+            matches!(
+                command,
+                GCodeCommand::Move {
+                    z: Some(z),
+                    role: ExtrusionRole::Custom(name),
+                    ..
+                } if name == "Travel" && (*z - 0.6).abs() < 1e-4
+            )
+        })
+        .expect("Z-hop up to layer_z + 0.4")
+}
+
+fn hop_emitter(z_hop_types: Option<&str>) -> DefaultGCodeEmitter {
+    let mut resolved = ResolvedConfig::default();
+    if let Some(value) = z_hop_types {
+        resolved.extensions.insert(
+            "z_hop_types".to_string(),
+            ConfigValue::String(value.to_string()),
+        );
+    }
+    resolved
+        .extensions
+        .insert("travel_slope".to_string(), ConfigValue::Float(3.0));
+    DefaultGCodeEmitter::new("packet-23".to_string()).with_resolved_config(resolved)
+}
+
+/// AC-6: `z_hop_types` + `travel_slope` select vertical vs diagonal lift shape,
+/// with slope fallback on steep/zero-XY travels and canonical display strings.
+#[test]
+fn hop_type_selects_shape() {
+    // normal -> vertical-only lift.
+    let ir = hop_emitter(Some("normal"))
+        .emit_gcode(&[hop_fixture(21.0)])
+        .expect("emit");
+    match hop_up_move(&ir) {
+        GCodeCommand::Move { x, y, z, .. } => {
+            assert!(x.is_none() && y.is_none(), "normal lift is vertical-only");
+            assert!((z.expect("hop z") - 0.6).abs() < 1e-4);
+        }
+        _ => unreachable!(),
+    }
+
+    // slope with a 20.0 mm travel at 3 degrees -> diagonal lead-in of
+    // 0.4 / tan(3 degrees) = 7.6324 mm in X.
+    let expected_extent = 0.4_f32 / 3.0_f32.to_radians().tan();
+    let ir = hop_emitter(Some("slope"))
+        .emit_gcode(&[hop_fixture(21.0)])
+        .expect("emit");
+    let diagonal_x = match hop_up_move(&ir) {
+        GCodeCommand::Move {
+            x: Some(x),
+            y: Some(y),
+            z: Some(z),
+            ..
+        } => {
+            assert!(y.abs() < 1e-4, "slope lead-in must stay on the travel ray");
+            assert!((*z - 0.6).abs() < 1e-4);
+            *x
+        }
+        other => panic!("slope lift must be diagonal, got {other:?}"),
+    };
+    let extent = diagonal_x - 1.0;
+    assert!(
+        (extent - expected_extent).abs() < 1e-3,
+        "slope XY extent must be 0.4/tan(3 deg) = {expected_extent}, got {extent}"
+    );
+
+    // Canonical display spelling parses identically to the wire key.
+    let ir_display = hop_emitter(Some("Slope Lift"))
+        .emit_gcode(&[hop_fixture(21.0)])
+        .expect("emit");
+    match hop_up_move(&ir_display) {
+        GCodeCommand::Move {
+            x: Some(x),
+            y: Some(y),
+            z: Some(z),
+            ..
+        } => {
+            assert!(
+                (*x - diagonal_x).abs() < 1e-4,
+                "\"Slope Lift\" must match \"slope\""
+            );
+            assert!(y.abs() < 1e-4);
+            assert!((*z - 0.6).abs() < 1e-4);
+        }
+        other => panic!("\"Slope Lift\" must produce the diagonal lift, got {other:?}"),
+    }
+
+    // steep travel (2.0 mm < dz / tan(3 deg)): atan2(0.4, 2.0) >= 3 degrees ->
+    // falls back to vertical-only lift.
+    let ir = hop_emitter(Some("slope"))
+        .emit_gcode(&[hop_fixture(3.0)])
+        .expect("emit");
+    match hop_up_move(&ir) {
+        GCodeCommand::Move { x, y, z, .. } => {
+            assert!(
+                x.is_none() && y.is_none(),
+                "steep travel must fall back to a vertical lift"
+            );
+            assert!((z.expect("hop z") - 0.6).abs() < 1e-4);
+        }
+        _ => unreachable!(),
+    }
+
+    // Zero-XY travel (no travel move) falls back to vertical-only lift.
+    let mut no_travel = hop_fixture(1.0);
+    no_travel.travel_moves.clear();
+    let ir = hop_emitter(Some("slope"))
+        .emit_gcode(&[no_travel])
+        .expect("emit");
+    assert!(
+        matches!(
+            hop_up_move(&ir),
+            GCodeCommand::Move {
+                x: None,
+                y: None,
+                ..
+            }
+        ),
+        "zero-XY travel must fall back to a vertical lift"
+    );
+
+    // Spiral Lift is accepted by the parser and falls back to a vertical lift
+    // until helical arc emission lands.
+    let ir_spiral = hop_emitter(Some("Spiral Lift"))
+        .emit_gcode(&[hop_fixture(21.0)])
+        .expect("emit");
+    match hop_up_move(&ir_spiral) {
+        GCodeCommand::Move { x, y, z, .. } => {
+            assert!(
+                x.is_none() && y.is_none(),
+                "spiral fallback must be vertical-only until helical arcs land"
+            );
+            assert!((z.expect("hop z") - 0.6).abs() < 1e-4);
+        }
+        _ => unreachable!(),
+    }
+
+    // Default z_hop_types is slope: the long travel still lifts diagonally.
+    let ir_default = hop_emitter(None)
+        .emit_gcode(&[hop_fixture(21.0)])
+        .expect("emit");
+    assert!(
+        matches!(
+            hop_up_move(&ir_default),
+            GCodeCommand::Move {
+                x: Some(_),
+                y: Some(_),
+                ..
+            }
+        ),
+        "default z_hop_types=slope must produce a diagonal lift on a long travel"
+    );
+}
+
+/// AC-N1: unknown `z_hop_types` fails closed naming the key and four values.
+#[test]
+fn hop_type_rejects_unknown() {
+    let mut resolved = ResolvedConfig::default();
+    resolved.extensions.insert(
+        "z_hop_types".to_string(),
+        ConfigValue::String("helicopter".to_string()),
+    );
+    let emitter = DefaultGCodeEmitter::new("packet-23".to_string()).with_resolved_config(resolved);
+    // No Z-hop on the layer: preflight must still reject the value.
+    let layer = layer_with_entity(
+        0,
+        0.2,
+        outer_wall_entity(1, &[(0.0, 0.0, 0.2), (1.0, 0.0, 0.2)]),
+    );
+    let error = emitter
+        .emit_gcode(&[layer])
+        .expect_err("unknown z_hop_types must fail");
+    match error {
+        GCodeEmitError::Emit(message) => {
+            assert!(
+                message.contains("z_hop_types"),
+                "error must name z_hop_types: {message}"
+            );
+            for legal in ["auto", "normal", "slope", "spiral"] {
+                assert!(
+                    message.contains(legal),
+                    "error must list legal value {legal}: {message}"
+                );
+            }
+        }
+        other => panic!("expected GCodeEmitError::Emit, got {other:?}"),
+    }
+}
+
+/// AC-7: `z_offset` shifts every emitted Move Z coordinate while `;Z:`
+/// layer-change comments stay unshifted.
+#[test]
+fn z_offset_shifts_targets() {
+    let layers = || {
+        vec![
+            {
+                let mut layer = hop_fixture(21.0);
+                layer.z = 0.2;
+                layer
+            },
+            {
+                let mut layer = layer_collection_fixture(1, 0.4);
+                layer.ordered_entities =
+                    vec![outer_wall_entity(2, &[(0.0, 0.0, 0.4), (1.0, 0.0, 0.4)])];
+                layer.z_hops = vec![ZHop {
+                    after_entity_index: 0,
+                    hop_height: 0.4,
+                }];
+                layer
+            },
+        ]
+    };
+    let move_zs = |ir: &GCodeIR| -> Vec<f32> {
+        ir.commands
+            .iter()
+            .filter_map(|command| match command {
+                GCodeCommand::Move { z: Some(z), .. } => Some(*z),
+                _ => None,
+            })
+            .collect()
+    };
+    let z_comments = |ir: &GCodeIR| -> Vec<String> {
+        ir.commands
+            .iter()
+            .filter_map(|command| match command {
+                GCodeCommand::Raw { text } if text.starts_with(";Z:") => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let mut shifted_config = ResolvedConfig::default();
+    shifted_config
+        .extensions
+        .insert("z_offset".to_string(), ConfigValue::Float(0.5));
+    shifted_config.extensions.insert(
+        "z_hop_types".to_string(),
+        ConfigValue::String("normal".into()),
+    );
+    let shifted = DefaultGCodeEmitter::new("packet-23".to_string())
+        .with_resolved_config(shifted_config)
+        .emit_gcode(&layers())
+        .expect("emit");
+
+    let mut baseline_config = ResolvedConfig::default();
+    baseline_config
+        .extensions
+        .insert("z_offset".to_string(), ConfigValue::Float(0.0));
+    baseline_config.extensions.insert(
+        "z_hop_types".to_string(),
+        ConfigValue::String("normal".into()),
+    );
+    let baseline = DefaultGCodeEmitter::new("packet-23".to_string())
+        .with_resolved_config(baseline_config)
+        .emit_gcode(&layers())
+        .expect("emit");
+
+    let shifted_zs = move_zs(&shifted);
+    let baseline_zs = move_zs(&baseline);
+    assert!(
+        !baseline_zs.is_empty() && baseline_zs.len() == shifted_zs.len(),
+        "both runs must emit the same number of Z moves"
+    );
+    for (base, shifted_z) in baseline_zs.iter().zip(&shifted_zs) {
+        assert!(
+            (*shifted_z - (*base + 0.5)).abs() < 1e-4,
+            "every Move.z must equal base + 0.5, got baseline {base} vs shifted {shifted_z}"
+        );
+    }
+    assert!(
+        baseline_zs.iter().any(|z| (*z - 0.6).abs() < 1e-4),
+        "baseline fixture must include a 0.2 + 0.4 Z-hop (got {baseline_zs:?})"
+    );
+    assert!(
+        shifted_zs.iter().any(|z| (*z - 1.1).abs() < 1e-4),
+        "shifted fixture must include the 0.6 + 0.5 Z-hop (got {shifted_zs:?})"
+    );
+    assert_eq!(
+        z_comments(&shifted),
+        vec![";Z:0.2".to_string(), ";Z:0.4".to_string()],
+        "layer-change ;Z: comments must stay unshifted"
+    );
+    assert_eq!(
+        z_comments(&shifted),
+        z_comments(&baseline),
+        ";Z: comments must match baseline exactly"
+    );
+
+    // Default (absent) z_offset matches an explicit 0.0 baseline.
+    let default_ir = DefaultGCodeEmitter::new("packet-23".to_string())
+        .emit_gcode(&layers())
+        .expect("emit");
+    assert_eq!(
+        move_zs(&default_ir),
+        baseline_zs,
+        "default z_offset=0.0 must match baseline Move.z exactly"
+    );
+}

@@ -2280,3 +2280,159 @@ fn long_retraction_placeholder() {
         "scoped tool 1 singular/plural must render 1 / 0,1; got {scoped_rendered:?}"
     );
 }
+
+/// Packet orca-feature-gaps_23 AC-8: the cut/EC distance host keys are
+/// declared in the manifest without a module default and publish both the
+/// singular active-tool placeholders and the plural comma-separated lists.
+#[test]
+fn cut_and_ec_distance_placeholders() {
+    let manifest: toml::Value = toml::from_str(include_str!("../machine-gcode-emit.toml"))
+        .expect("machine-gcode-emit.toml must parse");
+    for key in [
+        "retraction_distances_when_cut",
+        "retraction_distances_when_ec",
+    ] {
+        let entry = manifest["config"]["schema"]
+            .get(key)
+            .unwrap_or_else(|| panic!("{key} must be declared in the manifest"));
+        assert_eq!(entry["type"].as_str(), Some("float"), "{key} type");
+        assert!(
+            entry.get("default").is_none(),
+            "host key {key} must carry no module default"
+        );
+    }
+
+    let template = "TEMPLATE cut=[retraction_distance_when_cut]/[retraction_distances_when_cut] ec=[retraction_distance_when_ec]/[retraction_distances_when_ec]";
+    let commands = [
+        GCodeCommand::ToolChange {
+            after_entity_index: 0,
+            from: 0,
+            to: 1,
+        },
+        GCodeCommand::ToolChange {
+            after_entity_index: 1,
+            from: 1,
+            to: 0,
+        },
+    ];
+
+    // Root-vector fixture (from_map form; per-tool indexing fallback).
+    let pairs = [
+        (
+            "machine_start_gcode".to_string(),
+            ConfigValue::String(format!("START {template}")),
+        ),
+        (
+            "change_filament_gcode".to_string(),
+            ConfigValue::String(format!("CHANGE {template}")),
+        ),
+        (
+            "retraction_distances_when_cut".to_string(),
+            ConfigValue::List(vec![ConfigValue::Float(18.0), ConfigValue::Float(14.0)]),
+        ),
+        (
+            "retraction_distances_when_ec".to_string(),
+            ConfigValue::List(vec![ConfigValue::Float(10.0), ConfigValue::Float(6.0)]),
+        ),
+    ];
+    let borrowed: Vec<(&str, ConfigValue)> = pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    let rendered = slicer_sdk::host::with_tool_topology(
+        slicer_sdk::host::ToolTopology {
+            tool_count: 2,
+            extruder_count: 2,
+            filament_map: vec![0, 1],
+        },
+        || raw_texts(&run(&borrowed, &commands)),
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|text| text == "START TEMPLATE cut=18/18,14 ec=10/10,6"),
+        "tool 0 singular/plural must render 18/18,14 and 10/10,6; got {rendered:?}"
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|text| text == "CHANGE TEMPLATE cut=14/18,14 ec=6/10,6"),
+        "tool 1 singular/plural must render 14/18,14 and 6/10,6; got {rendered:?}"
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|text| text == "CHANGE TEMPLATE cut=18/18,14 ec=10/10,6"),
+        "returning to tool 0 must render tool 0 singular values; got {rendered:?}"
+    );
+
+    // Scoped tool-view fixture (`ConfigView::for_tool` production path).
+    let parent_pairs = [
+        (
+            "machine_start_gcode",
+            ConfigValue::String(format!("START {template}")),
+        ),
+        (
+            "change_filament_gcode",
+            ConfigValue::String(format!("CHANGE {template}")),
+        ),
+    ];
+    let parent_map = with_declared_defaults(&parent_pairs);
+    let tool_views = std::collections::BTreeMap::from([
+        (
+            0u32,
+            ConfigView::from_map(std::collections::HashMap::from([
+                (
+                    "retraction_distances_when_cut".to_string(),
+                    ConfigValue::Float(18.0),
+                ),
+                (
+                    "retraction_distances_when_ec".to_string(),
+                    ConfigValue::Float(10.0),
+                ),
+            ])),
+        ),
+        (
+            1u32,
+            ConfigView::from_map(std::collections::HashMap::from([
+                (
+                    "retraction_distances_when_cut".to_string(),
+                    ConfigValue::Float(14.0),
+                ),
+                (
+                    "retraction_distances_when_ec".to_string(),
+                    ConfigValue::Float(6.0),
+                ),
+            ])),
+        ),
+    ]);
+    let cfg = ConfigView::from_map(parent_map)
+        .with_scoped_views(tool_views, std::collections::BTreeMap::new());
+    let scoped_rendered = slicer_sdk::host::with_tool_topology(
+        slicer_sdk::host::ToolTopology {
+            tool_count: 2,
+            extruder_count: 2,
+            filament_map: vec![0, 1],
+        },
+        || {
+            let module = MachineGcodeEmit::from_config(&cfg).expect("from_config");
+            let mut output = GcodeOutputBuilder::new();
+            module
+                .run_gcode_postprocess(&commands, &mut output, &cfg)
+                .expect("run_gcode_postprocess");
+            raw_texts(&output)
+        },
+    );
+    assert!(
+        scoped_rendered
+            .iter()
+            .any(|text| text == "START TEMPLATE cut=18/18,14 ec=10/10,6"),
+        "scoped tool 0 singular/plural must render from for_tool views; got {scoped_rendered:?}"
+    );
+    assert!(
+        scoped_rendered
+            .iter()
+            .any(|text| text == "CHANGE TEMPLATE cut=14/18,14 ec=6/10,6"),
+        "scoped tool 1 singular/plural must render from for_tool views; got {scoped_rendered:?}"
+    );
+}

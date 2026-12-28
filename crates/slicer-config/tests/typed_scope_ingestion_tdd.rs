@@ -1701,3 +1701,170 @@ fn retraction_and_cut_vector_keys_explode_per_scope() {
     assert_eq!(outcome.scoped.observed_extruder_vector_len, 2);
     assert_eq!(outcome.scoped.observed_tool_vector_len, 2);
 }
+
+/// Packet orca-feature-gaps_23 AC-N2: `wipe_distance`, `travel_slope`,
+/// `retraction_distances_when_cut`, and `retraction_distances_when_ec`
+/// declare canonical bounds, so out-of-range authored values fail
+/// `validate_extension` with an `OutOfRange` error naming the key.
+#[test]
+fn retraction_bounds_reject() {
+    let registry = real_registry();
+    for (key, bad, expected_min, expected_max) in [
+        ("wipe_distance", -0.5_f64, Some(0.0), None),
+        ("travel_slope", 0.0, Some(1.0), Some(90.0)),
+        ("travel_slope", 95.0, Some(1.0), Some(90.0)),
+        ("retraction_distances_when_cut", 5.0, Some(10.0), Some(18.0)),
+        (
+            "retraction_distances_when_cut",
+            25.0,
+            Some(10.0),
+            Some(18.0),
+        ),
+        ("retraction_distances_when_ec", -1.0, Some(0.0), Some(10.0)),
+        ("retraction_distances_when_ec", 15.0, Some(0.0), Some(10.0)),
+    ] {
+        let mut ingestor = ConfigIngestor::tolerant(&registry);
+        ingestor
+            .ingest_flat(&HashMap::from([(key.to_owned(), ConfigValue::Float(bad))]))
+            .expect("tolerant ingestion types the float; bounds are the resolver's");
+        let outcome = ingestor.finish();
+        let error = resolve_scope_stack(
+            &registry,
+            &outcome.scoped,
+            &ResolutionTarget::default(),
+            &expansion(),
+        )
+        .expect_err("an out-of-range retraction value must be rejected");
+        match &error {
+            ResolutionError::Application(slicer_ir::ConfigResolutionError::OutOfRange {
+                key: reported,
+                min,
+                max,
+                ..
+            }) => {
+                assert_eq!(reported, key, "bounds error must name {key}");
+                assert_eq!(*min, expected_min, "{key} min");
+                assert_eq!(*max, expected_max, "{key} max");
+            }
+            other => panic!("expected OutOfRange naming {key}, got {other:?}"),
+        }
+        assert!(
+            error.to_string().contains(key),
+            "bounds error display must name {key}: {error}"
+        );
+    }
+
+    // Boundary values inside the canonical ranges resolve.
+    for (key, good) in [
+        ("wipe_distance", 0.0_f64),
+        ("wipe_distance", 2.0),
+        ("travel_slope", 1.0),
+        ("travel_slope", 90.0),
+        ("retraction_distances_when_cut", 10.0),
+        ("retraction_distances_when_cut", 18.0),
+        ("retraction_distances_when_ec", 0.0),
+        ("retraction_distances_when_ec", 10.0),
+    ] {
+        let mut ingestor = ConfigIngestor::tolerant(&registry);
+        ingestor
+            .ingest_flat(&HashMap::from([(key.to_owned(), ConfigValue::Float(good))]))
+            .expect("in-range retraction value ingests");
+        let outcome = ingestor.finish();
+        let resolved = resolve_scope_stack(
+            &registry,
+            &outcome.scoped,
+            &ResolutionTarget::default(),
+            &expansion(),
+        )
+        .unwrap_or_else(|error| panic!("{key}={good} must resolve, got {error:?}"));
+        assert_eq!(
+            resolved.extensions.get(key),
+            Some(&ConfigValue::Float(good)),
+            "{key}={good} must resolve unchanged"
+        );
+    }
+}
+
+/// Packet orca-feature-gaps_23 AC-9: ADR-0075 tolerant array explosion splits
+/// the per-tool `retract_after_wipe` and `retraction_distances_when_cut`
+/// vectors with element 0 global only and element 1 on Tool(1).
+#[test]
+fn retraction_wipe_tool_vectors_explode_per_scope() {
+    let registry = real_registry();
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    ingestor
+        .ingest_flat(&HashMap::from([
+            ("retract_after_wipe".to_owned(), vector(&["50", "25"])),
+            (
+                "retraction_distances_when_cut".to_owned(),
+                vector(&["18.0", "14.0"]),
+            ),
+            (
+                "retraction_distances_when_ec".to_owned(),
+                vector(&["10.0", "6.0"]),
+            ),
+        ]))
+        .expect("tolerant ingestion explodes the per-tool arrays");
+    let outcome = ingestor.finish();
+    assert!(
+        outcome.warnings.is_empty(),
+        "clean array explosion raises no warnings, got {:?}",
+        outcome.warnings
+    );
+
+    let value = |scope: ConfigScope, key: &str| {
+        outcome
+            .scoped
+            .delta(&scope)
+            .and_then(|delta| delta.values.get(key))
+            .cloned()
+    };
+    assert_eq!(
+        value(ConfigScope::Global, "retract_after_wipe"),
+        Some(ConfigValue::Percent(50.0)),
+        "element 0 of retract_after_wipe stays global"
+    );
+    assert_eq!(
+        value(ConfigScope::Tool(1), "retract_after_wipe"),
+        Some(ConfigValue::Percent(25.0)),
+        "element 1 of retract_after_wipe lands in Tool(1)"
+    );
+    assert_eq!(
+        value(ConfigScope::Tool(0), "retract_after_wipe"),
+        None,
+        "element 0 never fabricates a Tool(0) override"
+    );
+    assert_eq!(
+        value(ConfigScope::Extruder(1), "retract_after_wipe"),
+        None,
+        "a Tool-vector element never lands in Extruder(1)"
+    );
+
+    for (key, global, tool_one) in [
+        ("retraction_distances_when_cut", 18.0, 14.0),
+        ("retraction_distances_when_ec", 10.0, 6.0),
+    ] {
+        assert_eq!(
+            value(ConfigScope::Global, key),
+            Some(ConfigValue::Float(global)),
+            "element 0 of {key} stays global"
+        );
+        assert_eq!(
+            value(ConfigScope::Tool(1), key),
+            Some(ConfigValue::Float(tool_one)),
+            "element 1 of {key} lands in Tool(1)"
+        );
+        assert_eq!(
+            value(ConfigScope::Tool(0), key),
+            None,
+            "element 0 never fabricates a Tool(0) override for {key}"
+        );
+        assert_eq!(
+            value(ConfigScope::Extruder(0), key),
+            None,
+            "element 0 never fabricates an Extruder(0) override for {key}"
+        );
+    }
+    assert_eq!(outcome.scoped.observed_tool_vector_len, 2);
+    assert_eq!(outcome.scoped.observed_extruder_vector_len, 0);
+}
