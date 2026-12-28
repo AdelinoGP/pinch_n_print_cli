@@ -172,6 +172,136 @@ fn config_block_value(gcode: &str, key: &str) -> Option<String> {
         .find_map(|line| line.strip_prefix(&needle).map(str::trim).map(str::to_owned))
 }
 
+/// 20 x 20 x 4 mm cube written as ASCII STL into the test artifact directory.
+fn cube_stl_path() -> PathBuf {
+    let path = test_artifact_path("pkt63_gap_fill_cube20.stl");
+    if path.exists() {
+        return path;
+    }
+    let s = 20.0_f32;
+    let h = 4.0_f32;
+    let v = [
+        (0.0, 0.0, 0.0),
+        (s, 0.0, 0.0),
+        (s, s, 0.0),
+        (0.0, s, 0.0),
+        (0.0, 0.0, h),
+        (s, 0.0, h),
+        (s, s, h),
+        (0.0, s, h),
+    ];
+    let faces = [
+        (0, 1, 2),
+        (0, 2, 3),
+        (4, 5, 6),
+        (4, 6, 7),
+        (0, 1, 5),
+        (0, 5, 4),
+        (1, 2, 6),
+        (1, 6, 5),
+        (2, 3, 7),
+        (2, 7, 6),
+        (3, 0, 4),
+        (3, 4, 7),
+    ];
+    let mut text = String::from("solid cube\n");
+    for (a, b, c) in faces {
+        text.push_str("  facet normal 0.000000 0.000000 0.000000\n    outer loop\n");
+        for index in [a, b, c] {
+            let (x, y, z) = v[index];
+            text.push_str(&format!("      vertex {x:.6} {y:.6} {z:.6}\n"));
+        }
+        text.push_str("    endloop\n  endfacet\n");
+    }
+    text.push_str("endsolid cube\n");
+    std::fs::create_dir_all(path.parent().expect("artifact dir")).expect("create artifact dir");
+    std::fs::write(&path, text).expect("write cube stl");
+    path
+}
+
+fn cube_config_path() -> PathBuf {
+    let path = test_artifact_path("pkt63_gap_fill_cube_everywhere.json");
+    let json = r#"{
+  "wall_generator": "arachne",
+  "top_shell_layers": 2,
+  "bottom_shell_layers": 2,
+  "layer_height": 0.2,
+  "initial_layer_print_height": 0.2,
+  "sparse_infill_density": 20,
+  "line_width": 0.4,
+  "outer_wall_line_width": 0.4,
+  "inner_wall_line_width": 0.4,
+  "initial_layer_line_width": 0.4,
+  "top_surface_line_width": 0.4,
+  "internal_solid_infill_line_width": 0.4,
+  "brim_width": 0,
+  "skirt_loops": 0,
+  "gap_fill_target": "everywhere"
+}
+"#;
+    std::fs::create_dir_all(path.parent().expect("config dir")).expect("create config dir");
+    std::fs::write(&path, json).expect("write cube config");
+    path
+}
+
+/// Regression for the Packet 63 visual-parity defect: a standard 20 mm cube's
+/// solid fill uses canonical flow spacing (`width = spacing + h*(1 - PI/4)`),
+/// so adjacent rows touch with no inter-line sliver for fill-side gap fill to
+/// reconstruct. With `gap_fill_target = everywhere` active, a fully covered
+/// solid cube must emit zero `Gap infill` blocks; pre-fix this emitted
+/// thousands of sliver gap-fill moves on every solid layer.
+#[test]
+fn solid_cube_has_no_inter_line_gap_fill_e2e() {
+    let output = test_artifact_path("pkt63_gap_fill_cube_everywhere.gcode");
+    let _ = std::fs::remove_file(&output);
+    let bin = pnp_cli_bin();
+    assert!(bin.exists(), "pnp_cli not built at {}", bin.display());
+    let proc = Command::new(&bin)
+        .args(["slice", "--model"])
+        .arg(cube_stl_path())
+        .args(["--output"])
+        .arg(&output)
+        .args(["--config"])
+        .arg(cube_config_path())
+        .args(["--module-dir"])
+        .arg(core_modules_dir())
+        .output()
+        .expect("pnp_cli should execute");
+    assert!(
+        proc.status.success(),
+        "pnp_cli slice failed for the cube fixture: {}",
+        String::from_utf8_lossy(&proc.stderr)
+    );
+    let gcode = std::fs::read_to_string(&output).expect("read gcode");
+    assert_eq!(
+        config_block_value(&gcode, "gap_fill_target").as_deref(),
+        Some("everywhere"),
+        "the cube regression must run with gap fill enabled"
+    );
+    let layers = parse_layers(&gcode);
+    assert!(
+        layers
+            .iter()
+            .any(|layer| layer.labels.contains("Top surface")),
+        "cube fixture must emit Top surface layers"
+    );
+    assert!(
+        layers
+            .iter()
+            .any(|layer| layer.labels.contains("Bottom surface")),
+        "cube fixture must emit Bottom surface layers"
+    );
+    let gap_blocks = gcode
+        .lines()
+        .filter(|line| line.trim() == ";TYPE:Gap infill")
+        .count();
+    assert_eq!(
+        gap_blocks, 0,
+        "a fully covered 20 mm cube solid fill must leave no inter-line sliver gap fill, \
+         got {gap_blocks} `;TYPE:Gap infill` blocks"
+    );
+}
+
 #[test]
 fn gap_fill_target_e2e() {
     // `nowhere` (the canonical default) emits no fill-side gap fill.

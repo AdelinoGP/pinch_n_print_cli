@@ -819,12 +819,20 @@ fn declared_nozzle_drives_initial_and_bridge_absolute_widths() {
     let initial = run_region(&initial_config, &top_region());
     let initial_paths = initial.solid_paths();
     assert!(!initial_paths.is_empty());
+    // Resolved initial width 0.9 mm at h=0.2 -> canonical flow spacing
+    // 0.9 - 0.2*(1 - PI/4) = 0.857080 mm -> 8571 units. The 45-degree scan
+    // spans a 10*sqrt(2) mm rotated bbox (141421 units):
+    // adjust_solid_spacing(141421, 8571) -> intervals=141420/8571=16,
+    // spacing=141420/16=8838 units (0.8838 mm); emitted flow width =
+    // 0.8838 + 0.042920 = 0.926720 mm.
+    let expected_initial_width = 0.8838_f32 + 0.2_f32 * (1.0 - std::f32::consts::FRAC_PI_4);
     for path in initial_paths {
         assert_eq!(path.role, ExtrusionRole::TopSolidInfill);
         for point in &path.points {
             assert!(
-                (point.width - 0.9).abs() < 1e-4,
-                "initial_layer_line_width=150% at nozzle 0.6 must emit 0.9 mm, got {}",
+                (point.width - expected_initial_width).abs() < 1e-4,
+                "initial_layer_line_width=150% at nozzle 0.6 must emit the flow width of the \
+                 adjusted solid spacing ({expected_initial_width} mm), got {}",
                 point.width
             );
         }
@@ -908,12 +916,19 @@ fn int_nozzle_spelling_drives_initial_percent_width() {
     let output = run_region(&config, &top_region());
     let paths = output.solid_paths();
     assert!(!paths.is_empty());
+    // Resolved initial width 0.5 mm at h=0.2 -> flow spacing 0.457080 mm ->
+    // 4571 units. On the 141421-unit rotated diagonal bbox:
+    // adjust_solid_spacing(141421, 4571) -> intervals=141420/4571=30,
+    // spacing=141420/30=4714 units (0.4714 mm); emitted flow width =
+    // 0.4714 + 0.042920 = 0.514320 mm.
+    let expected_width = 0.4714_f32 + 0.2_f32 * (1.0 - std::f32::consts::FRAC_PI_4);
     for path in paths {
         assert_eq!(path.role, ExtrusionRole::TopSolidInfill);
         for point in &path.points {
             assert!(
-                (point.width - 0.5).abs() < 1e-4,
-                "Int nozzle 1 at 50% must emit 0.5 mm, got {}",
+                (point.width - expected_width).abs() < 1e-4,
+                "Int nozzle 1 at 50% must emit the flow width of the adjusted solid spacing \
+                 ({expected_width} mm), got {}",
                 point.width
             );
         }
@@ -931,9 +946,10 @@ fn missing_nozzle_is_rejected() {
     assert!(error.fatal, "missing nozzle must be a fatal config error");
 }
 
-/// Packet 05 (MX-023): the 0.4 control must remain byte-identical to the
-/// pre-fix production output. The expected fingerprint is captured from that
-/// old path before the production edit and pinned here.
+/// Packet 05 (MX-023): the 0.4 nozzle control pins the complete solid-path
+/// output for the initial-layer percent width path. The expected fingerprint
+/// was re-captured after packet 63's canonical solid flow-width coupling
+/// (`width = adjusted_spacing + h*(1 - PI/4)`) changed the emitted rows.
 #[test]
 fn nozzle_04_control_matches_pre_fix_fingerprint() {
     let config = baseline_config()
@@ -947,8 +963,8 @@ fn nozzle_04_control_matches_pre_fix_fingerprint() {
     eprintln!("P05-MX023-0.4-CONTROL fingerprint={fingerprint:?}");
     assert_eq!(
         fingerprint,
-        (9_426, 3_308_327_217_109_035_755),
-        "the 0.4 nozzle control moved from the pre-MX-023 production output"
+        (10_544, 15_235_863_533_334_467_638),
+        "the 0.4 nozzle control moved from the canonical solid-width output"
     );
 }
 

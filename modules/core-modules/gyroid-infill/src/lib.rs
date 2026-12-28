@@ -499,7 +499,9 @@ impl LayerModule for GyroidInfill {
             //
             // Wayfinder ticket 127: density, spacing base, extrusion width and
             // flow factor are per-role. `spacing_base_mm` is the canonical
-            // `Fill::params.spacing` analogue (gyroid's wave period base);
+            // `Fill::params.spacing` analogue (gyroid's wave period base):
+            // `Fill::params.flow.spacing()` for solid/sparse and the bridging
+            // flow spacing for bridges — never the raw line width.
             // `width_mm` is the emitted stroke width, and `flow_factor` the
             // emitter's volume multiplier.
             #[allow(clippy::too_many_arguments)]
@@ -627,19 +629,19 @@ impl LayerModule for GyroidInfill {
                 &region_width_context,
             );
             let sparse_flow_spacing_mm =
-                line_width_to_spacing(sparse_width, layer_height).unwrap_or(sparse_width) as f64;
+                line_width_to_spacing(sparse_width, layer_height).unwrap_or(sparse_width);
             emit_polys(
                 region.sparse_infill_area(),
                 ExtrusionRole::SparseInfill,
                 ExtrusionRole::SparseInfill,
                 region_density / fill_multiline as f32,
-                sparse_width,
+                sparse_flow_spacing_mm,
                 sparse_width,
                 1.0,
                 false,
                 region_angle_deg,
                 fill_multiline,
-                sparse_flow_spacing_mm,
+                f64::from(sparse_flow_spacing_mm),
                 output,
             );
 
@@ -649,13 +651,15 @@ impl LayerModule for GyroidInfill {
             // TopSolidInfill, deeper shells are InternalSolidInfill.
             let top_width =
                 resolve_role_width(top_role.clone(), first_layer, false, &region_width_context);
+            let top_flow_spacing =
+                line_width_to_spacing(top_width, layer_height).unwrap_or(top_width);
             if !(internal_replaced && top_role == internal_role) {
                 emit_polys(
                     region.top_solid_fill(),
                     top_role.clone(),
-                    top_role.clone(),
+                    top_role,
                     SOLID_DENSITY,
-                    top_width,
+                    top_flow_spacing,
                     top_width,
                     1.0,
                     true,
@@ -672,13 +676,15 @@ impl LayerModule for GyroidInfill {
                 false,
                 &region_width_context,
             );
+            let bottom_flow_spacing =
+                line_width_to_spacing(bottom_width, layer_height).unwrap_or(bottom_width);
             if !(internal_replaced && bottom_role == internal_role) {
                 emit_polys(
                     region.bottom_solid_fill(),
                     bottom_role.clone(),
-                    bottom_role.clone(),
+                    bottom_role,
                     SOLID_DENSITY,
-                    bottom_width,
+                    bottom_flow_spacing,
                     bottom_width,
                     1.0,
                     true,
@@ -695,6 +701,8 @@ impl LayerModule for GyroidInfill {
                 false,
                 &region_width_context,
             );
+            let internal_flow_spacing =
+                line_width_to_spacing(internal_width, layer_height).unwrap_or(internal_width);
             if let Some((split, spacing_mm, seam_origin)) = narrow_split.as_ref() {
                 // Packet 64 D3: all three sources share one role, so the normal
                 // part is emitted once over the union-derived `normal`. Gyroid
@@ -714,7 +722,7 @@ impl LayerModule for GyroidInfill {
                         z,
                         speed_factor,
                         SOLID_DENSITY,
-                        internal_width,
+                        internal_flow_spacing,
                         internal_width,
                         1.0,
                         region_angle_deg,
@@ -749,7 +757,7 @@ impl LayerModule for GyroidInfill {
                     ExtrusionRole::InternalSolidInfill,
                     ExtrusionRole::InternalSolidInfill,
                     SOLID_DENSITY,
-                    internal_width,
+                    internal_flow_spacing,
                     internal_width,
                     1.0,
                     true,
@@ -896,8 +904,9 @@ impl GyroidInfill {
         multiline_spacing_mm: f64,
     ) -> Vec<ExtrusionPath3D> {
         // Compute density-adjusted spacing in mm. `spacing_base_mm` is
-        // canonical `Fill::params.spacing` (the flow spacing for bridges, the
-        // resolved line width elsewhere); `DensityAdjust` divides it exactly as
+        // canonical `Fill::params.spacing` (always a flow spacing: the
+        // rounded-cross-section flow spacing for sparse/solid, the bridging
+        // flow spacing for bridges); `DensityAdjust` divides it exactly as
         // `FillGyroid::_fill_surface_single` does.
         let density_adjusted = (density as f64) * DENSITY_ADJUST;
         if density_adjusted <= 0.0 {
