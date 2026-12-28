@@ -53,6 +53,8 @@ use seam_placer::SeamPlacer;
 use seam_planner_default::SeamPlannerDefault;
 #[cfg(feature = "skirt-brim")]
 use skirt_brim::SkirtBrim;
+#[cfg(feature = "slice-compensation")]
+use slice_compensation::SliceCompensationModule;
 #[cfg(feature = "support-linker")]
 use support_linker::SupportLinker;
 #[cfg(feature = "support-surface-ironing")]
@@ -286,6 +288,11 @@ manifest_const!(
     CONICAL_OVERHANG_MANIFEST,
     "conical-overhang",
     "../../../modules/core-modules/conical-overhang/conical-overhang.toml"
+);
+manifest_const!(
+    SLICE_COMPENSATION_MANIFEST,
+    "slice-compensation",
+    "../../../modules/core-modules/slice-compensation/slice-compensation.toml"
 );
 manifest_const!(
     RAFT_DEFAULT_MANIFEST,
@@ -638,6 +645,13 @@ integrated_registry!(
         "com.core.conical-overhang",
         "integrated://conical-overhang"
     ),
+    (
+        "slice-compensation",
+        SLICE_COMPENSATION_MANIFEST,
+        SliceCompensationModule,
+        "com.core.slice-compensation",
+        "integrated://slice-compensation"
+    ),
 );
 
 /// Return the generated prepared pair for every integrated module that declares
@@ -760,7 +774,8 @@ mod classic_perimeters_tests {
     not(feature = "raft-default"),
     not(feature = "fan-mover"),
     not(feature = "z-anti-aliasing"),
-    not(feature = "conical-overhang")
+    not(feature = "conical-overhang"),
+    not(feature = "slice-compensation")
 ))]
 #[test]
 fn integrated_registrations_are_empty_by_default() {
@@ -810,7 +825,8 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "raft-default"),
     not(feature = "fan-mover"),
     not(feature = "z-anti-aliasing"),
-    not(feature = "conical-overhang")
+    not(feature = "conical-overhang"),
+    not(feature = "slice-compensation")
 ))]
 mod hybrid_pilot_tests {
     use super::{integrated_registrations, native_entries};
@@ -911,7 +927,8 @@ mod hybrid_pilot_tests {
     feature = "raft-default",
     feature = "fan-mover",
     feature = "z-anti-aliasing",
-    feature = "conical-overhang"
+    feature = "conical-overhang",
+    feature = "slice-compensation"
 ))]
 mod full_coverage_tests {
     use super::{integrated_registrations, native_entries};
@@ -1074,8 +1091,8 @@ mod full_coverage_tests {
         let unique: BTreeSet<_> = dependency_features.iter().collect();
         assert_eq!(unique.len(), dependency_features.len());
         // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
-        // + Packet 13 (3) + Packet 14 (6) + Packet 74 (1) + Packet 43 (1) = 42.
-        assert_eq!(dependency_features.len(), 42);
+        // + Packet 13 (3) + Packet 14 (6) + Packet 74 (1) + Packet 43 (1) + Packet 49 (1) = 43.
+        assert_eq!(dependency_features.len(), 43);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

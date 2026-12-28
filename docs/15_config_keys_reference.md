@@ -494,6 +494,17 @@ is the authoritative catalog of their defaults and ranges.
 | `skirt_distance` | float | `3.0` | [0.0, 20.0] | — | `skirt-brim` |
 | `skirt_height` | int | `1` | [1.0, 10.0] | — | `skirt-brim` |
 | `skirt_loops` | int | `6` | [0.0, 20.0] | — | `skirt-brim` |
+| `elefant_foot_compensation` | float | `0.0` | >= 0.0 | — | `slice-compensation` |
+| `elefant_foot_compensation_layers` | int | `1` | >= 1.0 | — | `slice-compensation` |
+| `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `slice-compensation` |
+| `layer_height` | float | `—` | >= 0.0 | — | `slice-compensation` |
+| `line_width` | float | `—` | >= 0.0 | — | `slice-compensation` |
+| `nozzle_diameter` | float | `—` | — | — | `slice-compensation` |
+| `outer_wall_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `slice-compensation` |
+| `slice_closing_radius` | float | `—` | >= 0.0 | — | `slice-compensation` |
+| `support_raft_layers` | int | `0` | [0.0, 20.0] | — | `slice-compensation` |
+| `xy_contour_compensation` | float | `0.0` | — | — | `slice-compensation` |
+| `xy_hole_compensation` | float | `0.0` | — | — | `slice-compensation` |
 | `layer_height` | float | `0.2` | [0.01, 2.0] | — | `support-linker` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `support-linker` |
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `support-linker` |

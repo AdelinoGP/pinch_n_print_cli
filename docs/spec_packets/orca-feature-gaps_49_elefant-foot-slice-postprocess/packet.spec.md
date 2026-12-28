@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_49_elefant-foot-slice-postprocess
-status: draft
+status: implemented
 legacy_id: 303-elefant-foot-slice-postprocess (P86) + 305-xy-size-compensation-slice-prepass (P88)
 backlog_source: docs/specs/orca-feature-gap/issues/93-author-packet-p86-quality-precision-new-elefant-foot.md, docs/specs/orca-feature-gap/issues/95-author-packet-p88-quality-precision-new-contour-compensation.md
 reauthored_by: docs/specs/orca-feature-gap/issues/217-reauthor-shell-prepass-and-slice-compensation.md
@@ -162,3 +162,69 @@ Run every `cargo test` with `mkdir -p target && <cmd>` and assert non-zero passe
 ## Open questions
 
 None blocking authoring. At `/swarm` closure, run the Rule 8 live differential against `orca-slicer.exe` (see `implementation-plan.md`).
+
+## Implementation closure record (2026-12-28)
+
+### Files changed
+
+- **Ungated kernels (Step 2):** `crates/slicer-core/src/algos/elephant_foot.rs` (AGPLv3 porting header; `elephant_foot_compensation` / `elephant_foot_compensation_all`, `contour_distance2`, `resample_polygon`, `smooth_compensation_banded`, `mittered_offset_path_scaled`, `variable_offset_inner_ex`), `crates/slicer-core/src/algos/xy_size_compensation.rs` (AGPLv3 porting header; `shrink_contour_holes`, `apply_slice_compensation` single-/multi-region branches, `MODIFIER_FOOTPRINT_REGION_ID` exclusion); exported ungated from `crates/slicer-core/src/algos/mod.rs`; tests `crates/slicer-core/tests/algo_elephant_foot_tdd.rs`, `crates/slicer-core/tests/algo_xy_size_compensation_tdd.rs`.
+- **Core WASM module (Step 3):** `modules/core-modules/slice-compensation/{Cargo.toml,slice-compensation.toml,src/lib.rs,wit-guest/Cargo.toml,wit-guest/src/lib.rs,wit-guest/Cargo.lock,tests/slicer_module_binding_tdd.rs,tests/slice_compensation_tdd.rs}`. Manifest `com.core.slice-compensation`, stage `PrePass::SliceTransform`, `priority = 200`, `compatibility.after = ["com.core.conical-overhang"]`, empty `before`/`holds`/`requires`, `reads`/`writes = ["SliceIR"]`, and the four canonical keys (`elefant_foot_compensation` float default 0.0 min 0.0; `elefant_foot_compensation_layers` int default 1 min 1; `xy_contour_compensation`/`xy_hole_compensation` float default 0.0 unbounded) at object scope with narrower scopes denied. Helper host/registry keys read through the config view (`support_raft_layers`, `slice_closing_radius`, `layer_height`, `line_width`, `nozzle_diameter`, `outer_wall_line_width`, `initial_layer_line_width`) are declared without overriding host defaults; `min_contour_width = outer_wall_width + outer_wall_spacing` is resolved per layer via `slicer_core::flow::{resolve_role_width, line_width_to_spacing, RoleWidthContext}` with negative spacing returned as fatal `ModuleError`.
+- **Padding twins (S4):** deleted all four `ORCA_CONFIG_PADDING` rows (`xy_hole_compensation`, `xy_contour_compensation`, `elefant_foot_compensation`, `elefant_foot_compensation_layers`) from `crates/slicer-gcode/src/compat/orca.rs`; bumped the padding-break fixture from `.take(48)` to `.take(52)` in `crates/slicer-gcode/src/serialize.rs`.
+- **Registration:** workspace `Cargo.toml`; `crates/slicer-integrated-modules/{Cargo.toml,src/lib.rs}` (43rd integrated module; `integrated-all`, roster count 42 → 43, coverage cfg lists); `crates/slicer-runtime/Cargo.toml` (integrated feature list + dev-dependency); `crates/pnp-cli/Cargo.toml` (`integrated-slice-compensation`); `crates/pnp-cli/tests/frontend_contract_tdd.rs` module catalog count 42 → 43.
+- **Executor tests (Step 4):** `crates/slicer-runtime/tests/executor/slice_compensation_tdd.rs` (+ `mod slice_compensation_tdd;` in `crates/slicer-runtime/tests/executor/main.rs`).
+- **Docs:** `docs/15_config_keys_reference.md` regenerated (`cargo xtask gen-config-docs`: 673 module keys, 167 host keys, 33 deviations); `docs/DEVIATION_LOG.md` DEV-241 (painted-object XY suppression deferral, tracked by existing issue 278); `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` & `05-asset-packet-list.md` link P86/P88 to `com.core.slice-compensation` (`PrePass::SliceTransform`).
+
+### Verification gates
+
+| Gate | Result |
+|---|---|
+| `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` | pass (exit 0; `slice-compensation.wasm` discovered and fresh) |
+| `cargo xtask gen-config-docs && cargo xtask gen-config-docs --check` | pass (exit 0) |
+| `cargo build --workspace` | pass (exit 0) |
+| `cargo check --workspace --all-targets` | pass (exit 0) |
+| `cargo check --target wasm32-unknown-unknown -p pnp-wasm` | pass (exit 0) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | pass (exit 0) |
+| `cargo xtask check-literals` | pass (0 violations) |
+| `cargo xtask check-test-quality` | pass (0 findings) |
+| `cargo xtask check-fmt` | pass (93 packages clean) |
+| `cargo test -p slicer-core --test algo_elephant_foot_tdd --test algo_xy_size_compensation_tdd` | pass (4 + 4 passed) |
+| `cargo test -p slice-compensation` | pass (3 + 4 passed; 0-test lib/doc binaries ok) |
+| `cargo test -p slicer-runtime --test executor -- slice_compensation` | pass (4 passed) |
+| `cargo test -p slicer-gcode --lib padding` | pass (4 passed) |
+| `cargo test -p slicer-runtime --test e2e -- slice_end_to_end` | **FAIL (33 passed, 1 failed)** — pre-existing baseline failure unrelated to packet 49: `wedge_per_region_config_delivery_structural_canary` fails at the rejected-key classification (`ORCA_CONFIG_REJECTED_KEYS` still pins retired `ironing_enabled`) and its padding-disjointness assertion (old `ironing_type`/`ironing_inset` padding rows shadow registry keys declared by packet 18's top-surface-ironing manifest). The packet-49 padding rows for all four compensation keys are deleted, and `cargo test -p slicer-gcode --lib padding` is green. |
+
+### Rule 8 live differential
+
+- **Port:** `pnp_cli 0.1.0` (`target/debug/pnp_cli.exe`, built from this branch), modules loaded from `modules/core-modules` with the rebuilt `slice-compensation.wasm`; `--no-default-module-paths --no-progress-events`.
+- **Oracle:** installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`, artifact header `; generated by OrcaSlicer 2.5.1 on 2026-12-28`; presets from `target/orca-vendor` (`BBL` machine `Bambu Lab X1 Carbon 0.4 nozzle.json`, process `0.20mm Standard @BBL X1C.json`, filament `Bambu PLA Basic @BBL X1C.json`). Orca default process values (`elefant_foot_compensation = 0.15`, layers 1) were explicitly overridden per case so the default case is canonical `(0, 1, 0, 0)`.
+- **Exact CLI shapes:**
+  - Orca: `orca-slicer.exe --slice 0 --load-settings "<machine>;<process>" --load-filaments "<filament>" --arrange 0 --outputdir <dir> --layer-height 0.2 --initial-layer-print-height 0.2 --line-width 0.42 --initial-layer-line-width 0.42 --outer-wall-line-width 0.42 --inner-wall-line-width 0.42 --wall-loops 2 --top-shell-layers 2 --bottom-shell-layers 2 --skirt-loops 0 --brim-width 0 --enable-support=0 --enable-prime-tower=0 [case overrides: --elefant-foot-compensation=… --elefant-foot-compensation-layers=… --xy-contour-compensation=… --xy-hole-compensation=… --raft-layers=…] <model>`
+  - Port: `pnp_cli.exe slice --model <model> --config <per-case cfg.json> --module-dir modules/core-modules --no-default-module-paths --no-progress-events --output <out.gcode>`; JSON mirrors the Orca overrides (`layer_height=0.2`, `initial_layer_print_height=0.2`, line widths 0.42, `wall_loops=2`, top/bottom shells 2, `skirt_loops=0`, `brim_width=0`, `enable_support=false`, `enable_prime_tower=false`, `support_raft_layers=0` plus snake_case compensation keys).
+- **Models (transient under `target/scratch/orca-diff-49/`, not committed):**
+  - `block_hole_rib.stl`: 20 × 20 × 2 mm block with an 8 × 8 mm through-hole and a 2 mm-wide, 2 mm-protruding side rib (manifold grid mesh). Orca translates it in Y by −2 mm and the port centers it on the bed; metrics are relative widths/spans so placement is normalized.
+  - `overlap_two_objects.stl`: two overlapping 10 × 10 × 0.4 mm regions (2 mm overlap) in one object, used for the union-footprint XY differential (the multi-region merge/re-split branch itself is pinned by AC-4 kernel tests; the 3MF two-object variant was rejected by the installed OrcaSlicer CLI, so the STL form was used).
+- **Metric extraction:** G-code extrusion G1 parsing with Orca `; FEATURE:` / port `;TYPE:` labels; outer-wall feature extents for body height (`body_h`), outer-wall crossings at the body horizontal centerline for hole aperture (`hole_gap`), and outer-wall Y span right of the body wall for rib width (`rib_h`); all values in mm. Runner/parser under `target/scratch/orca-diff-49/` (`make_models.py`, `run_orca.py`, `run_port.py`, `analyze_gcode.py`).
+
+| Case | Model | OrcaSlicer 2.5.1 measured | Port measured | Verdict |
+|---|---|---|---|---|
+| Default `(0,1,0,0)` | block_hole_rib | L0–L9 `body_h = 19.58`, `hole_gap = 8.42`, `rib_h = 1.58` | L0–L9 `body_h = 19.58`, `hole_gap = 8.42`, `rib_h = 1.579` | Match (unchanged footprint) |
+| EFC `0.2` layers 3 | block_hole_rib | `body_h` L0/1/2/3 = `19.18 / 19.314 / 19.446 / 19.58`; `hole_gap` = `8.82 / 8.686 / 8.554 / 8.42`; `rib_h` = `1.18 / 1.314 / 1.446 / 1.58` | `body_h` = `19.18 / 19.314 / 19.446 / 19.58`; `hole_gap` = `8.82 / 8.686 / 8.554 / 8.42`; `rib_h` = `1.18 / 1.314 / 1.446 / 1.579` | Match: linear taper on L0–L2, L3 uncompensated; hole aperture grows 0.2 mm/side; both engines reduce the 2 mm rib by 0.40 mm on L0 (width-limited transition verified by AC-2 with `min_contour_width = 1.7 mm`, where the 2 mm rib remains partially compensated) |
+| XY `contour 0.25, hole 0.25` | block_hole_rib | `body_h = 20.08` (+0.50), `hole_gap = 8.92` (+0.50), `rib_h = 2.08` (+0.50), outer X span `26.08` | `body_h = 20.08` (+0.50), `hole_gap = 8.92` (+0.50), `rib_h = 2.04` at rib tip (+0.46; port rib top-edge toolpath spans 126.00–126.04), outer X span `26.08` | Match on outer contour, hole aperture, and union X span; minor 0.04 mm port rib-tip outer-wall measurement difference noted |
+| Coupled `contour 0.1, hole −0.1, EFC 0.2 layers 2` | block_hole_rib | `body_h` L0/1/2/3 = `19.38 / 19.58 / 19.78 / 19.78`; `hole_gap` = `8.62 / 8.42 / 8.22 / 8.22`; `rib_h` = `1.38 / 1.58 / 1.78 / 1.78` | `body_h` = `19.38 / 19.58 / 19.78 / 19.78`; `hole_gap` = `8.62 / 8.42 / 8.22 / 8.22`; `rib_h` = `1.38 / 1.579 / 1.78 / 1.78` | Match: EFC applies on top of the post-XY footprint and tapers over 2 layers; pre-EFC `uncompensated_polygons` equality is pinned by AC-6 |
+| Raft `raft_layers 2, EFC 0.2, contour 0.1` | block_hole_rib | model layers (L2+) `body_h = 19.78` (+0.20), `hole_gap = 8.42`, `rib_h = 1.78` (+0.20) | model layers `body_h = 19.78` (+0.20), `hole_gap = 8.42`, `rib_h = 1.78` (+0.20) | Match: raft disables EFC while XY still applies |
+| Overlap default | overlap_two_objects | union outer X span `17.58`, Y span `9.58` | union outer X span `17.58`, Y span `9.58` | Match |
+| Overlap XY `0.25/0.25` | overlap_two_objects | union outer X span `18.08` (+0.50), Y span `10.08` (+0.50) | union outer X span `18.08` (+0.50), Y span `10.08` (+0.50) | Match |
+
+### Review artifacts (Human Visual Verification)
+
+Sliced port `.gcode` files for the `block_hole_rib.stl` model at the same base config (`layer_height 0.2`, line widths `0.42`, 2 wall loops):
+
+- `D:\slicerProject\review_artifacts\gcode\pkt49-baseline.gcode`
+- `D:\slicerProject\review_artifacts\gcode\pkt49-efc-0p25.gcode` (`elefant_foot_compensation = 0.25`, layers 3)
+- `D:\slicerProject\review_artifacts\gcode\pkt49-xy-comp-0p2.gcode` (`xy_contour_compensation = 0.2`, `xy_hole_compensation = 0.2`)
+
+### Rule 9 deferral candidates (returned to coordinator; no new ticket files allocated)
+
+1. Canonical MM-painted (`filament_diameter.size() > 1 && is_mm_painted()`) and fuzzy-skin-painted XY-compensation suppression with critical warning (`PrintObject::slice_volumes`, `PrintObjectSlice.cpp`) is deferred; `PrePass::PaintSegmentation` runs after `PrePass::SliceTransform`, and `com.core.slice-compensation` does not inspect paint layers in this pass. Tracked by existing issue 278 and recorded as DEV-241.
+2. `PrePass::SliceTransform` / `SlicePostProcess` input projection in `crates/slicer-wasm-host/src/marshal/{in_,native}.rs` currently passes `uncompensated_polygons: None` into `SlicePostProcessView`; a future mutator (e.g. `com.core.polyhole`) that needs to read and update the existing footprint will require carrying it through that projection (not required by packet 49, which only writes it).
+3. The Rule 8 overlapping-regions live model used two overlapping shells in one STL because the transient 3MF multi-object fixture was rejected by the installed OrcaSlicer CLI; the multi-region merge/re-split branch is covered by AC-4 kernel tests.

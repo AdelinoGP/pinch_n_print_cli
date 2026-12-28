@@ -110,6 +110,7 @@ mod prepass_support_geometry_layer_plan_tdd;
 mod prepass_support_geometry_tdd;
 mod raft_positional_tdd;
 mod shared_selection_runtime_tdd;
+mod slice_compensation_tdd;
 mod slice_postprocess_commit_tdd;
 mod slice_transform_placement_tdd;
 mod slicing_promotion_e2e_regression_tdd;

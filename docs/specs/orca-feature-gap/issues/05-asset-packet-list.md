@@ -825,7 +825,9 @@ diverge at authoring time. Ticket 139's ooze prevention consumes
 
 ## Tier C — 6 packets
 
-### P86 — Quality / Precision — elefant-foot (new module, 2 keys, Tier C)
+### P86 — Quality / Precision — elefant-foot (`com.core.slice-compensation`, 2 keys, Tier C)
+
+Owner: `com.core.slice-compensation` on `PrePass::SliceTransform` (packet `orca-feature-gaps_49_elefant-foot-slice-postprocess`).
 
 `elefant_foot_compensation`, `elefant_foot_compensation_layers`
 
@@ -833,7 +835,9 @@ diverge at authoring time. Ticket 139's ooze prevention consumes
 
 `hole_to_polyhole`, `hole_to_polyhole_threshold`, `hole_to_polyhole_twisted`
 
-### P88 — Quality / Precision — contour-compensation (new module, 2 keys, Tier C)
+### P88 — Quality / Precision — contour-compensation (`com.core.slice-compensation`, 2 keys, Tier C)
+
+Owner: `com.core.slice-compensation` on `PrePass::SliceTransform` (packet `orca-feature-gaps_49_elefant-foot-slice-postprocess`; absorbs `_51`).
 
 `xy_contour_compensation`, `xy_hole_compensation`
 
