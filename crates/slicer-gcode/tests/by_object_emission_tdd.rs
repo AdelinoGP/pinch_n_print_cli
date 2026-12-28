@@ -3100,3 +3100,88 @@ fn object_markers_follow_by_object_sentinel() {
         other => panic!("expected XY travel move immediately before marker, got {other:?}"),
     }
 }
+
+/// Packet orca-feature-gaps_23 AC-10: `emit_inter_object_block` preserves
+/// incoming-tool `z_hop_for_tool` selection and adds `z_offset` to the emitted
+/// boundary lift; `use_firmware_retraction` also selects `Firmware` on its
+/// boundary `Retract`.
+#[test]
+fn inter_object_lift_preserves_z_hop_and_applies_z_offset() {
+    let objects = vec![
+        object_with_mesh(
+            OBJECT_A,
+            mesh_box(0.0, 0.0, 20.0, 20.0),
+            Transform3d { matrix: [0.0; 16] },
+        ),
+        object_with_mesh(
+            OBJECT_B,
+            mesh_box(100.0, 0.0, 120.0, 20.0),
+            Transform3d { matrix: [0.0; 16] },
+        ),
+    ];
+
+    let mut global = transition_config("by object");
+    global
+        .extensions
+        .insert("z_hop".to_string(), ConfigValue::Float(0.8));
+    global
+        .extensions
+        .insert("z_offset".to_string(), ConfigValue::Float(0.5));
+    let tool_1 = ResolvedConfig {
+        extensions: std::collections::BTreeMap::from([(
+            "z_hop".to_string(),
+            ConfigValue::Float(1.5),
+        )]),
+        ..ResolvedConfig::default()
+    };
+    let emitter = || {
+        emitter_with_config(global.clone())
+            .with_tool_configs(std::collections::BTreeMap::from([(1u32, tool_1.clone())]))
+    };
+    let lift_of = |object_b_tool: u32| -> f32 {
+        let gcode = emitter()
+            .emit_gcode_for(&transition_rows(object_b_tool), &objects)
+            .expect("by-object emission");
+        match &block_before(&gcode.commands, ";OBJECT:obj-b", 3)[1] {
+            GCodeCommand::Move {
+                x: None,
+                y: None,
+                z: Some(z),
+                ..
+            } => *z,
+            other => {
+                panic!("expected the block's second command to be a Z-only Move, got {other:?}")
+            }
+        }
+    };
+    let same_tool_lift = lift_of(0);
+    assert!(
+        (same_tool_lift - (0.6 + 0.8 + 0.5)).abs() < 1e-6,
+        "same-tool boundary lift must be 0.6 + global z_hop 0.8 + z_offset 0.5 = 1.9, \
+         got {same_tool_lift}"
+    );
+    let toolchange_lift = lift_of(1);
+    assert!(
+        (toolchange_lift - (0.6 + 1.5 + 0.5)).abs() < 1e-6,
+        "toolchange boundary lift must read the incoming tool's z_hop 1.5 plus \
+         z_offset 0.5 = 2.6, got {toolchange_lift}"
+    );
+
+    // The boundary retract honours use_firmware_retraction.
+    let mut firmware_global = transition_config("by object");
+    firmware_global.extensions.insert(
+        "use_firmware_retraction".to_string(),
+        ConfigValue::Bool(true),
+    );
+    let gcode = emitter_with_config(firmware_global)
+        .emit_gcode_for(&transition_rows(0), &objects)
+        .expect("by-object emission");
+    match &block_before(&gcode.commands, ";OBJECT:obj-b", 3)[0] {
+        GCodeCommand::Retract { mode, .. } => assert_eq!(
+            *mode,
+            RetractMode::Firmware,
+            "use_firmware_retraction must force the boundary retract to Firmware"
+        ),
+        other => panic!("expected the block's first command to be Retract, got {other:?}"),
+    }
+}

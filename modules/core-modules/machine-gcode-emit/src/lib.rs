@@ -362,6 +362,18 @@ impl PostpassModule for MachineGcodeEmit {
         if let Some(values) = vector_lookup.get("long_retractions_when_cut") {
             base_lookup.insert("long_retractions_when_cut".to_string(), values.join(","));
         }
+        // Canonical `GCode::update_placeholder_parser_with_variant_params`:
+        // plural `[retraction_distances_when_cut]` / `_ec` are the full
+        // comma-separated per-tool vectors; singular spellings are inserted per
+        // site in `site_lookup` from the active tool.
+        for key in [
+            "retraction_distances_when_cut",
+            "retraction_distances_when_ec",
+        ] {
+            if let Some(values) = vector_lookup.get(key) {
+                base_lookup.insert(key.to_string(), values.join(","));
+            }
+        }
         // Canonical `GCode::_do_export` derived scalars over the used tools:
         // `overall_chamber_temperature` is the max `chamber_temperature`
         // (initial 0) and `min_vitrification_temperature` is the min
@@ -1841,6 +1853,22 @@ fn build_vector_lookup(config: &ConfigView) -> HashMap<String, Vec<String>> {
         "long_retractions_when_cut".to_string(),
         long_retractions_when_cut,
     );
+    // Canonical `GCode::update_placeholder_parser_with_variant_params` /
+    // `GCode::set_extruder`: plural per-filament cut/EC distances as
+    // comma-separated lists over `0..tool_count()`.
+    for (key, default) in [
+        ("retraction_distances_when_cut", 18.0_f32),
+        ("retraction_distances_when_ec", 10.0_f32),
+    ] {
+        let values: Vec<String> = (0..tool_count)
+            .map(|tool| {
+                tool_config_f32(config, tool, key)
+                    .unwrap_or(default)
+                    .to_string()
+            })
+            .collect();
+        vector_lookup.insert(key.to_string(), values);
+    }
     for (alias, target) in PLACEHOLDER_ALIASES {
         if vector_lookup.contains_key(*alias) {
             continue;
@@ -1928,6 +1956,23 @@ fn site_lookup(
             "0".to_string()
         },
     );
+    // Canonical `GCode::set_extruder` / `WipeTowerIntegration::append_tcr`:
+    // singular `[retraction_distance_when_cut]` / `_ec` follow the active tool.
+    for (singular, plural, default) in [
+        (
+            "retraction_distance_when_cut",
+            "retraction_distances_when_cut",
+            18.0_f32,
+        ),
+        (
+            "retraction_distance_when_ec",
+            "retraction_distances_when_ec",
+            10.0_f32,
+        ),
+    ] {
+        let value = tool_config_f32(config, active_tool, plural).unwrap_or(default);
+        lookup.insert(singular.to_string(), value.to_string());
+    }
     lookup.insert(
         "current_object_idx".to_string(),
         current_object_idx.to_string(),

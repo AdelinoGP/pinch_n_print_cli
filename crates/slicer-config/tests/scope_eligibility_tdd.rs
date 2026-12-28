@@ -155,6 +155,9 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "gcode_label_objects",
     "gcode_comments",
     "gcode_skip_config_block",
+    // Packet orca-feature-gaps_23: firmware retraction and Z offset.
+    "use_firmware_retraction",
+    "z_offset",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool
@@ -221,6 +224,18 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
     "retract_lift_below",
     "retract_lift_enforce",
     "long_retractions_when_cut",
+    // Packet orca-feature-gaps_23: retraction minimum travel, layer-change
+    // retract, wipe split, Z-hop style/slope, and cut/EC placeholders.
+    "retraction_minimum_travel",
+    "retract_when_changing_layer",
+    "wipe",
+    "wipe_distance",
+    "retract_before_wipe",
+    "retract_after_wipe",
+    "z_hop_types",
+    "travel_slope",
+    "retraction_distances_when_cut",
+    "retraction_distances_when_ec",
 ];
 
 /// Packet 11's host-published per-object key: canonical-model denied set

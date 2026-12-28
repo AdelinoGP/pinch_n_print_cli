@@ -858,6 +858,30 @@ group         = "Machine G-code"
 description   = "OrcaSlicer coBools key long_retractions_when_cut; published as singular [long_retraction_when_cut] (active tool 1/0) and plural [long_retractions_when_cut] (comma-separated per-tool list)."
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
+# Packet orca-feature-gaps_23: canonical `retraction_distances_when_cut`
+# (`coFloats`, default 18, min 10 max 18) and `retraction_distances_when_ec`
+# (`coFloats` nullable, default 10, min 0 max 10) are per-filament
+# (`VectorScope::Tool`) host-runtime keys; co-declared here for the placeholder
+# seam with deliberately NO `default` (ModuleDefaultForHostKey). Published as
+# singular `[retraction_distance_when_cut]` / `[retraction_distance_when_ec]`
+# (active tool) and plural `[retraction_distances_when_cut]` /
+# `[retraction_distances_when_ec]` (comma-separated per-tool vector).
+[config.schema.retraction_distances_when_cut]
+type          = "float"
+vector_scope  = "tool"
+display       = "Retraction distance when cut"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats key retraction_distances_when_cut; published as singular [retraction_distance_when_cut] (active tool) and plural [retraction_distances_when_cut] (comma-separated per-tool list)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.retraction_distances_when_ec]
+type          = "float"
+vector_scope  = "tool"
+display       = "Retraction distance when extruder change"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloats nullable key retraction_distances_when_ec; published as singular [retraction_distance_when_ec] (active tool) and plural [retraction_distances_when_ec] (comma-separated per-tool list)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
 [config.overridable-per-region]
 keys = []
 

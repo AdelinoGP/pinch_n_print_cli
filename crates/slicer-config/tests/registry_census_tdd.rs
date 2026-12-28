@@ -373,8 +373,9 @@ fn host_runtime_rows_are_exact() {
     // jerk and first-layer JD rows + four packet-74 ZAA rows + eight packet-22
     // retraction/restart/lift/cut-placeholder rows + five packet-25 spiral-vase
     // rows + four packet-24 G-code output-mode rows + one packet-48
-    // counterbore-hole-bridging row = 167.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 167);
+    // counterbore-hole-bridging row + twelve packet-23 retraction/wipe/lift/
+    // firmware/cut-placeholder rows = 179.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 179);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -757,6 +758,21 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "gcode_skip_config_block",
             // Packet orca-feature-gaps_48 (`_48(b)`): counterbore hole bridging.
             "counterbore_hole_bridging",
+            // Packet orca-feature-gaps_23: retraction minimum travel,
+            // layer-change retract, wipe split, firmware retraction, Z-hop
+            // style/slope, Z offset, and cut/EC distance placeholders.
+            "retraction_minimum_travel",
+            "retract_when_changing_layer",
+            "wipe",
+            "wipe_distance",
+            "retract_before_wipe",
+            "retract_after_wipe",
+            "use_firmware_retraction",
+            "z_hop_types",
+            "travel_slope",
+            "z_offset",
+            "retraction_distances_when_cut",
+            "retraction_distances_when_ec",
         ]
     );
 
@@ -1828,4 +1844,212 @@ fn packet22_retraction_rows_carry_canonical_registry_shape() {
         "long_retractions_when_cut must raise zero ModuleDefaultForHostKey warnings: {:?}",
         outcome.warnings
     );
+}
+
+/// Packet orca-feature-gaps_23 AC-9: the twelve retraction/wipe/lift/firmware/
+/// cut-placeholder rows carry their canonical types, defaults, bounds,
+/// `vector_scope` axes, and denied scopes through registry assembly, and the
+/// co-declared module cut/EC distance keys raise zero
+/// `ModuleDefaultForHostKey` warnings.
+#[test]
+fn packet23_retraction_wipe_rows_carry_canonical_registry_shape() {
+    let modules = projected_module_declarations(&parse_real_manifests());
+    let outcome = assemble_registry(&modules, &HostChannels::from_live())
+        .unwrap_or_else(|error| panic!("registry assembly failed: {error:?}"));
+    let registry = outcome.registry;
+    let rows = HOST_RUNTIME_KEYS;
+    let expected = [
+        (
+            "retraction_minimum_travel",
+            "float",
+            "printer",
+            "2.0",
+            (None, None),
+            VectorScope::Extruder,
+        ),
+        (
+            "retract_when_changing_layer",
+            "bool",
+            "printer",
+            "false",
+            (None, None),
+            VectorScope::Extruder,
+        ),
+        (
+            "wipe",
+            "bool",
+            "printer",
+            "false",
+            (None, None),
+            VectorScope::Extruder,
+        ),
+        (
+            "wipe_distance",
+            "float",
+            "printer",
+            "1.0",
+            (Some(0.0), None),
+            VectorScope::Extruder,
+        ),
+        (
+            "retract_before_wipe",
+            "percent",
+            "printer",
+            "100",
+            (None, None),
+            VectorScope::Extruder,
+        ),
+        (
+            "retract_after_wipe",
+            "percent",
+            "filament",
+            "0",
+            (None, None),
+            VectorScope::Tool,
+        ),
+        (
+            "use_firmware_retraction",
+            "bool",
+            "print",
+            "false",
+            (None, None),
+            VectorScope::None,
+        ),
+        (
+            "z_hop_types",
+            "string",
+            "printer",
+            "slope",
+            (None, None),
+            VectorScope::Extruder,
+        ),
+        (
+            "travel_slope",
+            "float",
+            "printer",
+            "3.0",
+            (Some(1.0), Some(90.0)),
+            VectorScope::Extruder,
+        ),
+        (
+            "z_offset",
+            "float",
+            "print",
+            "0.0",
+            (None, None),
+            VectorScope::None,
+        ),
+        (
+            "retraction_distances_when_cut",
+            "float",
+            "filament",
+            "18.0",
+            (Some(10.0), Some(18.0)),
+            VectorScope::Tool,
+        ),
+        (
+            "retraction_distances_when_ec",
+            "float",
+            "filament",
+            "10.0",
+            (Some(0.0), Some(10.0)),
+            VectorScope::Tool,
+        ),
+    ];
+    let tool_capable = ["object", "layer_range", "modifier", "paint_semantic"];
+    let whole_print = [
+        "object",
+        "layer_range",
+        "modifier",
+        "paint_semantic",
+        "extruder",
+        "tool",
+    ];
+    for (key, field_type, scope, default, bounds, vector_scope) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let denied: &[&str] = match vector_scope {
+            VectorScope::None => &whole_print,
+            _ => &tool_capable,
+        };
+        assert_eq!(row.field_type, field_type, "{key} declared type");
+        assert_eq!(row.scope, scope, "{key} scope");
+        assert_eq!(row.default, Some(default), "{key} declared default");
+        assert_eq!((row.meta.min, row.meta.max), bounds, "{key} bounds");
+        assert_eq!(row.vector_scope, vector_scope, "{key} vector scope");
+        assert_eq!(row.denied_scopes, denied, "{key} denied scopes");
+        assert!(!row.selector, "{key} is not a selector");
+        assert!(
+            !row.meta.omit_from_config_block,
+            "{key} must remain in CONFIG_BLOCK"
+        );
+
+        let entry = registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("assembled registry must include {key}"));
+        let wire_type = if key == "z_hop_types" {
+            "enum"
+        } else {
+            field_type
+        };
+        assert_eq!(entry.field_type, wire_type, "{key} registry type");
+        assert_eq!(
+            entry.default.as_deref(),
+            Some(default),
+            "{key} registry default"
+        );
+        assert_eq!((entry.min, entry.max), bounds, "{key} reconciled bounds");
+        assert_eq!(
+            entry.vector_scope, vector_scope,
+            "{key} reconciled vector scope"
+        );
+        assert_eq!(
+            entry.denied_scopes,
+            denied
+                .iter()
+                .map(|scope| (*scope).to_owned())
+                .collect::<Vec<_>>(),
+            "{key} reconciled denied scopes"
+        );
+    }
+
+    let z_hop_types_row = rows
+        .iter()
+        .find(|row| row.key == "z_hop_types")
+        .expect("z_hop_types row");
+    assert_eq!(
+        z_hop_types_row.meta.values,
+        ["auto", "normal", "slope", "spiral"].as_slice()
+    );
+    assert_eq!(z_hop_types_row.meta.wire_type, Some("enum"));
+    let z_hop_types_entry = registry
+        .entry("z_hop_types")
+        .expect("z_hop_types registry entry");
+    assert_eq!(z_hop_types_entry.field_type, "enum");
+    assert_eq!(
+        z_hop_types_entry.values,
+        Some(vec![
+            "auto".to_owned(),
+            "normal".to_owned(),
+            "slope".to_owned(),
+            "spiral".to_owned(),
+        ])
+    );
+
+    for key in [
+        "retraction_distances_when_cut",
+        "retraction_distances_when_ec",
+    ] {
+        assert!(
+            !outcome.warnings.iter().any(|warning| matches!(
+                warning,
+                RegistryWarning::ModuleDefaultForHostKey { key: reported, .. }
+                    if reported == key
+            )),
+            "{key} must raise zero ModuleDefaultForHostKey warnings: {:?}",
+            outcome.warnings
+        );
+    }
 }

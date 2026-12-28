@@ -320,3 +320,100 @@ fn imex_span_role_is_refused_naming_the_mode() {
         "error must name the refused mode, got: {err}"
     );
 }
+
+/// Packet orca-feature-gaps_23 AC-10: `apply_imex_to_gcode` transforms emitted
+/// wipe `Move` coordinates onto secondary heads under a parallel Copy plan
+/// without re-running wipe/travel logic.
+#[test]
+fn imex_acceptance_tdd_transforms_wipe_moves_onto_secondary_heads() {
+    use slicer_ir::imex::{apply_imex_to_gcode, ImexHeadTransform, ImexPlan, ImexSecondaryHead};
+    use slicer_ir::{ExtrusionRole, GCodeCommand, GCodeIR, PrintMetadata, RetractMode};
+
+    let plan = ImexPlan {
+        active: true,
+        mode_name: "copy".to_string(),
+        mode_index: 1,
+        mode_gcode: "SET_PRINT_MODE MODE=COPY01".to_string(),
+        primary_tool: 0,
+        secondary_heads: vec![ImexSecondaryHead {
+            grid_index: 1,
+            physical_tool: 1,
+            role: slicer_ir::imex::ImexRole::Copy,
+            transform: ImexHeadTransform::Copy { dx: 150.0, dy: 0.0 },
+        }],
+        active_physical_tools: [0u32, 1u32].into_iter().collect(),
+        ..slicer_ir::imex::ImexPlan::disabled()
+    };
+    let wipe = |x: f32| GCodeCommand::Move {
+        x: Some(x),
+        y: Some(0.0),
+        z: None,
+        e: None,
+        f: Some(3600.0),
+        role: ExtrusionRole::Custom("Wipe".to_string()),
+    };
+    let mut ir = GCodeIR {
+        commands: vec![
+            GCodeCommand::Raw {
+                text: ";LAYER_CHANGE".to_string(),
+            },
+            GCodeCommand::Raw {
+                text: ";Z:0.2".to_string(),
+            },
+            GCodeCommand::Move {
+                x: Some(10.0),
+                y: Some(0.0),
+                z: Some(0.2),
+                e: Some(0.5),
+                f: Some(1800.0),
+                role: ExtrusionRole::OuterWall,
+            },
+            GCodeCommand::Retract {
+                length: 0.8,
+                speed: 1800.0,
+                mode: RetractMode::Gcode,
+            },
+            wipe(8.0),
+            GCodeCommand::Unretract {
+                length: 0.8,
+                speed: 1800.0,
+                mode: RetractMode::Gcode,
+            },
+        ],
+        metadata: PrintMetadata {
+            filament_used_mm: vec![0.0, 0.0],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    apply_imex_to_gcode(&mut ir, &plan);
+
+    let wipe_xy: Vec<(f32, f32)> = ir
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Move {
+                x: Some(x),
+                y: Some(y),
+                z: None,
+                e: None,
+                role: ExtrusionRole::Custom(name),
+                ..
+            } if name == "Wipe" => Some((*x, *y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        wipe_xy,
+        vec![(8.0, 0.0), (158.0, 0.0)],
+        "the wipe Move must remain on the primary head at x=8 and be copied to the \
+         secondary head at x=158 (+150 gantry pitch)"
+    );
+    assert!(
+        ir.commands
+            .iter()
+            .any(|command| matches!(command, GCodeCommand::ToolChange { to: 1, .. })),
+        "the secondary pass must be selected by a T1 toolchange"
+    );
+}

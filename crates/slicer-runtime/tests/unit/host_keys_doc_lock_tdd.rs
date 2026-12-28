@@ -1211,3 +1211,156 @@ fn gcode_output_modes_match_host_runtime_declarations() {
         );
     }
 }
+
+/// Packet `orca-feature-gaps_23`: locks the twelve retraction/wipe/lift/
+/// firmware/cut-placeholder rows in `docs/config/host-keys.toml` (type,
+/// default, bounds, `vector_scope`) against their `HOST_RUNTIME_KEYS`
+/// declarations.
+#[test]
+fn packet23_retraction_wipe_keys_match_host_runtime_declarations() {
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let expected: [(&str, &str, &str, Option<&str>, (Option<f64>, Option<f64>)); 12] = [
+        (
+            "retraction_minimum_travel",
+            "float",
+            "2.0",
+            Some("extruder"),
+            (None, None),
+        ),
+        (
+            "retract_when_changing_layer",
+            "bool",
+            "false",
+            Some("extruder"),
+            (None, None),
+        ),
+        ("wipe", "bool", "false", Some("extruder"), (None, None)),
+        (
+            "wipe_distance",
+            "float",
+            "1.0",
+            Some("extruder"),
+            (Some(0.0), None),
+        ),
+        (
+            "retract_before_wipe",
+            "percent",
+            "100",
+            Some("extruder"),
+            (None, None),
+        ),
+        (
+            "retract_after_wipe",
+            "percent",
+            "0",
+            Some("tool"),
+            (None, None),
+        ),
+        (
+            "use_firmware_retraction",
+            "bool",
+            "false",
+            None,
+            (None, None),
+        ),
+        (
+            "z_hop_types",
+            "string",
+            "slope",
+            Some("extruder"),
+            (None, None),
+        ),
+        (
+            "travel_slope",
+            "float",
+            "3.0",
+            Some("extruder"),
+            (Some(1.0), Some(90.0)),
+        ),
+        ("z_offset", "float", "0.0", None, (None, None)),
+        (
+            "retraction_distances_when_cut",
+            "float",
+            "18.0",
+            Some("tool"),
+            (Some(10.0), Some(18.0)),
+        ),
+        (
+            "retraction_distances_when_ec",
+            "float",
+            "10.0",
+            Some("tool"),
+            (Some(0.0), Some(10.0)),
+        ),
+    ];
+    for (key, field_type, default, vector_scope, bounds) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(row.field_type, field_type, "{key} code type");
+        assert_eq!(row.default, Some(default), "{key} code default");
+        assert_eq!((row.meta.min, row.meta.max), bounds, "{key} code bounds");
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(field_type),
+            "host-keys.toml {key} type"
+        );
+        let doc_default = match field_type {
+            "bool" => doc["default"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{key} bool default"))
+                .to_string(),
+            "float" | "percent" => doc_num(doc).to_string(),
+            _ => doc["default"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{key} string default"))
+                .to_string(),
+        };
+        let defaults_match = match (doc_default.parse::<f64>(), default.parse::<f64>()) {
+            (Ok(doc_number), Ok(row_number)) => doc_number == row_number,
+            _ => doc_default == default,
+        };
+        assert!(
+            defaults_match,
+            "host-keys.toml {key} default {doc_default:?} != HOST_RUNTIME_KEYS default {default:?}"
+        );
+        assert_eq!(
+            doc.get("vector_scope").and_then(toml::Value::as_str),
+            vector_scope,
+            "host-keys.toml {key} vector_scope mismatch"
+        );
+        let expected_scope = match vector_scope {
+            Some("tool") => slicer_ir::VectorScope::Tool,
+            Some("extruder") => slicer_ir::VectorScope::Extruder,
+            None => slicer_ir::VectorScope::None,
+            other => panic!("unexpected vector_scope fixture {other:?}"),
+        };
+        assert_eq!(row.vector_scope, expected_scope, "{key} vector_scope");
+    }
+    assert_eq!(
+        t["wipe_distance"]["range"].as_str(),
+        Some(">= 0"),
+        "wipe_distance min bound documented"
+    );
+    assert_eq!(
+        t["travel_slope"]["range"].as_str(),
+        Some("[1, 90]"),
+        "travel_slope bounds documented"
+    );
+    assert_eq!(
+        t["retraction_distances_when_cut"]["range"].as_str(),
+        Some("[10, 18]"),
+        "retraction_distances_when_cut bounds documented"
+    );
+    assert_eq!(
+        t["retraction_distances_when_ec"]["range"].as_str(),
+        Some("[0, 10]"),
+        "retraction_distances_when_ec bounds documented"
+    );
+}

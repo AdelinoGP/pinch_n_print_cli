@@ -382,6 +382,185 @@ fn parse_retract_lift_enforce(raw: &str) -> Result<RetractLiftEnforce, GCodeEmit
     }
 }
 
+/// Canonical `ZHopType` (`PrintConfig.hpp` / `GCode::to_lift_type`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZHopType {
+    /// `Auto Lift`: slope lead-in when the travel has XY extent, otherwise
+    /// vertical lift (spiral is deferred until helical arc emission lands).
+    Auto,
+    /// `Normal Lift`: vertical-only lift.
+    Normal,
+    /// `Slope Lift`: diagonal lead-in when the travel fulfils the angle gate.
+    Slope,
+    /// `Spiral Lift`: parses cleanly and currently falls back to normal lift
+    /// (helical arc emission is a follow-up ticket; DEV recorded at closure).
+    Spiral,
+}
+
+/// Parse `z_hop_types`, accepting the canonical wire keys (`auto`, `normal`,
+/// `slope`, `spiral`) and the canonical display spellings (`Auto Lift`,
+/// `Normal Lift`, `Slope Lift`, `Spiral Lift`). Unknown values fail closed
+/// naming the key and the four legal values.
+fn parse_z_hop_type(raw: &str) -> Result<ZHopType, GCodeEmitError> {
+    let normalized = raw.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "auto" | "auto_lift" => Ok(ZHopType::Auto),
+        "normal" | "normal_lift" => Ok(ZHopType::Normal),
+        "slope" | "slope_lift" => Ok(ZHopType::Slope),
+        "spiral" | "spiral_lift" => Ok(ZHopType::Spiral),
+        _ => Err(GCodeEmitError::Emit(format!(
+            "config key 'z_hop_types': unknown value {raw:?} (expected one of: \
+             auto, normal, slope, spiral)"
+        ))),
+    }
+}
+
+/// Tolerance used by the wipe retraction split (canonical `EPSILON`).
+const WIPE_EPSILON: f32 = 1e-6;
+
+/// Canonical `Wipe::RetractionValues` (`GCode.cpp`): the three-part retract
+/// split around a wipe move.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WipeRetractionLengths {
+    before_wipe: f32,
+    during_wipe: f32,
+    after_wipe: f32,
+}
+
+/// Canonical `Wipe::calculateWipeRetractionLengths` (`GCode.cpp`) arithmetic:
+/// `Extruder::retract_before_wipe` / `Extruder::retract_after_wipe` percent
+/// clamping, the `max(wipe_speed, 10.0)` mm/s floor, the during-wipe cap
+/// `retract_speed * wipe_path_len / wipe_speed`, and excess rolled into the
+/// pre-wipe length.
+fn calculate_wipe_retraction_lengths(
+    retraction_length: f32,
+    retract_before_wipe_percent: f32,
+    retract_after_wipe_percent: f32,
+    retract_speed_mm_s: f32,
+    wipe_path_len: f32,
+    wipe_speed_mm_s: f32,
+) -> WipeRetractionLengths {
+    let before_factor = (retract_before_wipe_percent * 0.01).clamp(0.0, 1.0);
+    let after_factor = (retract_after_wipe_percent * 0.01)
+        .clamp(0.0, 1.0)
+        .min(1.0 - before_factor);
+    if retraction_length <= WIPE_EPSILON {
+        return WipeRetractionLengths {
+            before_wipe: 0.0,
+            during_wipe: 0.0,
+            after_wipe: 0.0,
+        };
+    }
+    let mut before_wipe = retraction_length * before_factor;
+    let after_wipe = retraction_length * after_factor;
+    let remaining = retraction_length - before_wipe - after_wipe;
+    if remaining <= WIPE_EPSILON {
+        return WipeRetractionLengths {
+            before_wipe,
+            during_wipe: 0.0,
+            after_wipe,
+        };
+    }
+    let wipe_speed_mm_s = wipe_speed_mm_s.max(10.0);
+    let during_cap = retract_speed_mm_s * wipe_path_len / wipe_speed_mm_s;
+    if during_cap <= WIPE_EPSILON {
+        return WipeRetractionLengths {
+            before_wipe,
+            during_wipe: 0.0,
+            after_wipe,
+        };
+    }
+    if during_cap >= remaining {
+        return WipeRetractionLengths {
+            before_wipe,
+            during_wipe: remaining,
+            after_wipe,
+        };
+    }
+    before_wipe += remaining - during_cap;
+    WipeRetractionLengths {
+        before_wipe,
+        during_wipe: during_cap,
+        after_wipe,
+    }
+}
+
+/// Reverse-retrace destinations over `points` (forward extrusion order) up to
+/// `wipe_distance` mm. Returns the polyline vertices after the current point;
+/// each successive vertex is one wipe `Move` destination.
+fn build_wipe_retrace(points: &[(f32, f32)], wipe_distance: f32) -> Vec<(f32, f32)> {
+    let mut out = Vec::new();
+    if points.len() < 2 || wipe_distance <= WIPE_EPSILON {
+        return out;
+    }
+    let mut remaining = wipe_distance;
+    let mut cursor = points[points.len() - 1];
+    for pair in points.windows(2).rev() {
+        let (ax, ay) = pair[0];
+        let (bx, by) = pair[1];
+        let seg_dx = bx - ax;
+        let seg_dy = by - ay;
+        let seg_len = (seg_dx * seg_dx + seg_dy * seg_dy).sqrt();
+        if seg_len <= WIPE_EPSILON {
+            continue;
+        }
+        let avail = ((cursor.0 - ax).powi(2) + (cursor.1 - ay).powi(2))
+            .sqrt()
+            .min(seg_len);
+        if avail <= WIPE_EPSILON {
+            continue;
+        }
+        if avail <= remaining + WIPE_EPSILON {
+            out.push((ax, ay));
+            remaining -= avail;
+            cursor = (ax, ay);
+            if remaining <= WIPE_EPSILON {
+                break;
+            }
+        } else {
+            let ux = (ax - cursor.0) / avail;
+            let uy = (ay - cursor.1) / avail;
+            out.push((cursor.0 + ux * remaining, cursor.1 + uy * remaining));
+            break;
+        }
+    }
+    out
+}
+
+/// XY length of an entity's attached `travel_moves` starting from the entity's
+/// last emitted XY point (`GCode::needs_retraction` travel-length gate).
+/// `None` when `start` is undefined or there are no attached travels.
+fn attached_travel_xy_length(start: (f32, f32), travels: &[&TravelMove]) -> f32 {
+    let mut current = start;
+    let mut total = 0.0_f32;
+    for tm in travels {
+        let mut next = current;
+        if let Some(x) = tm.x {
+            next.0 = x;
+        }
+        if let Some(y) = tm.y {
+            next.1 = y;
+        }
+        let dx = next.0 - current.0;
+        let dy = next.1 - current.1;
+        total += (dx * dx + dy * dy).sqrt();
+        current = next;
+    }
+    total
+}
+
+/// XY polyline length of a sequence of model-space points.
+fn polyline_xy_length(points: &[(f32, f32)]) -> f32 {
+    points
+        .windows(2)
+        .map(|pair| {
+            let dx = pair[1].0 - pair[0].0;
+            let dy = pair[1].1 - pair[0].1;
+            (dx * dx + dy * dy).sqrt()
+        })
+        .sum()
+}
+
 impl DefaultGCodeEmitter {
     /// Creates a new `DefaultGCodeEmitter` with the given slicer version.
     ///
@@ -937,9 +1116,7 @@ impl DefaultGCodeEmitter {
     /// else `default`.
     ///
     /// Completes the per-tool extension helper trio beside
-    /// [`Self::tool_extension_f32`] / [`Self::tool_extension_str`] for future
-    /// bool-valued host-runtime keys; no key in this packet reads it yet.
-    #[allow(dead_code)]
+    /// [`Self::tool_extension_f32`] / [`Self::tool_extension_str`].
     fn tool_extension_bool(&self, tool: u32, key: &str, default: bool) -> bool {
         fn boolean(value: &ConfigValue) -> Option<bool> {
             match value {
@@ -983,6 +1160,34 @@ impl DefaultGCodeEmitter {
         per_tool.unwrap_or_else(|| match self.resolved_config.extensions.get(key) {
             Some(ConfigValue::String(text)) => text.clone(),
             _ => default.to_string(),
+        })
+    }
+
+    /// Resolves a percent-magnitude config key for `tool`: the per-tool
+    /// overlay's `extensions[key]`, else the global `resolved_config.extensions`
+    /// entry, else `default`. Reads canonical `ConfigValue::Percent` as well as
+    /// raw `Float` / `Int` magnitudes.
+    fn tool_extension_percent(&self, tool: u32, key: &str, default: f32) -> f32 {
+        fn percent(value: &ConfigValue) -> Option<f32> {
+            match value {
+                ConfigValue::Percent(value) => Some(*value as f32),
+                ConfigValue::Float(value) => Some(*value as f32),
+                ConfigValue::Int(value) => Some(*value as f32),
+                ConfigValue::FloatOrPercent { value, .. } => Some(*value as f32),
+                _ => None,
+            }
+        }
+        let per_tool = self
+            .tool_configs
+            .get(&tool)
+            .and_then(|config| config.extensions.get(key))
+            .and_then(percent);
+        per_tool.unwrap_or_else(|| {
+            self.resolved_config
+                .extensions
+                .get(key)
+                .and_then(percent)
+                .unwrap_or(default)
         })
     }
 
@@ -1436,6 +1641,98 @@ impl DefaultGCodeEmitter {
     /// `0.0` disables the upper bound).
     fn retract_lift_below_for_tool(&self, tool: u32) -> f32 {
         self.tool_extension_f32(tool, "retract_lift_below", 0.0)
+    }
+
+    /// `retraction_minimum_travel` for `tool`, in mm (default canonical `2.0`).
+    fn retraction_minimum_travel_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "retraction_minimum_travel", 2.0)
+    }
+
+    /// `retract_when_changing_layer` for `tool` (default `false`).
+    fn retract_when_changing_layer_for_tool(&self, tool: u32) -> bool {
+        self.tool_extension_bool(tool, "retract_when_changing_layer", false)
+    }
+
+    /// `wipe` for `tool` (default `false`).
+    fn wipe_for_tool(&self, tool: u32) -> bool {
+        self.tool_extension_bool(tool, "wipe", false)
+    }
+
+    /// `wipe_distance` for `tool`, in mm (default canonical `1.0`).
+    fn wipe_distance_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "wipe_distance", 1.0)
+    }
+
+    /// `retract_before_wipe` for `tool`, in percent magnitude (default `100`).
+    fn retract_before_wipe_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_percent(tool, "retract_before_wipe", 100.0)
+    }
+
+    /// `retract_after_wipe` for `tool`, in percent magnitude (default `0`).
+    fn retract_after_wipe_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_percent(tool, "retract_after_wipe", 0.0)
+    }
+
+    /// `z_hop_types` for `tool`: parsed hop shape, default canonical `slope`;
+    /// unknown strings fail closed.
+    fn z_hop_type_for_tool(&self, tool: u32) -> Result<ZHopType, GCodeEmitError> {
+        let raw = self.tool_extension_str(tool, "z_hop_types", "slope");
+        parse_z_hop_type(&raw)
+    }
+
+    /// Fail-closed preflight for `z_hop_types`: validates the global value and
+    /// every per-tool override even when a stream has no Z-hop.
+    fn validate_z_hop_types(&self) -> Result<(), GCodeEmitError> {
+        self.z_hop_type_for_tool(0)?;
+        for &tool in self.tool_configs.keys() {
+            self.z_hop_type_for_tool(tool)?;
+        }
+        Ok(())
+    }
+
+    /// `travel_slope` for `tool`, in degrees (default canonical `3.0`).
+    fn travel_slope_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "travel_slope", 3.0)
+    }
+
+    /// `use_firmware_retraction` (whole-print `coBool`, default `false`).
+    fn firmware_retraction_enabled(&self) -> bool {
+        self.extension_bool("use_firmware_retraction", false)
+    }
+
+    /// Effective retract/unretract mode for `mode`: `use_firmware_retraction`
+    /// overrides every command to `Firmware`; otherwise the per-command
+    /// `path-optimization-default` mode passes through unchanged.
+    fn effective_retract_mode(&self, mode: slicer_ir::RetractMode) -> slicer_ir::RetractMode {
+        if self.firmware_retraction_enabled() {
+            slicer_ir::RetractMode::Firmware
+        } else {
+            mode
+        }
+    }
+
+    /// `z_offset` (whole-print `coFloat`, default `0.0`), added to every
+    /// emitted `Move` Z coordinate while `;Z:` comments stay unshifted.
+    fn z_offset(&self) -> f32 {
+        self.extension_f32("z_offset", 0.0)
+    }
+
+    /// `role_based_wipe_speed` hook (owned by packet 31): canonical
+    /// `PrintConfig` default `true`; reads the extension when present.
+    fn role_based_wipe_speed_enabled(&self) -> bool {
+        self.extension_bool("role_based_wipe_speed", true)
+    }
+
+    /// Effective wipe speed in mm/s (`Wipe::calculateWipeRetractionLengths` /
+    /// `Wipe::wipe`): current emitting role speed when `role_based_wipe_speed`
+    /// is true, else `FeedrateConfig::wipe_speed`, floored at `10.0` mm/s.
+    fn effective_wipe_speed_mm_s(&self, role: &ExtrusionRole) -> f32 {
+        let speed = if self.role_based_wipe_speed_enabled() {
+            self.role_base_speed_mm_per_s(role)
+        } else {
+            self.feedrate_config.wipe_speed
+        };
+        speed.max(10.0)
     }
 
     /// `retract_lift_enforce` for `tool`: parsed surface gate, default
@@ -2296,6 +2593,9 @@ impl DefaultGCodeEmitter {
         // Fail-closed preflight for `retract_lift_enforce` before any emission
         // (even a layer set with no Z-hop must reject an unknown surface gate).
         self.validate_retract_lift_enforce()?;
+        // Fail-closed preflight for `z_hop_types` (packet 23), even on a
+        // stream with no Z-hop.
+        self.validate_z_hop_types()?;
         // Print order, read once (packet 58).
         let print_sequence = self.resolved_print_sequence()?;
 
@@ -2751,7 +3051,7 @@ impl DefaultGCodeEmitter {
                 // must migrate this site with the two prime-tower sites; AC-7
                 // pins the serialized `F1800` so a forgetful 191 goes red.
                 speed: self.retraction_speed_for_tool(state.current_tool) * 60.0,
-                mode: slicer_ir::RetractMode::Gcode,
+                mode: self.effective_retract_mode(slicer_ir::RetractMode::Gcode),
             });
         } else {
             // Different tool: canonical `set_extruder(..., by_object = true)`.
@@ -2808,7 +3108,7 @@ impl DefaultGCodeEmitter {
         commands.push(GCodeCommand::Move {
             x: None,
             y: None,
-            z: Some(state.max_printed_z + self.z_hop_for_tool(next_first_tool)),
+            z: Some(state.max_printed_z + self.z_hop_for_tool(next_first_tool) + self.z_offset()),
             e: None,
             f: self.resolve_feedrate(&travel_role, 1.0),
             role: travel_role.clone(),
@@ -2960,6 +3260,12 @@ impl DefaultGCodeEmitter {
         // Last model-space XY emitted in this instance, used to place the
         // continuity move when a tool change changes the active XY offset.
         let mut last_unshifted_xy: Option<(f32, f32)> = None;
+        // Additive Z shift applied to every emitted `Move` Z coordinate
+        // (canonical `GCode::change_layer` / `_do_export` `z_offset`).
+        let z_offset = self.z_offset();
+        // Last extrusion path emitted in the current layer, used as the wipe
+        // retrace source (`Wipe::path`). Reset at each layer boundary.
+        let mut last_extrusion_path: Vec<(f32, f32)> = Vec::new();
 
         // Every tool that owns at least one entity in this instance, matching
         // canonical `m_writer.extruders()` as read by `GCode::process_layer`'s
@@ -3076,19 +3382,25 @@ impl DefaultGCodeEmitter {
             // Insert ;LAYER_CHANGE, ;Z:{z}, ;HEIGHT:{h} before the first command
             // Note: push bare text; serializer adds "; " prefix for regular comments.
             // Orca header lines are output via Raw so they go through verbatim.
-            let height_delta = if let Some(prev_z) = state.prev_layer_z {
+            let previous_layer_z = state.prev_layer_z;
+            let height_delta = if let Some(prev_z) = previous_layer_z {
                 layer_z - prev_z
             } else {
                 state.last_height_delta
             };
-            if state.prev_layer_z.is_some() {
+            if previous_layer_z.is_some() {
                 state.last_height_delta = height_delta;
             }
             state.prev_layer_z = Some(layer_z);
+            // Wipe retrace source is per-layer: a layer with no prior extrusion
+            // must emit no wipe move even when `wipe` is enabled.
+            last_extrusion_path.clear();
 
             commands.push(GCodeCommand::Raw {
                 text: ";LAYER_CHANGE".to_string(),
             });
+            // `;Z:` stays unshifted: canonical `layer_z` placeholder subtracts
+            // `z_offset`, while every emitted `Move` Z adds it.
             commands.push(GCodeCommand::Raw {
                 text: format!(";Z:{}", format_xyz(layer_z, self.gcode_xy_decimals)),
             });
@@ -3098,6 +3410,22 @@ impl DefaultGCodeEmitter {
                     format_xyz(height_delta, self.gcode_xy_decimals)
                 ),
             });
+
+            // Canonical `GCode::change_layer`: on a Z-changing layer transition
+            // (the `z_offset` added to both sides cancels), retract with the
+            // active tool's retraction length/speed when
+            // `retract_when_changing_layer` is enabled.
+            if let Some(prev_z) = previous_layer_z {
+                if layer_z != prev_z
+                    && self.retract_when_changing_layer_for_tool(state.current_tool)
+                {
+                    commands.push(GCodeCommand::Retract {
+                        length: self.retraction_length_for_tool(state.current_tool),
+                        speed: self.retraction_speed_for_tool(state.current_tool) * 60.0,
+                        mode: self.effective_retract_mode(slicer_ir::RetractMode::Gcode),
+                    });
+                }
+            }
 
             // Canonical `GCode::process_layer` first-layer junction deviation:
             // Marlin2 only, once on the first emitted layer, independent of the
@@ -3200,7 +3528,7 @@ impl DefaultGCodeEmitter {
                             // canonical toolchange length (`retract_for_toolchange`).
                             length: self.retract_length_toolchange_for_tool(state.current_tool),
                             speed: 2400.0,
-                            mode: slicer_ir::RetractMode::Gcode,
+                            mode: self.effective_retract_mode(slicer_ir::RetractMode::Gcode),
                         });
                     }
                     self.push_pre_toolchange_tower_travel(
@@ -3574,7 +3902,7 @@ impl DefaultGCodeEmitter {
                     commands.push(GCodeCommand::Move {
                         x: Some(point.x - offset_x),
                         y: Some(point.y - offset_y),
-                        z: Some(point.z),
+                        z: Some(point.z + z_offset),
                         // Emit E for any non-zero delta. Negative deltas (retracts) were
                         // previously dropped, which made wipe-tower's `generate_purge_paths`
                         // retract entity invisible in the live gcode stream.
@@ -3622,6 +3950,19 @@ impl DefaultGCodeEmitter {
                     }
                 }
 
+                // Remember this entity's emitted extrusion polyline as the
+                // layer's wipe retrace source (`Wipe::path`).
+                if kept_indices_buf.len() >= 2
+                    && !matches!(role, ExtrusionRole::Custom(name) if name == "Travel")
+                {
+                    last_extrusion_path.clear();
+                    last_extrusion_path.extend(
+                        kept_indices_buf
+                            .iter()
+                            .filter_map(|&i| points.get(i).map(|p| (p.x, p.y))),
+                    );
+                }
+
                 // Canonical `GCode::_extrude` tracks the last non-gap extrusion
                 // role (`m_last_notgapfill_extrusion_role`); `GapFill` and
                 // travel-only custom paths leave it unchanged.
@@ -3662,31 +4003,175 @@ impl DefaultGCodeEmitter {
                     self.emit_travel_acceleration(layer.global_layer_index, commands, state);
                 }
 
-                // 1. Retracts (before tool change and travel)
-                if let Some(retracts) = entity_retracts {
-                    for r in retracts.iter().filter(|r| !r.is_unretract) {
-                        commands.push(GCodeCommand::Retract {
-                            length: r.length,
-                            speed: retract_feedrate(r.speed),
-                            mode: r.mode,
-                        });
+                // Canonical `GCode::needs_retraction` minimum-travel gate:
+                // suppress this entity's retract/wipe/unretract pair when the
+                // attached travel XY length is below the threshold. No attached
+                // travel_moves means explicit retracts stay untouched.
+                let min_travel = self.retraction_minimum_travel_for_tool(lift_tool);
+                let entity_retract_suppressed = if min_travel > 0.0 {
+                    match (last_unshifted_xy, entity_travels) {
+                        (Some(start), Some(travels)) if !travels.is_empty() => {
+                            attached_travel_xy_length(start, travels.as_slice()) < min_travel
+                        }
+                        _ => false,
+                    }
+                } else {
+                    false
+                };
+
+                // 1. Retracts (before tool change and travel), with canonical
+                // `Wipe::calculateWipeRetractionLengths` split and wipe retrace
+                // moves when `wipe` is enabled for the active tool.
+                if !entity_retract_suppressed {
+                    if let Some(retracts) = entity_retracts {
+                        let active_tool = state.current_tool;
+                        let wipe_enabled = self.wipe_for_tool(active_tool);
+                        let wipe_distance = self.wipe_distance_for_tool(active_tool).max(0.0);
+                        let (offset_x, offset_y) = self.extruder_offset_for_tool(active_tool);
+                        let wipe_speed = self.effective_wipe_speed_mm_s(role);
+                        let firmware = self.firmware_retraction_enabled();
+                        for r in retracts.iter().filter(|r| !r.is_unretract) {
+                            let mode = self.effective_retract_mode(r.mode);
+                            let path_len = polyline_xy_length(&last_extrusion_path);
+                            let wipe_path_len = path_len.min(wipe_distance);
+                            let retrace = if wipe_enabled
+                                && wipe_distance > 0.0
+                                && last_extrusion_path.len() >= 2
+                                && wipe_path_len > WIPE_EPSILON
+                            {
+                                build_wipe_retrace(&last_extrusion_path, wipe_distance)
+                            } else {
+                                Vec::new()
+                            };
+                            if retrace.is_empty() {
+                                commands.push(GCodeCommand::Retract {
+                                    length: r.length,
+                                    speed: retract_feedrate(r.speed),
+                                    mode,
+                                });
+                                continue;
+                            }
+                            let split = calculate_wipe_retraction_lengths(
+                                r.length,
+                                self.retract_before_wipe_for_tool(active_tool),
+                                self.retract_after_wipe_for_tool(active_tool),
+                                r.speed,
+                                wipe_path_len,
+                                wipe_speed,
+                            );
+                            let emit_before = split.before_wipe > WIPE_EPSILON;
+                            if emit_before {
+                                commands.push(GCodeCommand::Retract {
+                                    length: split.before_wipe,
+                                    speed: retract_feedrate(r.speed),
+                                    mode,
+                                });
+                            }
+                            // The serializer's E accumulator is debited only by
+                            // Gcode-mode retract commands.
+                            let pre_acc =
+                                if emit_before && matches!(mode, slicer_ir::RetractMode::Gcode) {
+                                    split.before_wipe
+                                } else {
+                                    0.0
+                                };
+                            let mut cumulative_during = 0.0_f32;
+                            let mut prev = last_extrusion_path[last_extrusion_path.len() - 1];
+                            for dest in &retrace {
+                                let seg_dx = dest.0 - prev.0;
+                                let seg_dy = dest.1 - prev.1;
+                                let seg_len = (seg_dx * seg_dx + seg_dy * seg_dy).sqrt();
+                                prev = *dest;
+                                let seg_during = if split.during_wipe > WIPE_EPSILON
+                                    && wipe_path_len > WIPE_EPSILON
+                                {
+                                    split.during_wipe * seg_len / wipe_path_len
+                                } else {
+                                    0.0
+                                };
+                                cumulative_during += seg_during;
+                                let e = if split.during_wipe > WIPE_EPSILON {
+                                    Some(state.e_position - pre_acc - cumulative_during)
+                                } else {
+                                    None
+                                };
+                                commands.push(GCodeCommand::Move {
+                                    x: Some(dest.0 - offset_x),
+                                    y: Some(dest.1 - offset_y),
+                                    z: None,
+                                    e,
+                                    f: Some(wipe_speed * 60.0),
+                                    role: ExtrusionRole::Custom("Wipe".to_string()),
+                                });
+                            }
+                            if firmware && split.during_wipe > WIPE_EPSILON {
+                                // Firmware retract/unretract leave the serializer
+                                // E accumulator untouched, so absorb the
+                                // during-wipe E delta into the emitter cursor.
+                                state.e_position -= split.during_wipe;
+                            }
+                            if split.after_wipe > WIPE_EPSILON {
+                                commands.push(GCodeCommand::Retract {
+                                    length: split.after_wipe,
+                                    speed: retract_feedrate(r.speed),
+                                    mode,
+                                });
+                            }
+                            // Canonical `Wipe::wipe` resets the stored path after
+                            // wiping so a second retract in the same entity does
+                            // not repeat it.
+                            last_extrusion_path.clear();
+                        }
                     }
                 }
-                // 2. Z-hop up (before travel)
+                // 2. Z-hop up (before travel): canonical `GCodeWriter::travel_to_xyz`
+                // vertical / slope-lift shapes selected by `z_hop_types`.
                 if lift_this_entity {
                     if let Some(zh) = entity_z_hop {
-                        let hop_z = layer_z + zh.hop_height;
-                        commands.push(GCodeCommand::Move {
-                            x: None,
-                            y: None,
-                            z: Some(hop_z),
-                            e: None,
-                            f: self.resolve_feedrate(
-                                &ExtrusionRole::Custom("Travel".to_string()),
-                                1.0,
-                            ),
-                            role: ExtrusionRole::Custom("Travel".to_string()),
-                        });
+                        let hop_z = layer_z + zh.hop_height + z_offset;
+                        let travel_role = ExtrusionRole::Custom("Travel".to_string());
+                        let travel_f = self.resolve_feedrate(&travel_role, 1.0);
+                        let hop_type = self.z_hop_type_for_tool(lift_tool)?;
+                        let dz = zh.hop_height;
+                        let slope_rad = self.travel_slope_for_tool(lift_tool).to_radians();
+                        let travel_delta = entity_travels
+                            .and_then(|travels| travels.first())
+                            .and_then(|tm| {
+                                let (sx, sy) = last_unshifted_xy?;
+                                let tx = tm.x.unwrap_or(sx);
+                                let ty = tm.y.unwrap_or(sy);
+                                Some((tx - sx, ty - sy))
+                            });
+                        let (dx, dy) = travel_delta.unwrap_or((0.0, 0.0));
+                        let d_xy = (dx * dx + dy * dy).sqrt();
+                        let slope_allowed = matches!(hop_type, ZHopType::Slope | ZHopType::Auto)
+                            && d_xy > 0.0
+                            && slope_rad > 0.0
+                            && dz.atan2(d_xy) < slope_rad;
+                        if slope_allowed {
+                            let extent = dz / slope_rad.tan();
+                            let dir_x = dx / d_xy;
+                            let dir_y = dy / d_xy;
+                            let (sx, sy) = last_unshifted_xy.unwrap_or((0.0, 0.0));
+                            let (offset_x, offset_y) = self.extruder_offset_for_tool(lift_tool);
+                            commands.push(GCodeCommand::Move {
+                                x: Some(sx + dir_x * extent - offset_x),
+                                y: Some(sy + dir_y * extent - offset_y),
+                                z: Some(hop_z),
+                                e: None,
+                                f: travel_f,
+                                role: travel_role,
+                            });
+                        } else {
+                            commands.push(GCodeCommand::Move {
+                                x: None,
+                                y: None,
+                                z: Some(hop_z),
+                                e: None,
+                                f: travel_f,
+                                role: travel_role,
+                            });
+                        }
                     }
                 }
                 // 3. Travel moves (before tool change)
@@ -3807,7 +4292,7 @@ impl DefaultGCodeEmitter {
                             // canonical toolchange length (`retract_for_toolchange`).
                             length: self.retract_length_toolchange_for_tool(tc.from_tool),
                             speed: 2400.0,
-                            mode: slicer_ir::RetractMode::Gcode,
+                            mode: self.effective_retract_mode(slicer_ir::RetractMode::Gcode),
                         });
                     }
 
@@ -3890,32 +4375,35 @@ impl DefaultGCodeEmitter {
                     commands.push(GCodeCommand::Move {
                         x: None,
                         y: None,
-                        z: Some(layer_z),
+                        z: Some(layer_z + z_offset),
                         e: None,
                         f: self.resolve_feedrate(&ExtrusionRole::Custom("Travel".to_string()), 1.0),
                         role: ExtrusionRole::Custom("Travel".to_string()),
                     });
                 }
                 // 7. Unretracts (after tool change, before next entity)
-                if let Some(retracts) = entity_retracts {
-                    for r in retracts.iter().filter(|r| r.is_unretract) {
-                        let restart_extra = if state.pending_toolchange_restart {
-                            state.pending_toolchange_restart = false;
-                            self.retract_restart_extra_toolchange_for_tool(state.current_tool)
-                        } else {
-                            self.retract_restart_extra_for_tool(state.current_tool)
-                        };
-                        let speed = match r.mode {
-                            slicer_ir::RetractMode::Gcode => {
-                                self.deretraction_feedrate(state.current_tool, r.speed)
-                            }
-                            slicer_ir::RetractMode::Firmware => retract_feedrate(r.speed),
-                        };
-                        commands.push(GCodeCommand::Unretract {
-                            length: r.length + restart_extra,
-                            speed,
-                            mode: r.mode,
-                        });
+                if !entity_retract_suppressed {
+                    if let Some(retracts) = entity_retracts {
+                        for r in retracts.iter().filter(|r| r.is_unretract) {
+                            let restart_extra = if state.pending_toolchange_restart {
+                                state.pending_toolchange_restart = false;
+                                self.retract_restart_extra_toolchange_for_tool(state.current_tool)
+                            } else {
+                                self.retract_restart_extra_for_tool(state.current_tool)
+                            };
+                            let mode = self.effective_retract_mode(r.mode);
+                            let speed = match mode {
+                                slicer_ir::RetractMode::Gcode => {
+                                    self.deretraction_feedrate(state.current_tool, r.speed)
+                                }
+                                slicer_ir::RetractMode::Firmware => retract_feedrate(r.speed),
+                            };
+                            commands.push(GCodeCommand::Unretract {
+                                length: r.length + restart_extra,
+                                speed,
+                                mode,
+                            });
+                        }
                     }
                 }
             }
