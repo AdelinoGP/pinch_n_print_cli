@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use web_time::Instant;
 
 use slicer_ir::{ModuleId, StageId};
 
@@ -99,8 +99,8 @@ pub enum ProgressTier {
 
 /// Unix epoch time in milliseconds (0 if the clock is before the epoch).
 pub(crate) fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
@@ -506,7 +506,7 @@ mod tests {
         // return the worker's own measured interval. Both bounds are measured
         // production work, never a fabricated timestamp or a sleep.
         let worker = std::thread::spawn(|| {
-            let start = std::time::Instant::now();
+            let start = web_time::Instant::now();
             let mut values: Vec<u64> = (0..100_000u64)
                 .map(|i| i.wrapping_mul(6364136223846793005))
                 .collect();

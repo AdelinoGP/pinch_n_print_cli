@@ -7,6 +7,10 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-top-surface-ironing = { path = ".." }
+top-surface-ironing = { path = "..", default-features = false }
 
 [workspace]
+
+[features]
+default = []
+wasm-guest = ["top-surface-ironing/wasm-guest"]

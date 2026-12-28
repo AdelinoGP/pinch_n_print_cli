@@ -3023,8 +3023,7 @@ mod tests {
 
     #[test]
     fn simplify_and_prune_indices_matches_legacy_helpers() {
-        use slicer_helpers::{drop_short_segments_mm, simplify_polyline_mm};
-        use slicer_ir::Point3WithWidth;
+        use slicer_ir::{drop_short_segments_mm, simplify_polyline_mm, Point3WithWidth};
 
         let pts: Vec<Point3WithWidth> = vec![
             (0.0, 0.0),

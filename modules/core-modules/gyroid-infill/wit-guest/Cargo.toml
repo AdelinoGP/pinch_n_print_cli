@@ -7,6 +7,10 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-gyroid-infill = { path = ".." }
+gyroid-infill = { path = "..", default-features = false }
 
 [workspace]
+
+[features]
+default = []
+wasm-guest = ["gyroid-infill/wasm-guest"]

@@ -942,6 +942,7 @@ pub fn load_modules_from_roots_with_integrated(
     let mut seen_ids: std::collections::HashMap<ModuleId, ModuleProvenance> =
         std::collections::HashMap::new();
 
+    #[cfg(not(target_arch = "wasm32"))]
     for root in search_roots {
         let manifest_paths = match discover_manifest_paths(root) {
             Ok(paths) => paths,
@@ -1000,6 +1001,17 @@ pub fn load_modules_from_roots_with_integrated(
             report.diagnostics.extend(result.diagnostics);
             report.modules.push(result.module);
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    if !search_roots.is_empty() {
+        return Err(LoadError {
+            path: search_roots[0].clone(),
+            field: None,
+            kind: LoadErrorKind::Io,
+            message: "external module directories are unavailable in the integrated wasm transport"
+                .to_owned(),
+        });
     }
 
     // Tier 5: integrated modules registered from embedded manifest TOML.

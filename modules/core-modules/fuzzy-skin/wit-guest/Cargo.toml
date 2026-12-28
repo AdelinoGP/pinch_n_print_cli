@@ -7,6 +7,10 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-fuzzy-skin = { path = ".." }
+fuzzy-skin = { path = "..", default-features = false }
 
 [workspace]
+
+[features]
+default = []
+wasm-guest = ["fuzzy-skin/wasm-guest"]

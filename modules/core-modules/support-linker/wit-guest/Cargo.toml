@@ -7,6 +7,10 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-support-linker = { path = ".." }
+support-linker = { path = "..", default-features = false }
 
 [workspace]
+
+[features]
+default = []
+wasm-guest = ["support-linker/wasm-guest"]

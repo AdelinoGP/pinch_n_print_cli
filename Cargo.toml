@@ -17,6 +17,7 @@ members = [
     "crates/slicer-model-io",
     "crates/slicer-wasm-host",
     "crates/slicer-integrated-modules",
+    "crates/pnp-wasm",
     "crates/pnp-cli-locator",
     "crates/slicer-scad",
     "modules/core-modules/layer-planner-default",

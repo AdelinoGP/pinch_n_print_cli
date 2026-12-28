@@ -4,8 +4,6 @@
 //! by the WASM transport.  Consequently validation, origin bucketing, and IR
 //! conversion remain single-sourced in `out.rs`.
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use std::collections::HashMap;
 
 use slicer_ir::SupportPlanIR;

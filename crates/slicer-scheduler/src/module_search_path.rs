@@ -37,7 +37,10 @@ pub const DEBUG_ENV: &str = "SLICER_DEBUG_PATHS";
 /// paths that do not exist yet). The first occurrence wins; later
 /// duplicates are dropped silently.
 pub fn assemble_search_roots(cli_dirs: &[PathBuf], no_default_paths: bool) -> Vec<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
     let env_value = std::env::var(SLICER_MODULE_PATH_ENV).ok();
+    #[cfg(target_arch = "wasm32")]
+    let env_value: Option<String> = None;
     assemble_search_roots_with(cli_dirs, env_value.as_deref(), no_default_paths)
 }
 
@@ -50,6 +53,8 @@ pub fn assemble_search_roots_with(
     env_value: Option<&str>,
     no_default_paths: bool,
 ) -> Vec<PathBuf> {
+    #[cfg(target_arch = "wasm32")]
+    let _ = no_default_paths;
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     candidates.extend(cli_dirs.iter().cloned());
@@ -62,6 +67,7 @@ pub fn assemble_search_roots_with(
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     if !no_default_paths {
         if let Some(p) = platform_config_modules_dir() {
             if p.is_dir() {
@@ -84,6 +90,7 @@ pub fn assemble_search_roots_with(
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     if std::env::var(DEBUG_ENV).is_ok() {
         eprintln!("pnp_cli: module search roots ({}):", result.len());
         for (idx, p) in result.iter().enumerate() {
@@ -94,16 +101,24 @@ pub fn assemble_search_roots_with(
     result
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn canonicalize_for_dedup(p: &Path) -> PathBuf {
     std::fs::canonicalize(p)
         .or_else(|_| std::path::absolute(p))
         .unwrap_or_else(|_| p.to_path_buf())
 }
 
+#[cfg(target_arch = "wasm32")]
+fn canonicalize_for_dedup(p: &Path) -> PathBuf {
+    p.to_path_buf()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn platform_config_modules_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "modular-slicer").map(|d| d.config_dir().join("modules"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn executable_modules_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     exe.parent().map(|p| p.join("modules"))

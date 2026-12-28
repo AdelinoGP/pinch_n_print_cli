@@ -8,8 +8,13 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 wit-bindgen = "0.60.0"
-slicer-sdk = { path = "../../../slicer-sdk" }
+slicer-sdk = { path = "../../../slicer-sdk", default-features = false }
 slicer-ir = { path = "../../../slicer-ir" }
 slicer-schema = { path = "../../../slicer-schema" }
 serde_json = "1"
 lightning-feasibility-kernel = { path = "../../../../modules/core-modules/lightning-infill/feasibility-kernel" }
+
+[features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+wasm-guest = ["slicer-sdk/wasm-guest"]

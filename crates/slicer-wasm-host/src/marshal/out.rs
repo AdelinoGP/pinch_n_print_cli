@@ -21,16 +21,16 @@ use crate::marshal::origin::{MarshalError, OriginBucket, OriginId};
 /// Lift an anchored event collection from the WIT representation without
 /// scaling its canonical integer geometry coordinates.
 pub fn convert_anchored_events(
-    collection: &crate::host::layer_anchored_events::slicer::ir_handles::ir_handles::OrderedEventCollection,
+    collection: &crate::host::layer_perimeters::slicer::ir_handles::ir_handles::OrderedEventCollection,
 ) -> Result<slicer_ir::OrderedEventCollection, String> {
     let events = collection
         .events
         .iter()
         .map(|event| {
             let geometry = match event.geometry {
-                crate::host::layer_anchored_events::slicer::ir_handles::ir_handles::AnchoredGeometryContract::Planar(z) =>
+                crate::host::layer_perimeters::slicer::ir_handles::ir_handles::AnchoredGeometryContract::Planar(z) =>
                     slicer_ir::AnchoredGeometryContract::Planar { z },
-                crate::host::layer_anchored_events::slicer::ir_handles::ir_handles::AnchoredGeometryContract::ZSpanning((min_z, max_z)) =>
+                crate::host::layer_perimeters::slicer::ir_handles::ir_handles::AnchoredGeometryContract::ZSpanning((min_z, max_z)) =>
                     slicer_ir::AnchoredGeometryContract::ZSpanning { min_z, max_z },
             };
             let entity = slicer_ir::AnchoredEntity {
@@ -66,7 +66,7 @@ pub fn convert_anchored_events(
 }
 
 fn convert_anchored_point(
-    point: &crate::host::layer_anchored_events::slicer::types::geometry::Point3WithWidth,
+    point: &crate::host::layer_perimeters::slicer::types::geometry::Point3WithWidth,
     index: usize,
 ) -> Result<slicer_ir::Point3WithWidth, String> {
     let point = crate::marshal::leaf::convert_point(point, index)?;
@@ -125,7 +125,7 @@ pub fn validate_anchored_entity_geometry(entity: &slicer_ir::AnchoredEntity) -> 
 #[cfg(test)]
 mod anchored_events_tests {
     use super::*;
-    use crate::host::layer_anchored_events::slicer::ir_handles::ir_handles as wit;
+    use crate::host::layer_perimeters::slicer::ir_handles::ir_handles as wit;
 
     fn wit_entity(geometry: wit::AnchoredGeometryContract) -> wit::AnchoredEntity {
         // exhaustive: test-only WIT fixture intentionally names every contract field

@@ -36,9 +36,11 @@ pub use repair::{RepairError, RepairResult, RepairStats, RepairWarning, MAX_REPA
 
 // Re-export public functions.
 pub use decimate::decimate;
-pub use decimate::{drop_short_segments_mm, simplify_polyline_mm};
+// Kept as compatibility re-exports; the pure-Rust implementations live in
+// `slicer-ir` so G-code and wasm hosts do not need the meshopt C++ FFI stack.
 pub use import::step::{import_step, import_step_with_options, merge_step_meshes};
 pub use repair::repair;
+pub use slicer_ir::{drop_short_segments_mm, simplify_polyline_mm};
 pub use split::split_connected_components;
 
 #[cfg(test)]

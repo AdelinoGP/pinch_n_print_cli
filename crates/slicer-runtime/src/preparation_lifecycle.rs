@@ -626,7 +626,7 @@ impl PrintPreparationScope {
                 None,
             )
             .map_err(error)?;
-            let started = self.instrumented.then(std::time::Instant::now);
+            let started = self.instrumented.then(web_time::Instant::now);
             let committed = committed.as_mut().expect("eligible committed inputs");
             let inputs = Arc::clone(&committed.inputs);
             let selection = committed
@@ -1044,7 +1044,7 @@ struct ConsumptionObservation<'a> {
     observer: Option<&'a dyn PreparationLifecycleObserver>,
     record: PreparationLifecycleRecord,
     failed: bool,
-    started: Option<std::time::Instant>,
+    started: Option<web_time::Instant>,
 }
 
 impl Drop for ConsumptionObservation<'_> {
@@ -1177,7 +1177,7 @@ impl LayerStageRunner for PreparedLayerStageRunner {
                 failure: None,
             },
             failed: true,
-            started: self.lifecycle.instrumented.then(std::time::Instant::now),
+            started: self.lifecycle.instrumented.then(web_time::Instant::now),
         };
         let fail = |message: String| LayerStageError::FatalModule {
             stage_id: stage_id.clone(),

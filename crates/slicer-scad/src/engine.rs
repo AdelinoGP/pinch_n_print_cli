@@ -64,8 +64,19 @@ pub(crate) const ENGINE_NAME: &str = "openrscad";
 /// Vendored upstream OpenRSCAD version echoed in [`ScadInspectionEngine`].
 pub(crate) const ENGINE_VERSION: &str = "0.14.2";
 
-/// The native backend selected for this target.
+/// The geometry backend selected for this target. Native builds use the C++
+/// Manifold kernel; `wasm32` builds use the pure-Rust Manifold kernel, which
+/// is the only one available without native C++ toolchains.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const ENGINE_BACKEND: &str = "manifold_cpp";
+/// The geometry backend selected for this target (`wasm32` pure-Rust kernel).
+#[cfg(target_arch = "wasm32")]
+pub(crate) const ENGINE_BACKEND: &str = "manifold_rust";
+
+#[cfg(not(target_arch = "wasm32"))]
+type SelectedKernel = openrscad_geom::ManifoldKernel;
+#[cfg(target_arch = "wasm32")]
+type SelectedKernel = openrscad_geom::RustManifoldKernel;
 
 /// Identity of the compiled engine.
 pub(crate) fn engine_info() -> ScadEngineInfo {
@@ -347,30 +358,41 @@ pub(crate) fn evaluate(
         ));
     }
 
-    let stack_bytes = options.limits.worker_stack_bytes;
-    let source_owned = source.clone();
-    let options_owned = options.clone();
-    let label = source.label.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let stack_bytes = options.limits.worker_stack_bytes;
+        let source_owned = source.clone();
+        let options_owned = options.clone();
+        let label = source.label.clone();
 
-    let handle = std::thread::Builder::new()
-        .name("scad-eval".to_string())
-        .stack_size(stack_bytes)
-        .spawn(move || evaluate_on_worker(&source_owned, &options_owned))
-        .map_err(|e| {
-            ScadError::new(
+        let handle = std::thread::Builder::new()
+            .name("scad-eval".to_string())
+            .stack_size(stack_bytes)
+            .spawn(move || evaluate_on_worker(&source_owned, &options_owned))
+            .map_err(|e| {
+                ScadError::new(
+                    ScadErrorKind::WorkerFailure,
+                    &label,
+                    format!("could not start the evaluation worker: {e}"),
+                )
+            })?;
+
+        match handle.join() {
+            Ok(result) => result,
+            Err(_) => Err(ScadError::new(
                 ScadErrorKind::WorkerFailure,
                 &label,
-                format!("could not start the evaluation worker: {e}"),
-            )
-        })?;
+                "the evaluation worker panicked; no geometry was returned",
+            )),
+        }
+    }
 
-    match handle.join() {
-        Ok(result) => result,
-        Err(_) => Err(ScadError::new(
-            ScadErrorKind::WorkerFailure,
-            &label,
-            "the evaluation worker panicked; no geometry was returned",
-        )),
+    // Browser workers are owned by the transport adapter. Evaluate inline on
+    // wasm32 rather than requiring std::thread::Builder (which is unavailable
+    // without a native thread implementation).
+    #[cfg(target_arch = "wasm32")]
+    {
+        evaluate_on_worker(source, options)
     }
 }
 
@@ -804,7 +826,7 @@ fn render_contours(
     label: &str,
     gathered: &mut Vec<ScadDiagnostic>,
 ) -> Result<ScadGeometry, ScadError> {
-    let kernel = openrscad_geom::ManifoldKernel::new();
+    let kernel = SelectedKernel::new();
     let mut cache = openrscad_geom::GeomCache::new();
     let (contours, diagnostics) =
         match openrscad_geom::render_contours_cached_diag(node, &kernel, &mut cache) {
@@ -844,7 +866,7 @@ fn render_mesh(
     label: &str,
     gathered: &mut Vec<ScadDiagnostic>,
 ) -> Result<ScadGeometry, ScadError> {
-    let kernel = openrscad_geom::ManifoldKernel::new();
+    let kernel = SelectedKernel::new();
     let mut cache = openrscad_geom::GeomCache::new();
     let (mesh, diagnostics) = match openrscad_geom::render_cached_diag(node, &kernel, &mut cache) {
         Ok(result) => result,
@@ -1578,6 +1600,7 @@ make_box();
             inspect_parameters(&source, &ScadLimits::default()).expect("inspect succeeds");
         assert_eq!(inspected.engine.name, "openrscad");
         assert_eq!(inspected.engine.version, "0.14.2");
+        #[cfg(not(target_arch = "wasm32"))]
         assert_eq!(inspected.engine.backend, "manifold_cpp");
         assert!(inspected.diagnostics.is_empty());
 

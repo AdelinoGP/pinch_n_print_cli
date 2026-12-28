@@ -142,7 +142,7 @@ where
 /// Offset several independent polygon sets in one host call.
 #[must_use]
 pub fn offset_polygons_batch(requests: &[OffsetRequest]) -> Vec<Vec<ExPolygon>> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         requests
             .iter()
@@ -163,7 +163,7 @@ pub fn offset_polygons_batch(requests: &[OffsetRequest]) -> Vec<Vec<ExPolygon>> 
             })
             .collect()
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         use wit::slicer::common::host_services as svc;
         let wit_requests: Vec<svc::OffsetRequest> = requests
@@ -186,7 +186,7 @@ pub fn offset_polygons_batch(requests: &[OffsetRequest]) -> Vec<Vec<ExPolygon>> 
 /// Clip several independent subject/clip pairs in one host call.
 #[must_use]
 pub fn clip_polygons_batch(requests: &[ClipRequest]) -> Vec<Vec<ExPolygon>> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         requests
             .iter()
@@ -202,7 +202,7 @@ pub fn clip_polygons_batch(requests: &[ClipRequest]) -> Vec<Vec<ExPolygon>> {
             })
             .collect()
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         use wit::slicer::common::host_services as svc;
         let wit_requests: Vec<svc::ClipRequest> = requests
@@ -223,14 +223,14 @@ pub fn clip_polygons_batch(requests: &[ClipRequest]) -> Vec<Vec<ExPolygon>> {
 /// Simplify several polygons in one host call.
 #[must_use]
 pub fn simplify_polygon_batch(requests: &[SimplifyRequest]) -> Vec<Polygon> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         requests
             .iter()
             .map(|r| crate::host::simplify_polygon(&r.polygon, r.tolerance_mm))
             .collect()
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         use wit::slicer::common::host_services as svc;
         let wit_requests: Vec<svc::SimplifyRequest> = requests
@@ -250,14 +250,14 @@ pub fn simplify_polygon_batch(requests: &[SimplifyRequest]) -> Vec<Polygon> {
 /// Cast several downward rays in one host call.
 #[must_use]
 pub fn raycast_z_down_batch(requests: &[RaycastRequest]) -> Vec<Option<f32>> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         requests
             .iter()
             .map(|r| crate::host::raycast_z_down(&r.object_id, r.x, r.y, r.start_z))
             .collect()
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         use wit::slicer::common::host_services as svc;
         let wit_requests: Vec<svc::RaycastRequest> = requests
@@ -276,14 +276,14 @@ pub fn raycast_z_down_batch(requests: &[RaycastRequest]) -> Vec<Option<f32>> {
 /// Query several surface normals in one host call.
 #[must_use]
 pub fn surface_normal_at_batch(requests: &[SurfaceNormalRequest]) -> Vec<Option<Point3>> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         requests
             .iter()
             .map(|r| crate::host::surface_normal_at(&r.object_id, r.x, r.y, r.z))
             .collect()
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         use wit::slicer::common::host_services as svc;
         let wit_requests: Vec<svc::SurfaceNormalRequest> = requests
@@ -317,7 +317,7 @@ pub fn surface_normal_at_batch(requests: &[SurfaceNormalRequest]) -> Vec<Option<
 /// `crates/slicer-schema/wit/deps/common.wit`** — `cargo xtask build-guests`
 /// verifies each built component's embedded WIT against canonical, so drift
 /// surfaces as a build failure rather than a linker error.
-#[cfg(target_arch = "wasm32")]
+#[cfg(feature = "wasm-guest")]
 mod wit {
     ::wit_bindgen::generate!({
         inline: r#"
@@ -424,7 +424,7 @@ world sdk-batch {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, not(feature = "wasm-guest")))]
 mod tests {
     use super::*;
     use slicer_ir::Point2;

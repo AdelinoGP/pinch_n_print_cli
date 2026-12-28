@@ -6,7 +6,8 @@ authors.workspace = true
 description = "Arachne variable-width perimeter generator skeleton implementing LayerModule for Layer::Perimeters stage (M2 foundations, P110)"
 
 [dependencies]
-slicer-sdk = { path = "../../../crates/slicer-sdk" }
+slicer-sdk = { path = "../../../crates/slicer-sdk", default-features = false }
+wit-bindgen = { workspace = true, optional = true }
 slicer-schema = { path = "../../../crates/slicer-schema" }
 slicer-ir = { path = "../../../crates/slicer-ir" }
 slicer-core = { path = "../../../crates/slicer-core", default-features = false }
@@ -17,10 +18,11 @@ slicer-core = { path = "../../../crates/slicer-core", default-features = false }
 # wit-bindgen is only pulled into the dependency graph when compiling
 # this crate for the `wasm32-unknown-unknown` target via the companion
 # `wit-guest/` subcrate.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen.workspace = true
 
 [features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+wasm-guest = ["dep:wit-bindgen", "slicer-sdk/wasm-guest"]
 # Empty selection feature (default off). It gates the crate-internal
 # `src/property_tests.rs` unit-test module that exercises this module's private
 # Arachne kernels. It never enters a production or guest graph: the module is

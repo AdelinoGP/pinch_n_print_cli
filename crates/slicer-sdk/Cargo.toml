@@ -13,11 +13,10 @@ serde_json = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
 slicer-ir = { path = "../slicer-ir" }
 slicer-core = { path = "../slicer-core" }
+wit-bindgen = { workspace = true, optional = true }
 slicer-macros = { path = "../slicer-macros" }
 slicer-schema = { path = "../slicer-schema" }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-slicer-core = { path = "../slicer-core", features = ["host-algos"] }
 # The optional native SCAD engine edge. It is reachable only through the
 # `property_testing_scad` feature: a default build, a `test` build and a
 # property-only build must never compile the engine, its C++ kernel or its font
@@ -25,9 +24,14 @@ slicer-core = { path = "../slicer-core", features = ["host-algos"] }
 slicer-scad = { path = "../slicer-scad", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen.workspace = true
+# Browser-host clock only. Optional so wasm-guest builds (which compile for
+# wasm32-unknown-unknown too) never link web-time's wasm-bindgen JS imports.
+web-time = { version = "1.1", optional = true }
 
 [features]
+default = ["native-host"]
+native-host = ["slicer-core/host-algos", "dep:web-time"]
+wasm-guest = ["dep:wit-bindgen", "slicer-macros/wasm-guest"]
 test = []
 property_testing = ["test", "dep:proptest", "dep:serde_json", "dep:num-bigint", "dep:num-rational"]
 # Native-only scripted SCAD properties. Enables the adapter and its engine; it

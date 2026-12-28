@@ -241,7 +241,7 @@ impl PropertyRun {
             &context.source_state_digest,
             &context.cargo_target_dir,
         );
-        #[cfg(all(feature = "property_testing_scad", not(target_arch = "wasm32")))]
+        #[cfg(all(feature = "property_testing_scad", not(feature = "wasm-guest")))]
         crate::test_support::property_testing::scripted::set_attempt_root(
             Some(std::path::PathBuf::from(&context.artifact_dir)),
             Some(context.generator_version),
@@ -283,7 +283,7 @@ impl PropertyRun {
         let verbose =
             std::env::var_os("PROPTEST_VERBOSE").map(|v| v.to_string_lossy().into_owned());
         let mut details = RunDetails::default();
-        #[cfg(all(feature = "property_testing_scad", not(target_arch = "wasm32")))]
+        #[cfg(all(feature = "property_testing_scad", not(feature = "wasm-guest")))]
         if !worker {
             crate::test_support::property_testing::scripted::reset_generator_telemetry();
         }
@@ -474,7 +474,7 @@ impl PropertyRun {
         }
         // A fatal scripted generator/adapter/artifact error outside any callback
         // must fail the run even though Proptest only saw a strategy value.
-        #[cfg(all(feature = "property_testing_scad", not(target_arch = "wasm32")))]
+        #[cfg(all(feature = "property_testing_scad", not(feature = "wasm-guest")))]
         if let Some(fault) =
             crate::test_support::property_testing::scripted::take_generator_fault()
         {
@@ -761,7 +761,7 @@ fn is_process_failure(message: &str) -> bool {
 /// `Null` means "no scripted generator took part in this run"; Proptest 1.11
 /// does not expose whether a purely Proptest shrink reached a limit.
 fn shrink_state() -> Value {
-    #[cfg(all(feature = "property_testing_scad", not(target_arch = "wasm32")))]
+    #[cfg(all(feature = "property_testing_scad", not(feature = "wasm-guest")))]
     {
         if let Some(completed) =
             crate::test_support::property_testing::scripted::last_shrink_completed()

@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet -p xtask --"
+
+# `cpp_map` (used by boostvoronoi) samples rand::rng(). Getrandom 0.3
+# requires both its wasm_js feature and this backend selection on wasm32.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "getrandom_backend=\"wasm_js\""]

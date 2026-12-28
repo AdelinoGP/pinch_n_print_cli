@@ -6,10 +6,14 @@ edition = "2021"
 [workspace]
 
 [dependencies]
-fan-mover = { path = ".." }
+fan-mover = { path = "..", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wit-bindgen = "0.60.0"
 
 [lib]
 crate-type = ["cdylib"]
+
+[features]
+default = []
+wasm-guest = ["fan-mover/wasm-guest"]

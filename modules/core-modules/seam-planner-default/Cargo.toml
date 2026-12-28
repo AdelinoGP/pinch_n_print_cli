@@ -6,6 +6,9 @@ authors.workspace = true
 description = "Default seam planner implementing PrepassModule for SeamPlanning stage"
 
 [features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+wasm-guest = ["dep:wit-bindgen", "slicer-sdk/wasm-guest"]
 # Empty selection feature (default off); gates the crate-internal
 # src/property_tests.rs unit-test module. Never enters a production or
 # guest graph: also #[cfg(test)]-gated, and the property engine is a
@@ -16,7 +19,8 @@ property_testing = []
 faer = { version = "0.24", default-features = false, features = ["std"] }
 slicer-ir = { path = "../../../crates/slicer-ir" }
 slicer-schema = { path = "../../../crates/slicer-schema" }
-slicer-sdk = { path = "../../../crates/slicer-sdk" }
+slicer-sdk = { path = "../../../crates/slicer-sdk", default-features = false }
+wit-bindgen = { workspace = true, optional = true }
 
 [dev-dependencies]
 slicer-sdk = { path = "../../../crates/slicer-sdk", features = ["test", "property_testing"] }
@@ -25,8 +29,6 @@ proptest = { workspace = true }
 # Required by the `#[slicer_module]` macro's wasm32-only component export
 # glue. On native builds the emitted `wit_bindgen::generate!` call is
 # gated behind `#[cfg(target_arch = "wasm32")]` and never expanded.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen.workspace = true
 
 [lints]
 workspace = true

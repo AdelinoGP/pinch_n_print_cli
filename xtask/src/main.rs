@@ -1,4 +1,5 @@
 mod build_guests;
+mod build_wasm;
 mod check_deviations;
 mod check_fmt;
 mod check_literals;
@@ -44,6 +45,17 @@ SUBCOMMANDS:
                           Remove and regenerate every guest Cargo.lock in one pass so all
                           guests resolve a single version per crate.
     build-guests --list   Print every discovered guest (crate name, manifest, expected artifact path).
+    build-wasm            Build pnp-wasm for wasm32-unknown-unknown (nightly
+                          +atomics,+bulk-memory,+mutable-globals + -Z build-std=
+                          panic_abort,std + wasm-bindgen-rayon threads) and package
+                          wasm-bindgen --target web output into target/pnp-wasm-pkg.
+    build-wasm --scad     Enable the optional in-memory SCAD feature.
+    build-wasm --debug    Build the debug profile instead of release.
+    build-wasm --single-threaded
+                          Stable non-atomics build without wasm-bindgen-rayon.
+    build-wasm --no-bindgen
+                          Stop after the cargo build (skip wasm-bindgen packaging).
+    build-wasm --out DIR  Package into DIR instead of target/pnp-wasm-pkg.
     check-deviations          Regenerate doc 07 Open Deviation Map + doc 15 config tables.
     check-deviations --check  Exit 1 if doc 07 or doc 15 generated sections are stale.
     fmt                     Format every workspace member, one `cargo fmt -p`
@@ -162,6 +174,17 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("build-wasm") => match build_wasm::parse_args(&args[1..]) {
+            Ok(parsed) => {
+                let ws = build_guests::workspace_root();
+                ExitCode::from(build_wasm::build_wasm_command(&ws, &parsed))
+            }
+            Err(error) => {
+                eprintln!("xtask: {error}\n");
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        },
         Some("fmt") | Some("check-fmt") => {
             if args.len() > 1 {
                 eprintln!(

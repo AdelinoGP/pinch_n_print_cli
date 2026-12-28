@@ -10,3 +10,9 @@ crate-type = ["cdylib"]
 wit-bindgen = "0.60.0"
 
 [workspace]
+
+[features]
+default = []
+# Uniform selector passed by `cargo xtask build-guests`; these hand-written
+# fixture guests do not depend on `slicer-sdk`.
+wasm-guest = []

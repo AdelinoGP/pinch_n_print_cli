@@ -1,6 +1,6 @@
 //! Optional typed XY diagnostics, independent of opaque prepared plan pieces.
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -77,7 +77,7 @@ pub struct PreparationProjectionOutput {
 
 impl PreparationProjectionOutput {
     /// Adapt a native host writer without translating its typed errors.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     pub fn from_host_writer(writer: Arc<dyn PreparationProjectionWrite + Send + Sync>) -> Self {
         let views = Arc::clone(&writer);
         Self::from_callback_pair(
@@ -87,7 +87,7 @@ impl PreparationProjectionOutput {
     }
 
     /// Adapt generated resource imports without retaining a raw resource index.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     pub fn from_callbacks(
         requested_views: impl Fn() -> Result<Vec<String>, PreparationProjectionError> + 'static,
         publish: impl Fn(&PreparationProjectionScene) -> Result<(), PreparationProjectionError>

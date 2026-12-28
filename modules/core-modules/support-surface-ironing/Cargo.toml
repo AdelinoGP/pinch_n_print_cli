@@ -6,11 +6,15 @@ authors.workspace = true
 description = "Surface ironing module implementing LayerModule for Layer::InfillPostProcess stage"
 
 [dependencies]
-slicer-sdk = { path = "../../../crates/slicer-sdk" }
+slicer-sdk = { path = "../../../crates/slicer-sdk", default-features = false }
+wit-bindgen = { workspace = true, optional = true }
 slicer-schema = { path = "../../../crates/slicer-schema" }
 slicer-ir = { path = "../../../crates/slicer-ir" }
 
 [features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+wasm-guest = ["dep:wit-bindgen", "slicer-sdk/wasm-guest"]
 # Empty selection feature (default off). It gates the crate-internal
 # `src/property_tests.rs` unit-test module that exercises this module's private
 # `SupportSurfaceIroning::fill_expolygon` scan kernel. It never enters a
@@ -26,8 +30,6 @@ toml = "0.8"
 # Required by the `#[slicer_module]` macro's wasm32-only component export
 # glue. On native builds the emitted `wit_bindgen::generate!` call is
 # gated behind `#[cfg(target_arch = "wasm32")]` and never expanded.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen.workspace = true
 
 [lints]
 workspace = true

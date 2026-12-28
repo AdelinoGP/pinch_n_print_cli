@@ -4,7 +4,7 @@
 //! entry is a plain function pointer so the host can retain it without a
 //! component instance or any scheduler-specific state.
 
-#![cfg(not(target_arch = "wasm32"))]
+#![cfg(not(feature = "wasm-guest"))]
 
 use slicer_ir::ConfigView;
 

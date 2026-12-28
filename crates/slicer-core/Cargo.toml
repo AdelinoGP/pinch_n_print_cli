@@ -6,7 +6,11 @@ authors = ["Pinch 'n Print Team"]
 
 [features]
 default = []
-host-algos = ["dep:rayon", "dep:boostvoronoi"]
+host-algos = ["dep:rayon", "dep:boostvoronoi", "wasm-js-rng"]
+# Host-target wasm32 RNG backend for cpp_map's skiplist (boostvoronoi).
+# Deliberately NOT part of wasm-guest builds: getrandom's `wasm_js` backend
+# imports JS bindings, which a component guest cannot satisfy.
+wasm-js-rng = ["dep:getrandom"]
 perimeter-spatial-test-support = []
 # Opt-in only for the synthetic panic regression. Keeping this off the
 # workspace's normal test feature set prevents boostvoronoi diagnostics from
@@ -41,6 +45,11 @@ slicer-ir = { path = "../slicer-ir" }
 # so this adds no cycle and compiles for `wasm32`.
 slicer-config = { path = "../slicer-config" }
 serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# cpp_map's skiplist RNG reaches getrandom 0.3 through boostvoronoi.
+# Optional so wasm-guest builds never link getrandom's wasm-bindgen JS backend.
+getrandom = { version = "0.3", features = ["wasm_js"], optional = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

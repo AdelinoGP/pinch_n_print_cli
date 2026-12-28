@@ -1044,7 +1044,14 @@ fn guest_build_cargo_command_for_mode(
     let mut cmd = Command::new("cargo");
     cmd.current_dir(&spec.guest_dir)
         .env("CARGO_TARGET_DIR", guest_target_dir_for_mode(ws_root, mode))
-        .args(["build", "--target", "wasm32-unknown-unknown"]);
+        .args([
+            "build",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--no-default-features",
+            "--features",
+            "wasm-guest",
+        ]);
     if mode == GuestBuildMode::Accelerated {
         cmd.env("RUSTC", crate::rustc_driver::shim_wrapper_path(ws_root))
             .env(

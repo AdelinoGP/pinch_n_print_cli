@@ -6,13 +6,17 @@ authors.workspace = true
 description = "Infill linker module for the Layer::InfillPostProcess stage"
 
 [dependencies]
-slicer-sdk = { path = "../../../crates/slicer-sdk" }
+slicer-sdk = { path = "../../../crates/slicer-sdk", default-features = false }
+wit-bindgen = { workspace = true, optional = true }
 slicer-schema = { path = "../../../crates/slicer-schema" }
 slicer-ir = { path = "../../../crates/slicer-ir" }
 slicer-core = { path = "../../../crates/slicer-core" }
 slicer-path-connect = { path = "../../../crates/slicer-path-connect" }
 
 [features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+wasm-guest = ["dep:wit-bindgen", "slicer-sdk/wasm-guest"]
 # Empty selection feature (default off). It gates the crate-internal
 # `src/property_tests.rs` unit-test module that exercises this module's
 # graph/connector, connection-compatibility and chain-origin seams. It never
@@ -24,8 +28,6 @@ property_testing = []
 slicer-sdk = { path = "../../../crates/slicer-sdk", features = ["test", "property_testing"] }
 proptest = { workspace = true }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen.workspace = true
 
 [lints]
 workspace = true

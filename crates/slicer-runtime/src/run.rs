@@ -26,9 +26,10 @@ pub const DEFAULT_POST_PROCESS: &[&str] = &[];
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::{Command, Stdio};
 use std::sync::{atomic::AtomicBool, Arc, Mutex};
-use std::time::Instant;
+use web_time::Instant;
 
 use slicer_config::resolution::{
     query_z_grid, resolve_scope_stack, resolve_tool_topology, resolved_target_key,
@@ -298,6 +299,7 @@ fn validate_regional_lifecycle(
 
 use crate::config_resolution::{validate_support_layer_heights, ConfigBoundsIndex};
 use crate::dag::Producer;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::execution_plan::parse_cli_config_source;
 #[cfg(feature = "report")]
 use crate::instrumentation::CompositeInstrumentation;
@@ -1624,11 +1626,12 @@ struct ProgressChannel {
 fn build_progress_channel(
     emit_to_stderr: bool,
     collector: Option<Arc<Mutex<SliceEventCollector>>>,
+    emitter_override: Option<Arc<dyn ProgressEventEmitter>>,
 ) -> ProgressChannel {
-    let emitter_arc: Arc<dyn ProgressEventEmitter> = if emit_to_stderr {
-        Arc::new(JsonLinesEmitter::new(std::io::stderr()))
-    } else {
-        Arc::new(NullEmitter)
+    let emitter_arc: Arc<dyn ProgressEventEmitter> = match emitter_override {
+        Some(emitter) => emitter,
+        None if emit_to_stderr => Arc::new(JsonLinesEmitter::new(std::io::stderr())),
+        None => Arc::new(NullEmitter),
     };
     let collector = collector.unwrap_or_else(|| Arc::new(Mutex::new(SliceEventCollector::new())));
     let sink = Arc::new(RuntimeProgressSink::new(
@@ -1646,6 +1649,25 @@ fn build_progress_channel(
 /// This is the 4-way instrumentation fork originally in `main.rs`, now a
 /// private helper inside `run.rs`. Uses the slice-wide `ProgressChannel`
 /// built by [`run_slice`] before validation.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_external_manifest(
+    module: &slicer_scheduler::LoadedModule,
+) -> Result<String, SliceRunError> {
+    std::fs::read_to_string(module.wasm_path().with_extension("toml")).map_err(|error| {
+        SliceRunError::module_loading(format!("selected manifest {}: {error}", module.id()))
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_external_manifest(
+    module: &slicer_scheduler::LoadedModule,
+) -> Result<String, SliceRunError> {
+    Err(SliceRunError::module_loading(format!(
+        "external module '{}' is unavailable in the integrated wasm transport",
+        module.id()
+    )))
+}
+
 fn freeze_selected_preparation_bindings(
     lifecycle: &crate::preparation_lifecycle::PrintPreparationScope,
     loaded: &slicer_wasm_host::execution_plan_live::LiveModuleLoadOutput,
@@ -1714,9 +1736,7 @@ fn freeze_selected_preparation_bindings(
                     ))
                 })?
         } else {
-            std::fs::read_to_string(module.wasm_path().with_extension("toml")).map_err(|error| {
-                SliceRunError::module_loading(format!("selected manifest {}: {error}", module.id()))
-            })?
+            read_external_manifest(module)?
         };
         let declaration = slicer_scheduler::preparation::parse_preparation_declaration(&manifest)
             .map_err(|error| {
@@ -1743,6 +1763,7 @@ fn freeze_selected_preparation_bindings(
                 },
                 None => NativePreparationArtifact::Plain(entry),
             };
+            #[cfg(not(target_arch = "wasm32"))]
             if native_identity.is_none() {
                 let executable =
                     std::env::current_exe()
@@ -1753,6 +1774,12 @@ fn freeze_selected_preparation_bindings(
                             ))
                         })?;
                 native_identity = Some(fingerprint(&executable));
+            }
+            #[cfg(target_arch = "wasm32")]
+            if native_identity.is_none() {
+                native_identity = Some(fingerprint(
+                    concat!("pnp-wasm-integrated", env!("CARGO_PKG_VERSION")).as_bytes(),
+                ));
             }
             (
                 freeze_native(module.id().into(), declaration, artifact),
@@ -2134,6 +2161,7 @@ pub fn run_slice_with_runtime_extensions(
         extensions,
         SliceCompletion::FullSlice,
         SliceExportOptions::default(),
+        None,
     )
     .map_err(into_slice_run_error)?
     {
@@ -2152,12 +2180,33 @@ pub fn run_slice_with_export_options(
     opts: SliceRunOptions,
     export: SliceExportOptions,
 ) -> Result<SliceOutcome, SliceRunError> {
+    run_slice_with_export_options_and_emitter(opts, export, None)
+}
+
+/// Run one slice with explicit frontend export behavior and an injected
+/// progress emitter.
+///
+/// The emitter replaces the default stderr JSONL sink when `Some`. Progress
+/// events are still generated only when [`SliceRunOptions::progress_events`]
+/// is enabled (or profiling requests the instrumentation adapter). Transport
+/// adapters such as `pnp-wasm` use this to forward slice progress without
+/// touching stdio.
+///
+/// # Errors
+///
+/// Returns any slice failure exactly as [`run_slice`] does.
+pub fn run_slice_with_export_options_and_emitter(
+    opts: SliceRunOptions,
+    export: SliceExportOptions,
+    progress_emitter: Option<Arc<dyn ProgressEventEmitter>>,
+) -> Result<SliceOutcome, SliceRunError> {
     match run_slice_shared(
         opts,
         None,
         default_runtime_extensions(),
         SliceCompletion::FullSlice,
         export,
+        progress_emitter,
     )
     .map_err(into_slice_run_error)?
     {
@@ -2180,6 +2229,7 @@ pub fn run_slice_preparation_capture(
         extensions,
         SliceCompletion::PreparationOnly,
         SliceExportOptions::default(),
+        None,
     )
     .map_err(into_slice_run_error)?
     {
@@ -2221,6 +2271,7 @@ pub fn run_slice_preparation_visual_capture(
         extensions,
         SliceCompletion::PreparationVisual { layers, stage_taps },
         SliceExportOptions::default(),
+        None,
     )? {
         SliceRunResult::PreparationVisual(capture) => Ok(capture),
         SliceRunResult::FullSlice(_) | SliceRunResult::PreparationOnly(_) => {
@@ -2315,6 +2366,7 @@ pub fn run_slice_with_collector(
         default_runtime_extensions(),
         SliceCompletion::FullSlice,
         SliceExportOptions::default(),
+        None,
     )
     .map_err(into_slice_run_error)?
     {
@@ -2325,15 +2377,44 @@ pub fn run_slice_with_collector(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn read_config_path(
+    path: &Path,
+) -> Result<std::collections::HashMap<String, ConfigValue>, PreparationVisualCaptureError> {
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        PreparationVisualCaptureError::Slice(SliceRunError::config_ingestion(format!(
+            "failed to read --config file: {error}"
+        )))
+    })?;
+    parse_cli_config_source(&text).map_err(|error| {
+        PreparationVisualCaptureError::Slice(SliceRunError::config_ingestion(format!(
+            "failed to parse --config: {error}"
+        )))
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_config_path(
+    path: &Path,
+) -> Result<std::collections::HashMap<String, ConfigValue>, PreparationVisualCaptureError> {
+    Err(PreparationVisualCaptureError::Slice(
+        SliceRunError::config_ingestion(format!(
+            "config path '{}' requires filesystem access; pass config values in memory",
+            path.display()
+        )),
+    ))
+}
+
 fn run_slice_shared(
     opts: SliceRunOptions,
     collector: Option<Arc<Mutex<SliceEventCollector>>>,
     extensions: crate::preparation_lifecycle::SliceRuntimeExtensions,
     completion: SliceCompletion,
     export: SliceExportOptions,
+    progress_emitter: Option<Arc<dyn ProgressEventEmitter>>,
 ) -> Result<SliceRunResult, PreparationVisualCaptureError> {
     let t0 = Instant::now();
-    let channel = build_progress_channel(opts.progress_events, collector);
+    let channel = build_progress_channel(opts.progress_events, collector, progress_emitter);
     let (extension_registrations, anchored_entities, lifecycle) = extensions.into_run_parts(
         opts.instrument_stderr || opts.report.is_some() || opts.profile,
         matches!(
@@ -2373,14 +2454,7 @@ fn run_slice_shared(
 
     // Parse user-facing JSON config (empty map when not supplied).
     let mut config_source = match opts.config_path.as_ref() {
-        Some(path) => {
-            let text = std::fs::read_to_string(path).map_err(|e| {
-                SliceRunError::config_ingestion(format!("failed to read --config file: {e}"))
-            })?;
-            parse_cli_config_source(&text).map_err(|e| {
-                SliceRunError::config_ingestion(format!("failed to parse --config: {e}"))
-            })?
-        }
+        Some(path) => read_config_path(path)?,
         None => std::collections::HashMap::new(),
     };
 
@@ -2409,7 +2483,9 @@ fn run_slice_shared(
 
     // Seed `<plate>` metadata from a 3MF model when the caller did not already
     // supply it via `--config` or `config_overrides` (ticket 09, P1.0).
+    #[cfg(not(target_arch = "wasm32"))]
     let model_path = Path::new(&opts.model_label);
+    #[cfg(not(target_arch = "wasm32"))]
     if model_path
         .extension()
         .and_then(|e| e.to_str())
@@ -2564,6 +2640,11 @@ fn run_slice_shared(
 
     // Insert thumbnail_path into config_source when --thumbnail is supplied.
     if let Some(ref thumb_path) = opts.thumbnail {
+        #[cfg(target_arch = "wasm32")]
+        return Err(PreparationVisualCaptureError::Slice(SliceRunError::config_ingestion(
+            format!("thumbnail '{}' requires filesystem access, which is unavailable in the wasm transport", thumb_path.display()),
+        )));
+        #[cfg(not(target_arch = "wasm32"))]
         config_source.insert(
             "thumbnail_path".to_string(),
             ConfigValue::String(thumb_path.to_string_lossy().to_string()),
@@ -3531,6 +3612,7 @@ fn parse_post_process_scripts(
 /// keeps that shape: the caller writes `output_path` itself, so the scripts
 /// work on the sibling `<output>.pp` working copy and the result is folded back
 /// into the artifact both export paths carry.
+#[cfg(not(target_arch = "wasm32"))]
 fn run_post_process_scripts(
     text: &str,
     output_path: &Path,
@@ -3577,9 +3659,21 @@ fn run_post_process_scripts(
     rewritten
 }
 
+#[cfg(target_arch = "wasm32")]
+fn run_post_process_scripts(
+    _text: &str,
+    _output_path: &Path,
+    _scripts: &[String],
+) -> Result<String, SliceRunError> {
+    Err(SliceRunError::config_ingestion(
+        "post_process scripts are unavailable in the integrated wasm transport",
+    ))
+}
+
 /// Canonical names a file export's working copy `<path>.pp`
 /// (`PostProcessor.cpp::run_post_process_scripts`), so scripts never touch the
 /// file the caller keeps.
+#[cfg(not(target_arch = "wasm32"))]
 fn post_process_working_copy_path(output_path: &Path) -> PathBuf {
     let mut path = output_path.as_os_str().to_os_string();
     path.push(".pp");
@@ -3591,6 +3685,7 @@ fn post_process_working_copy_path(output_path: &Path) -> PathBuf {
 /// on POSIX, `cmd /C` on Windows. `SLIC3R_PP_HOST` /
 /// `SLIC3R_PP_OUTPUT_NAME` carry the post-process values canonical exports to
 /// the script's environment.
+#[cfg(not(target_arch = "wasm32"))]
 fn run_post_process_script(
     script: &str,
     working_copy: &Path,
@@ -3653,7 +3748,7 @@ fn run_post_process_script(
 
 /// Quote `path` for a POSIX shell (`'` becomes `'\''`), the escaping canonical
 /// `run_script` applies to the path it appends.
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
 fn shell_quote(path: &Path) -> String {
     let mut quoted = String::from("'");
     for character in path.to_string_lossy().chars() {

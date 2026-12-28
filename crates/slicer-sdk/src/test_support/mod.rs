@@ -44,5 +44,5 @@ pub mod capture;
 pub mod fixtures;
 pub mod mock_host;
 
-#[cfg(all(feature = "property_testing", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "property_testing", not(feature = "wasm-guest")))]
 pub mod property_testing;
