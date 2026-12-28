@@ -35,12 +35,13 @@ description   = "OrcaSlicer coBool key enable_prime_tower (default false); maste
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.wipe_tower_x]
-type    = "float"
-default = 10.0
-min     = 0.0
-max     = 300.0
-display = "Wipe Tower X"
-group   = "Wipe Tower"
+type         = "float"
+default      = 10.0
+min          = 0.0
+max          = 300.0
+vector_scope = "none"
+display      = "Wipe Tower X"
+group        = "Wipe Tower"
 
 [config.schema.wipe_tower_y]
 type    = "float"
@@ -51,12 +52,13 @@ display = "Wipe Tower Y"
 group   = "Wipe Tower"
 
 [config.schema.prime_tower_width]
-type    = "float"
-default = 60.0
-min     = 1.0
-max     = 100.0
-display = "Wipe Tower Width"
-group   = "Wipe Tower"
+type         = "float"
+default      = 60.0
+min          = 1.0
+max          = 100.0
+vector_scope = "none"
+display      = "Wipe Tower Width"
+group        = "Wipe Tower"
 
 [config.schema.prime_volume]
 type    = "float"
@@ -88,11 +90,14 @@ group   = "Wipe Tower"
 description = "Length of filament (mm) the extruder extrudes for detection during a filament change; the purge volume for that change is reduced by the corresponding volume (canonical `grab_length`, `GCode.cpp` toolchange path). Scalar here where canonical is a per-extruder `coFloats` (see DEV-170)."
 
 [config.schema.filament_minimal_purge_on_wipe_tower]
-type    = "float-list"
-min     = 0.0
-display = "Minimal Purge On Wipe Tower"
-group   = "Wipe Tower"
-description = "Smallest purge volume in mm^3 each filament leaves on the wipe tower after a tool change, indexed by the incoming tool; a shorter list falls back to its first entry. Flush-into cannot absorb it. Canonical default 15 (OrcaSlicer `filament_minimal_purge_on_wipe_tower`), applied by the module when the key is absent."
+type          = "float"
+default       = 15.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Minimal Purge On Wipe Tower"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloats key filament_minimal_purge_on_wipe_tower (default 15.0 mm^3, per-tool via ADR-0075); smallest purge volume each incoming filament leaves on the wipe tower after a tool change. Flush-into cannot absorb it."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
 [config.schema.line_width]
 type    = "float"
@@ -449,6 +454,74 @@ display       = "Extra flow for purging"
 group         = "Wipe Tower"
 description   = "OrcaSlicer coPercent key wipe_tower_extra_flow (default 100%, range [100, 300]); effective purge line width and flow factor on the tower wipe rows."
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+# ── MMU hardware & multi-extruder bounds (packet 67) ───────────────────
+
+[config.schema.single_extruder_multi_material]
+type          = "bool"
+default       = true
+vector_scope  = "none"
+display       = "Single extruder multi material"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coBool key single_extruder_multi_material (default true); selects canonical WipeTower2 SEMM ramming parameters over multi-tool ramming."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.filament_ramming_parameters]
+type          = "string"
+default       = "120 100 6.6 6.8 7.2 7.6 7.9 8.2 8.7 9.4 9.9 10.0| 0.05 6.6 0.45 6.8 0.95 7.8 1.45 8.3 1.95 9.7 2.45 10 2.95 7.6 3.45 7.6 3.95 7.6 4.45 7.6 4.95 7.6"
+vector_scope  = "tool"
+display       = "Ramming parameters"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coStrings key filament_ramming_parameters (default 120 100 6.6 ...| 0.05 6.6 ...); per-tool space-delimited ramming line-width/step multiplicators and 0.25 s speeds before the `|`."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_multitool_ramming]
+type          = "bool"
+default       = false
+vector_scope  = "tool"
+display       = "Enable ramming for multi-tool setups"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coBools key filament_multitool_ramming (default false); per-tool ramming enable used when single_extruder_multi_material is false."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_multitool_ramming_volume]
+type          = "float"
+default       = 10.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Multi-tool ramming volume"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloats key filament_multitool_ramming_volume (default 10.0 mm^3); per-tool ramming volume when single_extruder_multi_material is false."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_multitool_ramming_flow]
+type          = "float"
+default       = 10.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Multi-tool ramming flow"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloats key filament_multitool_ramming_flow (default 10.0 mm^3/s); per-tool ramming flow when single_extruder_multi_material is false."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.extruder_printable_area]
+type          = "string"
+vector_scope  = "extruder"
+display       = "Extruder printable area"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coPointsGroups key extruder_printable_area; per-extruder printable polygon in canonical `x0xy0,x1xy1,...` form (extruders joined with `#` at root). Intersected with printable_area for multi-extruder tower bounds."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.extruder_printable_height]
+type          = "float"
+default       = 0.0
+min           = 0.0
+max           = 1000.0
+vector_scope  = "extruder"
+display       = "Extruder printable height"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloats key extruder_printable_height (default 0.0 = unset); per-extruder maximum printable height used by WipeTower::is_valid_last_layer on multi-extruder prints."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
 [hints]
 estimated-ms-per-layer = 10

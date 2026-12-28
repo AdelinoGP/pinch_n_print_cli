@@ -363,7 +363,7 @@ fn tower_entities_after_one_change(
     role: ExtrusionRole,
     flag: Option<&str>,
     prime_volume: f64,
-    minimal_purge: Option<&[f64]>,
+    minimal_purge: Option<f64>,
 ) -> usize {
     let mut map = HashMap::new();
     map.insert("enable_prime_tower".to_string(), ConfigValue::Bool(true));
@@ -376,10 +376,10 @@ fn tower_entities_after_one_change(
     if let Some(flag) = flag {
         map.insert(flag.to_string(), ConfigValue::Bool(true));
     }
-    if let Some(values) = minimal_purge {
+    if let Some(value) = minimal_purge {
         map.insert(
             "filament_minimal_purge_on_wipe_tower".to_string(),
-            ConfigValue::List(values.iter().map(|v| ConfigValue::Float(*v)).collect()),
+            ConfigValue::Float(value),
         );
     }
     let cfg = ConfigView::from_declared(&map, map.keys().map(|k| k.as_str()));
@@ -434,24 +434,20 @@ fn flush_into_subtracts_before_the_minimum_applies() {
     );
 }
 
-/// The minimum is per filament, indexed by the incoming tool, and a short list
-/// falls back to its first entry (canonical `ConfigOptionVector::get_at`). It
-/// applies with or without flush-into, and a zero minimum still visits the
-/// tower with a travel and one zero-budget floor row
-/// (rows = trunc(0 / 1.6) + 1 = 1).
+/// AC-12: the migrated scalar `filament_minimal_purge_on_wipe_tower` is
+/// per-tool (ADR-0075 `vector_scope = "tool"`). With `tool_views[0] = 5.0` and
+/// `tool_views[1] = 25.0`, flush-into floors incoming tool 0 at 5.0 mm^3
+/// (4 rows) and incoming tool 1 at 25.0 mm^3 (16 rows); when absent both
+/// default to 15.0 mm^3 (10 rows). A root scalar still covers every tool, and
+/// a zero minimum still visits the tower with one zero-budget floor row.
 #[test]
 fn minimal_purge_is_read_for_the_incoming_tool() {
     let infill = || ExtrusionRole::SparseInfill;
     let flush = Some("flush_into_infill");
     assert_eq!(
-        tower_entities_after_one_change(infill(), flush, 10.0, Some(&[100.0, 4.0])),
+        tower_entities_after_one_change(infill(), flush, 10.0, Some(4.0)),
         5,
-        "tool 1 reads the second entry: max(10 - 16, 4) = 4 mm^3 -> 3 rows + travel + ramming"
-    );
-    assert_eq!(
-        tower_entities_after_one_change(infill(), flush, 10.0, Some(&[4.0])),
-        5,
-        "a one-entry list covers every tool: 4 mm^3 -> 3 rows + travel + ramming"
+        "root scalar 4 mm^3: max(10 - 16, 4) = 4 -> 3 rows + travel + ramming"
     );
     assert_eq!(
         tower_entities_after_one_change(infill(), None, 10.0, None),
@@ -459,9 +455,78 @@ fn minimal_purge_is_read_for_the_incoming_tool() {
         "the default minimum raises a 10 mm^3 purge without flush-into: 15 mm^3 -> 10 rows + travel + ramming"
     );
     assert_eq!(
-        tower_entities_after_one_change(infill(), flush, 10.0, Some(&[0.0])),
+        tower_entities_after_one_change(infill(), flush, 10.0, Some(0.0)),
         3,
         "a zero minimum still visits the tower: travel + ramming + one zero-budget floor row"
+    );
+
+    // Scoped tool views: tool 0 floor 5.0, tool 1 floor 25.0.
+    let tool_floor_case = |incoming_tool: u32, floors: Option<(f64, f64)>| -> usize {
+        let mut map = HashMap::new();
+        map.insert("enable_prime_tower".to_string(), ConfigValue::Bool(true));
+        map.insert("wipe_tower_x".to_string(), ConfigValue::Float(100.0));
+        map.insert("wipe_tower_y".to_string(), ConfigValue::Float(100.0));
+        map.insert("prime_tower_width".to_string(), ConfigValue::Float(20.0));
+        map.insert("prime_volume".to_string(), ConfigValue::Float(10.0));
+        map.insert("line_width".to_string(), ConfigValue::Float(0.4));
+        map.insert("retract_length".to_string(), ConfigValue::Float(2.0));
+        map.insert("flush_into_infill".to_string(), ConfigValue::Bool(true));
+        let tool_views = match floors {
+            Some((floor0, floor1)) => BTreeMap::from([
+                (
+                    0u32,
+                    ConfigView::from_map(HashMap::from([(
+                        "filament_minimal_purge_on_wipe_tower".to_string(),
+                        ConfigValue::Float(floor0),
+                    )])),
+                ),
+                (
+                    1u32,
+                    ConfigView::from_map(HashMap::from([(
+                        "filament_minimal_purge_on_wipe_tower".to_string(),
+                        ConfigValue::Float(floor1),
+                    )])),
+                ),
+            ]),
+            None => BTreeMap::new(),
+        };
+        let cfg = ConfigView::from_map(map).with_scoped_views(tool_views, BTreeMap::new());
+        let wt = WipeTower::from_config(&cfg).unwrap();
+        let mut layer = make_layer(
+            0,
+            0.2,
+            vec![tool_change(0, 1 - incoming_tool, incoming_tool)],
+        );
+        layer.ordered_entities = vec![
+            make_extrusion_entity(1 - incoming_tool, ExtrusionRole::OuterWall, 10.0),
+            make_extrusion_entity(incoming_tool, ExtrusionRole::SparseInfill, 200.0),
+        ];
+        let (inserts, _) = run_live(&wt, &[layer], &cfg);
+        inserts.len()
+    };
+
+    // tool 1: floor 25 -> trunc(25 / 1.6) + 1 = 16 rows + travel + ramming = 18.
+    assert_eq!(
+        tool_floor_case(1, Some((5.0, 25.0))),
+        18,
+        "incoming tool 1 reads tool_views[1] = 25 mm^3 -> 16 rows"
+    );
+    // tool 0: floor 5 -> trunc(5 / 1.6) + 1 = 4 rows + travel + ramming = 6.
+    assert_eq!(
+        tool_floor_case(0, Some((5.0, 25.0))),
+        6,
+        "incoming tool 0 reads tool_views[0] = 5 mm^3 -> 4 rows"
+    );
+    // Absent values default to 15 -> 10 rows + travel + ramming = 12 for both.
+    assert_eq!(
+        tool_floor_case(1, None),
+        12,
+        "absent minimal purge defaults to 15 mm^3 for tool 1 -> 10 rows"
+    );
+    assert_eq!(
+        tool_floor_case(0, None),
+        12,
+        "absent minimal purge defaults to 15 mm^3 for tool 0 -> 10 rows"
     );
 }
 
@@ -613,11 +678,14 @@ fn multiple_tool_changes_tile_disjoint_blocks() {
     )];
     let (inserts, merged) = run_live(&tower, &layers, &cfg);
     let rows = positive_flow_rows(&inserts);
-    // volume 20 / (0.4*0.2*60) = 4.166 -> 5 rows per block; pitch 0.4 -> 2.0 mm.
+    // volume 20 / (0.4*0.2*60) = 4.166 -> 5 rows per block; pitch 0.4 -> 2.0 mm
+    // wipe depth; packet 67 reserves the canonical 1.92 mm ramming depth ahead
+    // of those rows, so each block spans 3.92 mm from its y_min.
     assert_eq!(rows.len(), 15, "3 blocks x 5 rows");
+    let block_depth = 2.0 + 1.92;
     for block in 0..3usize {
-        let block_start = 10.0 + block as f32 * 2.0;
-        let block_end = block_start + 2.0;
+        let block_start = 10.0 + block as f32 * block_depth;
+        let block_end = block_start + block_depth;
         let in_block: Vec<&ExtrusionPath3D> = rows
             .iter()
             .copied()
@@ -677,12 +745,13 @@ fn unequal_block_depths_accumulate_offsets_without_overlap() {
     )];
     let (inserts, _) = run_live(&tower, &layers, &cfg);
     let rows = positive_flow_rows(&inserts);
-    // depth 20 -> 5 rows*0.4 = 2.0; volume 45 -> 10 rows*0.4 = 4.0;
-    // volume 30 -> 7 rows*0.4 = 2.8. Spans [10,12), [12,16), [16,18.8).
+    // wipe depth 20 -> 5 rows*0.4 = 2.0; volume 45 -> 10 rows*0.4 = 4.0;
+    // volume 30 -> 7 rows*0.4 = 2.8. Each block adds the packet-67 1.92 mm
+    // ramming reservation: spans [10,13.92), [13.92,19.84), [19.84,24.56).
     let spans = [
-        (10.0_f32, 12.0_f32, 5usize),
-        (12.0, 16.0, 10),
-        (16.0, 18.8, 7),
+        (10.0_f32, 13.92_f32, 5usize),
+        (13.92, 19.84, 10),
+        (19.84, 24.56, 7),
     ];
     let mut all_y: Vec<f32> = Vec::new();
     for (start, end, count) in spans {
@@ -747,8 +816,9 @@ fn first_layer_brim_emits_outward_offset_rectangle_loops() {
         loops,
         "first tower layer must emit {loops} outward brim loops"
     );
-    // Volume 45 at default 150% pitch -> 10 rows * 0.6 = 6.0 mm tower depth.
-    let depth = 6.0_f32;
+    // Volume 45 at default 150% pitch -> 10 rows * 0.6 = 6.0 mm wipe depth;
+    // packet 67 reserves 1.92 mm ramming depth, so the body depth is 7.92 mm.
+    let depth = 7.92_f32;
     for (index, path) in brim.iter().enumerate() {
         let offset = (index + 1) as f32 * spacing;
         let xs: Vec<f32> = path.points.iter().map(|point| point.x).collect();
@@ -964,15 +1034,16 @@ fn interface_features_select_per_tool_purge_volume() {
         vec![tool_change(0, 1, 0), tool_change(1, 0, 1)],
     )];
     // Hand arithmetic: cross_section = 0.4 * 0.2 * 60 = 4.8 mm^3/row,
-    // pitch = 150% * 0.4 = 0.6 mm.
-    //   volume 20 -> trunc(20/4.8)+1 = 5 rows -> depth 3.0 mm
-    //   volume 40 -> trunc(40/4.8)+1 = 9 rows -> depth 5.4 mm
-    //   volume 60 -> trunc(60/4.8)+1 = 13 rows -> depth 7.8 mm
+    // pitch = 150% * 0.4 = 0.6 mm; each block adds the canonical 1.92 mm
+    // ramming reservation (default SEMM parameters, packet 67).
+    //   volume 20 -> trunc(20/4.8)+1 = 5 rows -> 3.0 wipe + 1.92 = 4.92 mm
+    //   volume 40 -> trunc(40/4.8)+1 = 9 rows -> 5.4 wipe + 1.92 = 7.32 mm
+    //   volume 60 -> trunc(60/4.8)+1 = 13 rows -> 7.8 wipe + 1.92 = 9.72 mm
     let off_cfg = packet03_config(&[]);
     let off_tower = WipeTower::from_config(&off_cfg).expect("gate-off config");
     let off_plan = plan_for_layers(&off_tower, &layers);
-    assert!((off_plan.tool_change_depths[0][0] - 3.0).abs() < 1e-3);
-    assert!((off_plan.tool_change_depths[0][1] - 3.0).abs() < 1e-3);
+    assert!((off_plan.tool_change_depths[0][0] - 4.92).abs() < 1e-3);
+    assert!((off_plan.tool_change_depths[0][1] - 4.92).abs() < 1e-3);
 
     let on_extras = [
         ("enable_tower_interface_features", ConfigValue::Bool(true)),
@@ -985,13 +1056,13 @@ fn interface_features_select_per_tool_purge_volume() {
     let on_tower = WipeTower::from_config(&on_cfg).expect("gate-on config");
     let on_plan = plan_for_layers(&on_tower, &layers);
     assert!(
-        (on_plan.tool_change_depths[0][0] - 5.4).abs() < 1e-3,
-        "incoming tool 0 reads 40 mm^3 -> 9 rows * 0.6 = 5.4 mm; got {:?}",
+        (on_plan.tool_change_depths[0][0] - 7.32).abs() < 1e-3,
+        "incoming tool 0 reads 40 mm^3 -> 9 rows * 0.6 + 1.92 ramming = 7.32 mm; got {:?}",
         on_plan.tool_change_depths[0]
     );
     assert!(
-        (on_plan.tool_change_depths[0][1] - 7.8).abs() < 1e-3,
-        "incoming tool 1 reads 60 mm^3 -> 13 rows * 0.6 = 7.8 mm; got {:?}",
+        (on_plan.tool_change_depths[0][1] - 9.72).abs() < 1e-3,
+        "incoming tool 1 reads 60 mm^3 -> 13 rows * 0.6 + 1.92 ramming = 9.72 mm; got {:?}",
         on_plan.tool_change_depths[0]
     );
 
@@ -1000,15 +1071,17 @@ fn interface_features_select_per_tool_purge_volume() {
     let tool1_paths = block_inserts_for_tool(&inserts, 1);
     assert_eq!(scan_rows_for_tool(&tool0_paths, "tool 0"), 9);
     assert_eq!(scan_rows_for_tool(&tool1_paths, "tool 1"), 13);
-    // The second block starts after the first block's 5.4 mm depth.
+    // The second block starts after the first block's 7.32 mm total depth
+    // (5.4 wipe + 1.92 ramming): the ramming band's first point is at
+    // tower_y + 7.32 = 17.32, and interface travel sits line_width / 2 higher.
     let tool1_min_y = tool1_paths
         .iter()
         .flat_map(|path| path.points.iter())
         .map(|point| point.y)
         .fold(f32::INFINITY, f32::min);
     assert!(
-        (tool1_min_y - 15.4).abs() < 1e-3,
-        "tool 1 block must start at tower_y + 5.4 = 15.4; got {tool1_min_y}"
+        (tool1_min_y - 17.32).abs() < 1e-3,
+        "tool 1 block must start at tower_y + 7.32 = 17.32; got {tool1_min_y}"
     );
 }
 
@@ -1041,8 +1114,8 @@ fn interface_volume_reads_scoped_tool_child_views() {
     let cfg = ConfigView::from_map(root).with_scoped_views(tool_views, BTreeMap::new());
     let tower = WipeTower::from_config(&cfg).expect("scoped tool config");
     let plan = plan_for_layers(&tower, &layers);
-    assert!((plan.tool_change_depths[0][0] - 5.4).abs() < 1e-3);
-    assert!((plan.tool_change_depths[0][1] - 7.8).abs() < 1e-3);
+    assert!((plan.tool_change_depths[0][0] - 7.32).abs() < 1e-3);
+    assert!((plan.tool_change_depths[0][1] - 9.72).abs() < 1e-3);
 }
 
 /// AC-4: per-tool `filament_tower_interface_pre_extrusion_dist` extends the
@@ -1178,8 +1251,9 @@ fn flat_ironing_requires_both_gates_and_scales_with_per_tool_area() {
         ])
     };
 
-    // 9.0 mm^2 / 60 mm = 0.15 mm depth in the trailing band of a 3.0 mm block
-    // (y_max = tower_y + 3.0 = 13.0), on the block's 0.6 mm scan pitch.
+    // 9.0 mm^2 / 60 mm = 0.15 mm depth in the trailing band of a block whose
+    // total depth is 1.92 mm ramming + 3.0 mm wipe = 4.92 mm
+    // (y_max = tower_y + 4.92 = 14.92), on the block's 0.6 mm scan pitch.
     let cfg = base_span_cfg(&[9.0, 9.0]);
     let tower = WipeTower::from_config(&cfg).expect("flat ironing config");
     let inserts = run_live_all(&tower, &[single_layer()], &cfg);
@@ -1194,8 +1268,8 @@ fn flat_ironing_requires_both_gates_and_scales_with_per_tool_area() {
     assert!(row.points.iter().all(|p| p.flow_factor == 1.0));
     for point in &row.points {
         assert!(
-            (point.y - (13.0 - 0.15)).abs() < 1e-3,
-            "ironing row must sit 0.15 mm below block top y=13.0, got y={}",
+            (point.y - (14.92 - 0.15)).abs() < 1e-3,
+            "ironing row must sit 0.15 mm below block top y=14.92, got y={}",
             point.y
         );
     }
@@ -1233,7 +1307,8 @@ fn flat_ironing_requires_both_gates_and_scales_with_per_tool_area() {
     );
 
     // Per-tool selection: tool 0 gets 9 mm^2 -> 0.15 mm, tool 1 gets 24 mm^2
-    // -> 0.4 mm. Both blocks are 3.0 mm deep, so block 1 top is 16.0 mm.
+    // -> 0.4 mm. Each block is 1.92 ramming + 3.0 wipe = 4.92 mm deep: block 0
+    // top is 14.92 mm and block 1 top is 10.0 + 9.84 = 19.84 mm.
     let per_tool_cfg = base_span_cfg(&[9.0, 24.0]);
     let per_tool_tower = WipeTower::from_config(&per_tool_cfg).expect("per-tool ironing config");
     let two_changes = vec![make_layer(
@@ -1250,7 +1325,7 @@ fn flat_ironing_requires_both_gates_and_scales_with_per_tool_area() {
             .filter(|path| matches!(path.role, ExtrusionRole::Ironing))
             .collect();
         assert_eq!(ironing.len(), 1, "tool {tool}: one ironing row");
-        let expected_y = 13.0 + tool as f32 * 3.0 - expected_top_offset;
+        let expected_y = 14.92 + tool as f32 * 4.92 - expected_top_offset;
         assert!(
             (ironing[0].points[0].y - expected_y).abs() < 1e-3,
             "tool {tool}: expected ironing row at y={expected_y}, got {}",
@@ -1259,7 +1334,8 @@ fn flat_ironing_requires_both_gates_and_scales_with_per_tool_area() {
     }
 
     // Clamp: 600 mm^2 / 60 mm = 10 mm > 3.0 mm block depth -> six rows at
-    // 0.6 mm pitch filling the whole trailing [10.0, 13.0] band.
+    // 0.6 mm pitch filling the whole trailing wipe band [11.92, 14.92] below
+    // the 1.92 mm ramming reservation.
     let clamped_cfg = base_span_cfg(&[600.0, 600.0]);
     let clamped_tower = WipeTower::from_config(&clamped_cfg).expect("clamped ironing config");
     let clamped = run_live_all(&clamped_tower, &[single_layer()], &clamped_cfg);
@@ -1275,15 +1351,16 @@ fn flat_ironing_requires_both_gates_and_scales_with_per_tool_area() {
         .collect();
     let min_y = ys.iter().copied().fold(f32::INFINITY, f32::min);
     let max_y = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    assert!((min_y - 10.0).abs() < 1e-3 && (max_y - 13.0).abs() < 1e-3);
+    assert!((min_y - 11.92).abs() < 1e-3 && (max_y - 14.92).abs() < 1e-3);
 }
 
-/// AC-7: `enable_filament_ramming` defaults on, emits one boustrophedon zigzag
-/// over the leading `y_step = (prime_tower_infill_gap/100) * line_width` band
-/// at flow 1.0, and is omitted when false; the within-block order is
+/// AC-7 / packet 67: `enable_filament_ramming` defaults on, emits one
+/// boustrophedon zigzag over the leading `ram_y_step = line_width *
+/// ramming_line_width_multiplicator * ramming_step_multiplicator` band at flow
+/// 1.0, and is omitted when false; the within-block order is
 /// `travel -> lead-in -> ramming -> scan lines -> ironing`.
 #[test]
-fn ramming_zigzag_default_on_spans_y_step_and_fixed_order_holds() {
+fn ramming_zigzag_default_on_spans_ram_y_step_and_fixed_order_holds() {
     let single = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
     let default_cfg = packet03_config(&[]);
     let default_tower = WipeTower::from_config(&default_cfg).expect("default ramming config");
@@ -1321,34 +1398,38 @@ fn ramming_zigzag_default_on_spans_y_step_and_fixed_order_holds() {
         "ramming starts at block y_min"
     );
     assert!(
-        (ramp_max_y - ramp_min_y - 0.6).abs() < 1e-3,
-        "default 150% * 0.4 mm line width -> y_step 0.6 mm, got span {}",
+        (ramp_max_y - ramp_min_y - 0.48).abs() < 1e-3,
+        "canonical default filament_ramming_parameters 120/100 * 0.4 mm line width -> ram_y_step 0.48 mm, got span {}",
         ramp_max_y - ramp_min_y
     );
 
-    // Gap 200% scales the leading band to 0.8 mm.
-    let gap_cfg = packet03_config(&[(
-        "prime_tower_infill_gap",
-        ConfigValue::String("200%".to_string()),
+    // `filament_ramming_parameters` line-width multiplicator 200 scales the
+    // leading band to 0.8 mm (independent of `prime_tower_infill_gap`).
+    let scale_cfg = packet03_config(&[(
+        "filament_ramming_parameters",
+        ConfigValue::String("200 100 6.6 10.0| 0.05 6.6".to_string()),
     )]);
-    let gap_tower = WipeTower::from_config(&gap_cfg).expect("200% gap config");
-    let gap_inserts = run_live_all(&gap_tower, &single, &gap_cfg);
-    let gap_ramp = gap_inserts
+    let scale_tower = WipeTower::from_config(&scale_cfg).expect("200% ramming config");
+    let scale_inserts = run_live_all(&scale_tower, &single, &scale_cfg);
+    let scale_ramp = scale_inserts
         .iter()
         .map(|(_, _, path, _, _)| path)
         .find(|path| path.points.len() == 4 && matches!(path.role, ExtrusionRole::WipeTower))
-        .expect("ramming zigzag at 200% gap");
-    let gap_span = gap_ramp
+        .expect("ramming zigzag at 200% line-width multiplicator");
+    let scale_span = scale_ramp
         .points
         .iter()
         .map(|p| p.y)
         .fold(f32::NEG_INFINITY, f32::max)
-        - gap_ramp
+        - scale_ramp
             .points
             .iter()
             .map(|p| p.y)
             .fold(f32::INFINITY, f32::min);
-    assert!((gap_span - 0.8).abs() < 1e-3, "y_step at 200% = 0.8 mm");
+    assert!(
+        (scale_span - 0.8).abs() < 1e-3,
+        "200% line-width multiplicator -> ram_y_step 0.8 mm, got {scale_span}"
+    );
 
     // Opt-out removes the ramming entity.
     let off_cfg = packet03_config(&[("enable_filament_ramming", ConfigValue::Bool(false))]);
@@ -1617,5 +1698,235 @@ fn extra_flow_scales_width_flow_pitch_and_halves_row_count() {
     assert!(
         (span_100 - span_200).abs() < 1e-4,
         "rows x width must be conserved: {span_100} vs {span_200}"
+    );
+}
+
+// ── Packet 67: ramming parameters & multi-tool ramming ─────────────────────
+
+fn ramming_base_map() -> HashMap<String, ConfigValue> {
+    HashMap::from([
+        ("enable_prime_tower".to_string(), ConfigValue::Bool(true)),
+        ("wipe_tower_x".to_string(), ConfigValue::Float(10.0)),
+        ("wipe_tower_y".to_string(), ConfigValue::Float(10.0)),
+        ("prime_tower_width".to_string(), ConfigValue::Float(60.0)),
+        ("prime_volume".to_string(), ConfigValue::Float(45.0)),
+        ("line_width".to_string(), ConfigValue::Float(0.4)),
+        ("retract_length".to_string(), ConfigValue::Float(2.0)),
+        ("layer_height".to_string(), ConfigValue::Float(0.2)),
+        (
+            "printable_area".to_string(),
+            ConfigValue::List(vec![
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(250.0),
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(250.0),
+                ConfigValue::Float(250.0),
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(250.0),
+            ]),
+        ),
+    ])
+}
+
+/// AC-9: `filament_ramming_parameters` parsing (`WipeTower2::set_extruder` /
+/// `set_toolchange`). With `single_extruder_multi_material = true` and tool 0
+/// set to `"120 100 6.6 10.0| 0.05 6.6"`, `ramming_line_width_multiplicator =
+/// 1.2`, `ramming_step_multiplicator = 1.0`, `ramming_volume = 0.25 * 16.6 =
+/// 4.15` mm^3; doubling the speed sum doubles `ramming_depth` and leaves
+/// `tool_views[1]` independent.
+#[test]
+fn ac9_filament_ramming_parameters_parse_and_tool_views_independent() {
+    let tool0_params = |raw: &str| {
+        BTreeMap::from([
+            (
+                0u32,
+                ConfigView::from_map(HashMap::from([(
+                    "filament_ramming_parameters".to_string(),
+                    ConfigValue::String(raw.to_string()),
+                )])),
+            ),
+            (
+                1u32,
+                ConfigView::from_map(HashMap::from([(
+                    "filament_ramming_parameters".to_string(),
+                    ConfigValue::String("100 50 10.0| 0.05 6.6".to_string()),
+                )])),
+            ),
+        ])
+    };
+    let base = ramming_base_map();
+    let layer = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+
+    let cfg_a = ConfigView::from_map(base.clone())
+        .with_scoped_views(tool0_params("120 100 6.6 10.0| 0.05 6.6"), BTreeMap::new());
+    let tower_a = WipeTower::from_config(&cfg_a).expect("ramming config A");
+    assert!(tower_a.single_extruder_multi_material());
+    assert!((tower_a.ramming_line_width_multiplicator(0) - 1.2).abs() < 1e-4);
+    assert!((tower_a.ramming_step_multiplicator(0) - 1.0).abs() < 1e-4);
+    assert!(
+        (tower_a.ramming_volume_for(0) - 0.25 * (6.6 + 10.0)).abs() < 1e-4,
+        "0.25 s * (6.6 + 10.0) = 4.15 mm^3, got {}",
+        tower_a.ramming_volume_for(0)
+    );
+    // ram_line_width = 1.2 * 0.4 = 0.48; ram_y_step = 0.48 * 1.0 = 0.48;
+    // usable_width = 60 - 3 * 0.4 = 58.8; 4.15 / (0.48 * 0.2 * 58.8) = 0.735
+    // -> (trunc + 1) = 1 row -> ramming_depth = 0.48 mm.
+    assert!(
+        (tower_a.ramming_depth_for(0, 0.2) - 0.48).abs() < 1e-4,
+        "tool 0 ramming depth expected 0.48, got {}",
+        tower_a.ramming_depth_for(0, 0.2)
+    );
+    // Tool 1: "100 50 10.0" -> line mult 1.0, step mult 0.5, volume 2.5,
+    // ram_line_width 0.4, ram_y_step 0.2, quotient 2.5 / (0.4*0.2*58.8) =
+    // 0.531 -> 1 row -> depth 0.2 mm.
+    assert!((tower_a.ramming_line_width_multiplicator(1) - 1.0).abs() < 1e-4);
+    assert!((tower_a.ramming_step_multiplicator(1) - 0.5).abs() < 1e-4);
+    assert!((tower_a.ramming_volume_for(1) - 2.5).abs() < 1e-4);
+    assert!(
+        (tower_a.ramming_depth_for(1, 0.2) - 0.2).abs() < 1e-4,
+        "tool 1 ramming depth expected 0.2, got {}",
+        tower_a.ramming_depth_for(1, 0.2)
+    );
+
+    // Double tool 0's ramming speed sum -> 33.2 -> volume 8.3; quotient
+    // 8.3 / (0.48 * 0.2 * 58.8) = 1.47 -> (trunc + 1) = 2 rows -> 0.96 mm.
+    let cfg_b = ConfigView::from_map(base)
+        .with_scoped_views(tool0_params("120 100 13.2 20.0| 0.05 6.6"), BTreeMap::new());
+    let tower_b = WipeTower::from_config(&cfg_b).expect("ramming config B");
+    assert!((tower_b.ramming_volume_for(0) - 8.3).abs() < 1e-4);
+    assert!(
+        (tower_b.ramming_depth_for(0, 0.2) - 0.96).abs() < 1e-4,
+        "doubling ramming_speed must double ramming_depth 0.48 -> 0.96, got {}",
+        tower_b.ramming_depth_for(0, 0.2)
+    );
+    assert!((tower_b.ramming_volume_for(1) - 2.5).abs() < 1e-4);
+    assert!((tower_b.ramming_depth_for(1, 0.2) - 0.2).abs() < 1e-4);
+
+    // plan_tower_depths reserves the ramming depth ahead of the 6.0 mm wipe
+    // rows (45 mm^3 -> 10 rows * 0.6): 6.48 vs 6.96.
+    let plan_a = plan_for_layers(&tower_a, &layer);
+    let plan_b = plan_for_layers(&tower_b, &layer);
+    assert!(
+        (plan_a.tool_change_depths[0][0] - 6.48).abs() < 1e-3,
+        "baseline block depth = 6.0 wipe + 0.48 ramming; got {:?}",
+        plan_a.tool_change_depths[0]
+    );
+    assert!(
+        (plan_b.tool_change_depths[0][0] - 6.96).abs() < 1e-3,
+        "doubled-speed block depth = 6.0 wipe + 0.96 ramming; got {:?}",
+        plan_b.tool_change_depths[0]
+    );
+}
+
+/// AC-10: multi-tool ramming (`!m_semm`). With `single_extruder_multi_material
+/// = false`, tool 0 `filament_multitool_ramming = true`, volume 12.0, flow 6.0,
+/// tool 1 disabled: tool 0 reserves `ramming_volume = 12.0` mm^3
+/// (`multitool_ramming_time = 2.0` s, `line_width_multiplicator = 2.0`) and
+/// tool 1 reserves 0.0.
+#[test]
+fn ac10_multitool_ramming_reserves_tool0_only() {
+    let mut map = ramming_base_map();
+    map.insert(
+        "single_extruder_multi_material".to_string(),
+        ConfigValue::Bool(false),
+    );
+    let tool_views = BTreeMap::from([
+        (
+            0u32,
+            ConfigView::from_map(HashMap::from([
+                (
+                    "filament_multitool_ramming".to_string(),
+                    ConfigValue::Bool(true),
+                ),
+                (
+                    "filament_multitool_ramming_volume".to_string(),
+                    ConfigValue::Float(12.0),
+                ),
+                (
+                    "filament_multitool_ramming_flow".to_string(),
+                    ConfigValue::Float(6.0),
+                ),
+            ])),
+        ),
+        (
+            1u32,
+            ConfigView::from_map(HashMap::from([
+                (
+                    "filament_multitool_ramming".to_string(),
+                    ConfigValue::Bool(false),
+                ),
+                (
+                    "filament_multitool_ramming_volume".to_string(),
+                    ConfigValue::Float(10.0),
+                ),
+                (
+                    "filament_multitool_ramming_flow".to_string(),
+                    ConfigValue::Float(10.0),
+                ),
+            ])),
+        ),
+    ]);
+    let cfg = ConfigView::from_map(map).with_scoped_views(tool_views, BTreeMap::new());
+    let tower = WipeTower::from_config(&cfg).expect("multitool ramming config");
+    assert!(!tower.single_extruder_multi_material());
+    assert!(tower.tool_ramming_enabled(0));
+    assert!(!tower.tool_ramming_enabled(1));
+    assert!((tower.ramming_line_width_multiplicator(0) - 2.0).abs() < 1e-4);
+    assert!((tower.ramming_step_multiplicator(0) - 1.0).abs() < 1e-4);
+    assert!((tower.multitool_ramming_time(0) - 2.0).abs() < 1e-4);
+    assert!(
+        (tower.ramming_volume_for(0) - 12.0).abs() < 1e-4,
+        "multitool volume = 2.0 s * 6.0 mm^3/s = 12.0, got {}",
+        tower.ramming_volume_for(0)
+    );
+    // ram_line_width = 0.4 * 2.0 = 0.8, y_step = 0.8 * 1.0 = 0.8,
+    // quotient 12.0 / (0.8 * 0.2 * 58.8) = 1.276 -> (trunc + 1) = 2 rows ->
+    // 1.6 mm reserved on tool 0; tool 1 is disabled -> 0.0.
+    assert!(
+        (tower.ramming_depth_for(0, 0.2) - 1.6).abs() < 1e-4,
+        "tool 0 multitool ramming depth expected 1.6, got {}",
+        tower.ramming_depth_for(0, 0.2)
+    );
+    assert_eq!(tower.ramming_depth_for(1, 0.2), 0.0);
+
+    // Two tool changes on one layer: block 0 old tool 0 (reserves 1.6),
+    // block 1 old tool 1 (reserves 0.0); each wipe depth is 6.0 mm.
+    let layers = vec![make_layer(
+        0,
+        0.2,
+        vec![tool_change(0, 0, 1), tool_change(1, 1, 0)],
+    )];
+    let plan = plan_for_layers(&tower, &layers);
+    assert!(
+        (plan.tool_change_depths[0][0] - 7.6).abs() < 1e-3,
+        "block 0 = 6.0 wipe + 1.6 multitool ramming; got {:?}",
+        plan.tool_change_depths[0]
+    );
+    assert!(
+        (plan.tool_change_depths[0][1] - 6.0).abs() < 1e-3,
+        "block 1 (old tool 1 disabled) = 6.0 wipe only; got {:?}",
+        plan.tool_change_depths[0]
+    );
+
+    // Geometry: only the block whose OLD tool is 0 emits a ramming zigzag.
+    let (inserts, _) = run_live(&tower, &layers, &cfg);
+    let tool1_paths = block_inserts_for_tool(&inserts, 1);
+    let tool0_paths = block_inserts_for_tool(&inserts, 0);
+    assert_eq!(
+        tool1_paths
+            .iter()
+            .filter(|path| path.points.len() == 4)
+            .count(),
+        1,
+        "old tool 0 block (inserted for incoming tool 1) carries the ramming zigzag"
+    );
+    assert_eq!(
+        tool0_paths
+            .iter()
+            .filter(|path| path.points.len() == 4)
+            .count(),
+        0,
+        "old tool 1 block must carry zero ramming entities"
     );
 }

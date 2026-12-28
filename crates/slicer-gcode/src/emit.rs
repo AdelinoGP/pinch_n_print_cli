@@ -2756,7 +2756,31 @@ impl DefaultGCodeEmitter {
                             .iter()
                             .any(|e| e.tool_index == tc.to_tool);
 
-                        if !has_wipe_in_layer && !has_belt_purge_target {
+                        // `WipeTower::is_valid_last_layer` intentionally skips
+                        // the extruder's last-layer purge/finish-layer when
+                        // `extruder_printable_height` is configured; such a
+                        // layer legitimately carries no WipeTower entity.
+                        let height_limited_last_layer = match self
+                            .resolved_config
+                            .extensions
+                            .get("extruder_printable_height")
+                        {
+                            Some(slicer_ir::ConfigValue::List(items)) => {
+                                items.iter().any(|item| match item {
+                                    slicer_ir::ConfigValue::Float(height) => *height > 0.0,
+                                    slicer_ir::ConfigValue::Int(height) => *height > 0,
+                                    _ => false,
+                                })
+                            }
+                            Some(slicer_ir::ConfigValue::Float(height)) => *height > 0.0,
+                            Some(slicer_ir::ConfigValue::Int(height)) => *height > 0,
+                            _ => false,
+                        };
+
+                        if !has_wipe_in_layer
+                            && !has_belt_purge_target
+                            && !height_limited_last_layer
+                        {
                             return Err(GCodeEmitError::MissingToolchangePurge {
                                 layer_index: layer.global_layer_index,
                                 tool_change_index: *tc_index,

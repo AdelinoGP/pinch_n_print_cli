@@ -1028,8 +1028,10 @@ impl DefaultGCodeSerializer {
                 } => match mode {
                     slicer_ir::RetractMode::Gcode => {
                         if self.relative {
-                            output.push_str("G1 E-");
-                            push_fixed_e5_f32(output, *length);
+                            // `length` is signed: a negative length is a forward
+                            // (positive-E) move, e.g. the SEMM cooling-park step.
+                            output.push_str("G1 E");
+                            push_fixed_e5_f32(output, -(*length));
                             output.push_str(" F");
                             push_fixed_trimmed(output, *speed, 4);
                             output.push('\n');

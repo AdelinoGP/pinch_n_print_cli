@@ -382,14 +382,22 @@ fn positive_flow_inserts<'a>(
         .collect()
 }
 
-/// Hand-derived volume of the packet-03 ramming zigzag over the leading
-/// `y_step = (prime_tower_infill_gap / 100) * line_width` band: two full
-/// `tower_width` passes plus the `y_step` turnaround segment at
-/// `width * layer_height * flow_factor`.
+/// Hand-derived volume of the ramming zigzag over the leading
+/// `ram_y_step = line_width * ramming_line_width_multiplicator *
+/// ramming_step_multiplicator` band (default `filament_ramming_parameters`
+/// `"120 100 ..."` -> 1.2 * 0.4 = 0.48 mm): two full `tower_width` passes plus
+/// the `ram_y_step` turnaround segment at `width * layer_height * flow_factor`.
 fn ramming_zigzag_volume(tower_width: f32, line_width: f32, layer_height: f32) -> f32 {
-    let y_step = 1.5 * line_width;
-    (2.0 * tower_width + y_step) * line_width * layer_height
+    let ram_y_step = 1.2 * line_width;
+    (2.0 * tower_width + ram_y_step) * line_width * layer_height
 }
+
+/// Packet 67 canonical reserved ramming depth for the default SEMM fixture
+/// (`prime_tower_width = 60`, `line_width = 0.4`, `layer_height = 0.2`):
+/// ram_line_width = 1.2 * 0.4 = 0.48, usable_width = 60 - 3 * 0.4 = 58.8,
+/// ramming_volume = 0.25 * 86.1 = 21.525, quotient = 21.525 / (0.48 * 0.2 *
+/// 58.8) = 3.813 -> (trunc + 1) = 4 rows * 0.48 = 1.92 mm.
+const DEFAULT_FIXTURE_RAMMING_DEPTH: f32 = 1.92;
 
 /// AC-1: one tool change emits one zero-flow travel pair plus exactly 15
 /// `ExtrusionRole::WipeTower` scan rows at `y = 10.2 + k * 0.6` for
@@ -450,11 +458,13 @@ fn purge_depth_is_canonical_row_count_times_row_pitch() {
         rows.len()
     );
 
-    // Row k sits at y = 10.2 + k * 0.6 and spans the full tower width
-    // (direction alternates, so compare the x extent, not the endpoints).
+    // Row k sits at y = tower_y + ramming_depth + line_width / 2 + k * pitch =
+    // 10.0 + 1.92 + 0.2 + k * 0.6 and spans the full tower width (direction
+    // alternates, so compare the x extent, not the endpoints).
     let row_pitch = 0.6f32; // (150 / 100) * line_width
+    let row_y0 = 10.0f32 + DEFAULT_FIXTURE_RAMMING_DEPTH + 0.2f32;
     for (k, (_, path, _)) in rows.iter().enumerate() {
-        let expected_y = 10.2f32 + k as f32 * row_pitch;
+        let expected_y = row_y0 + k as f32 * row_pitch;
         for p in &path.points {
             assert!(
                 (p.y - expected_y).abs() < 1e-3,
@@ -478,8 +488,8 @@ fn purge_depth_is_canonical_row_count_times_row_pitch() {
         );
     }
 
-    // The only other positive-flow entity is the packet-03 ramming zigzag: one
-    // four-point path spanning the leading 0.6 mm `y_step` band.
+    // The only other positive-flow entity is the ramming zigzag: one four-point
+    // path spanning the leading 0.48 mm `ram_y_step` band.
     let mut non_row_positive: Vec<&ExtrusionPath3D> = inserts
         .iter()
         .filter(|(_, path, _)| path.points.windows(2).any(|w| w[1].flow_factor > 0.0))
@@ -507,7 +517,12 @@ fn purge_depth_is_canonical_row_count_times_row_pitch() {
         .map(|p| p.y)
         .fold(f32::NEG_INFINITY, f32::max);
     assert!((ramp_min_y - 10.0).abs() < 1e-3);
-    assert!((ramp_max_y - ramp_min_y - row_pitch).abs() < 1e-3);
+    let ram_y_step = 1.2f32 * 0.4f32;
+    assert!(
+        (ramp_max_y - ramp_min_y - ram_y_step).abs() < 1e-3,
+        "default ramming parameters 120/100 -> ram_y_step 0.48 mm, got span {}",
+        ramp_max_y - ramp_min_y
+    );
 
     // No positive-flow segment outside those rows (or the ramming zigzag) —
     // catches the pre-fix prime segment at y = tower_y and any row-pitch drift.
@@ -521,7 +536,7 @@ fn purge_depth_is_canonical_row_count_times_row_pitch() {
             }
             let y = pair[1].y;
             let on_a_row =
-                (0..expected_rows).any(|k| (y - (10.2f32 + k as f32 * row_pitch)).abs() < 1e-3);
+                (0..expected_rows).any(|k| (y - (row_y0 + k as f32 * row_pitch)).abs() < 1e-3);
             assert!(
                 on_a_row,
                 "AC-1: positive-flow segment at y = {y} lies outside the 15 canonical rows"
@@ -603,12 +618,12 @@ fn emitted_purge_volume_matches_effective_purge_volume() {
 /// 0.5, so `prime_volume = 8.0` (quotient exactly 16.0) emits 17 scan rows
 /// while `prime_volume = 7.0` (quotient 14.0) emits 15.
 ///
-/// The fixture sets `filament_minimal_purge_on_wipe_tower = [0.0]`: `config_with`
-/// seeds no value for that key, so without it `from_config` falls back to
-/// `vec![DEFAULT_MINIMAL_PURGE]` (15.0) and `effective_purge_volume`'s floor
-/// raises both volumes to 15.0 — measuring the floor instead of the rounding.
-/// Pre-fix the quotient is read as millimetres: 32 scan rows + prime and
-/// 28 scan rows + prime respectively.
+/// The fixture sets the migrated scalar `filament_minimal_purge_on_wipe_tower =
+/// 0.0`: `config_with` seeds no value for that key, so without it `from_config`
+/// falls back to `DEFAULT_MINIMAL_PURGE` (15.0) and `effective_purge_volume`'s
+/// floor raises both volumes to 15.0 — measuring the floor instead of the
+/// rounding. Pre-fix the quotient is read as millimetres: 32 scan rows + prime
+/// and 28 scan rows + prime respectively.
 #[test]
 fn purge_row_count_matches_canonical_get_wipe_depth_rounding() {
     let scan_rows_for = |prime_volume: f64| -> usize {
@@ -618,7 +633,7 @@ fn purge_row_count_matches_canonical_get_wipe_depth_rounding() {
             ("line_width", ConfigValue::Float(0.5)),
             (
                 "filament_minimal_purge_on_wipe_tower",
-                ConfigValue::List(vec![ConfigValue::Float(0.0)]),
+                ConfigValue::Float(0.0),
             ),
             ("printable_area", printable_area_250()),
         ]);

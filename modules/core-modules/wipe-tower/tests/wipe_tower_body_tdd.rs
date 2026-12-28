@@ -268,31 +268,38 @@ fn plan_tower_depths_backward_max_propagation_matches_canonical() {
         make_layer(2, 0.6, &[2], vec![tc(0, 2, 3)]),
     ];
 
+    // Packet 67 `WipeTower2::set_toolchange` also reserves the canonical
+    // ramming depth for every block: with the default SEMM parameters,
+    // ram_line_width = 1.2 * 0.4 = 0.48, usable_width = 60 - 3 * 0.4 = 58.8,
+    // volume = 0.25 * 86.1 = 21.525, quotient 21.525 / (0.48 * 0.2 * 58.8) =
+    // 3.813 -> (trunc + 1) = 4 rows * 0.48 = 1.92 mm. Raw block depths are
+    // therefore (6.0 + 1.92, 2.0 + 1.92, 4.0 + 1.92) = (7.92, 3.92, 5.92).
     let plan = plan_for(&tower, &layers);
     assert_depths(
         &plan.tool_change_depths[0],
-        &[6.0],
-        "layer 0 raw tool-change block depth",
+        &[7.92],
+        "layer 0 raw tool-change block depth (6.0 wipe + 1.92 ramming)",
     );
     assert_depths(
         &plan.tool_change_depths[1],
-        &[2.0],
-        "layer 1 raw tool-change block depth",
+        &[3.92],
+        "layer 1 raw tool-change block depth (2.0 wipe + 1.92 ramming)",
     );
     assert_depths(
         &plan.tool_change_depths[2],
-        &[4.0],
-        "layer 2 raw tool-change block depth",
+        &[5.92],
+        "layer 2 raw tool-change block depth (4.0 wipe + 1.92 ramming)",
     );
-    // Canonical `WipeTower2::plan_tower`: raw (6, 2, 4) -> planned (6, 4, 4).
+    // Canonical `WipeTower2::plan_tower`: raw (7.92, 3.92, 5.92) -> planned
+    // (7.92, 5.92, 5.92).
     assert_depths(
         &plan.layer_depths,
-        &[6.0, 4.0, 4.0],
+        &[7.92, 5.92, 5.92],
         "backward max-propagation (WipeTower2::plan_tower)",
     );
     assert_close(
         plan.max_depth,
-        6.0 + 0.4,
+        7.92 + 0.4,
         "tower-wide max depth = max layer depth + line_width",
     );
     assert_eq!(
@@ -315,7 +322,9 @@ fn plan_tower_depths_framework_forces_every_layer_to_first_depth() {
     framework_extras.push(("prime_tower_enable_framework", ConfigValue::Bool(true)));
     let (framework, _fw_cfg) = tower_for(&framework_extras);
 
-    // Each tool change reserves 5 rows * 0.4 = 2.0 mm at volume 20.
+    // Each tool change reserves 5 rows * 0.4 = 2.0 mm at volume 20 plus the
+    // packet-67 canonical ramming depth 1.92 mm (4 rows * 0.48; see the
+    // backward-propagation fixture derivation) = 3.92 mm per block.
     let layers = vec![
         make_layer(
             0,
@@ -330,22 +339,22 @@ fn plan_tower_depths_framework_forces_every_layer_to_first_depth() {
     let plain_plan = plan_for(&plain, &layers);
     assert_depths(
         &plain_plan.tool_change_depths[0],
-        &[2.0, 2.0, 2.0],
-        "layer 0 three blocks",
+        &[3.92, 3.92, 3.92],
+        "layer 0 three blocks (2.0 wipe + 1.92 ramming each)",
     );
     assert_depths(
         &plain_plan.layer_depths,
-        &[6.0, 2.0, 2.0],
+        &[11.76, 3.92, 3.92],
         "framework=false preserves per-layer depth",
     );
 
     let framework_plan = plan_for(&framework, &layers);
     assert_depths(
         &framework_plan.layer_depths,
-        &[6.0, 6.0, 6.0],
+        &[11.76, 11.76, 11.76],
         "framework=true forces every layer to 3 * block_depth",
     );
-    assert_close(framework_plan.max_depth, 6.4, "framework max depth");
+    assert_close(framework_plan.max_depth, 12.16, "framework max depth");
 }
 
 // ── AC-4: idle layers (`wipe_tower_no_sparse_layers`) ───────────────────────

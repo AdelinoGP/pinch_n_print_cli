@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_67_mmu-hardware-wipe-tower
-status: draft
+status: implemented
 legacy_id: P21 (ticket 28 / ticket 119, + ticket 26 extruder_printable_* + ticket 172 Tier D wipe-tower family)
 ---
 
@@ -258,3 +258,81 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log` and conf
 - `docs/15_config_keys_reference.md`: regenerate via `cargo xtask gen-config-docs` (adds all 23 new declarations + migrated scalar `filament_minimal_purge_on_wipe_tower`). Verify: `cargo xtask gen-config-docs --check`.
 - `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md`: update `filament_minimal_purge_on_wipe_tower` row (was stale "zero tree occurrences") and record `filament_change_length` deferral at closure.
 - `docs/DEVIATION_LOG.md`: append rows for the output-affecting divergences above (re-derive next free `DEV-###` IDs via `rg -o '^\| DEV-[0-9]{3}' docs/DEVIATION_LOG.md | sort -u | tail -1`).
+
+
+## Implementation closure record (2026-12-28)
+
+Implemented on branch `pkt/67-mmu-hardware-wipe-tower` from `pkt/04` commit `6d35f371`.
+
+### Files changed
+
+- `modules/core-modules/wipe-tower/wipe-tower.toml`: declared `single_extruder_multi_material`, `filament_ramming_parameters`, `filament_multitool_ramming`, `filament_multitool_ramming_volume`, `filament_multitool_ramming_flow`, `extruder_printable_area`, `extruder_printable_height`; migrated `filament_minimal_purge_on_wipe_tower` from `float-list` to scalar `float` (`default = 15.0`, `vector_scope = "tool"`, `TOOL_CAPABLE` denied scopes); `filament_change_length` absent; added explicit `vector_scope = "none"` to `wipe_tower_x` / `prime_tower_width`.
+- `modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml`: declared all 16 new keys (`single_extruder_multi_material`, 5 P21 hardware keys, 10 per-tool Tier D keys), co-declared `enable_filament_ramming`, `wipe_tower_x`, `prime_tower_width`, and no-default host-key declarations for `line_width` / `travel_speed`.
+- `modules/core-modules/wipe-tower/src/lib.rs`: reads `single_extruder_multi_material`; parses per-tool `filament_ramming_parameters` (`ToolRamming::from_config` / `parse_ramming_parameters`) and multi-tool ramming; computes `tool_ramming_enabled`, `ramming_volume_for`, `ram_y_step_for`, `ramming_depth_for`; reserves `ramming_depth` in `plan_tower_depths` and block tiling, runs wipe rows below the reserved band, emits the ramming zigzag only when enabled; migrates `minimal_purge_for` to scalar per-tool map with root fallback; parses per-extruder `extruder_printable_area` (`#`-group / child-view forms) and enforces point-in-every-polygon on every validated corner/wall vertex with fatal code 3 naming `extruder_printable_area`, extruder index and `(cx, cy)`; implements per-extruder `extruder_printable_height` `is_valid_last_layer` skip for purge and finish-layer body on multi-extruder prints; leaves `0.0` as unset sentinel and single-extruder untouched.
+- `modules/core-modules/machine-gcode-emit/src/lib.rs`: adds `SemmChoreography` (`emit_unload`, `emit_load`, `load_move_x_advanced`, `load_move_x_advanced_there_and_back`, `wait_command`, `flush_queue`, `disable_linear_advance`, `trimpot`), absolute-E tracking (`advance_e_position` / `push_semm_move`) matching the serializer's `Move.e` anchor contract, run-to-`ToolChange` association in `scan_wipe_tower_runs`, and gates `wait_for_temp_on_wipe_tower` by `!single_extruder_multi_material`.
+- `crates/slicer-gcode/src/serialize.rs`: relative-mode `Retract` now formats signed lengths (`-length` with no hardcoded extra minus) so negative park retracts serialize as forward `G1 E2.00000 F2000`; existing positive retract output unchanged.
+- `crates/slicer-gcode/src/emit.rs`: `MissingToolchangePurge` guard tolerates a height-limited last layer when `extruder_printable_height` is configured (the wipe-tower module legitimately emits no tower entity there).
+- Tests: new `modules/core-modules/wipe-tower/tests/mmu_hardware_config_schema_tdd.rs` (AC-1), new `modules/core-modules/machine-gcode-emit/tests/semm_choreography_tdd.rs` (AC-2..AC-8, AC-N2); extended `wipe_tower_tdd.rs` (AC-9, AC-10, AC-12, updated canonical ramming-depth fixtures), `bed_bounds_tdd.rs` (AC-13, AC-14), `finalization_live_tdd.rs`, `wipe_tower_body_tdd.rs`, `wipe_tower_wall_tdd.rs`, `wipe_tower_config_schema_tdd.rs` (retired `single_extruder_multi_material` from the deferred list); `machine_gcode_emit_tdd.rs` (`wait_for_temp` fixture sets `single_extruder_multi_material=false` per canonical gate); `crates/slicer-config/tests/registry_assembly_tdd.rs` (shared reconciliation + no new host-default warning), `crates/slicer-scheduler/tests/integration/config_bounds_enforcement_tdd.rs` (AC-11), `crates/slicer-runtime/tests/contract/config_view_binding_tdd.rs` (AC-N1).
+- `docs/15_config_keys_reference.md`: regenerated (`541 module keys, 82 host keys, 34 Orca deviation(s)`).
+- `docs/DEVIATION_LOG.md`: appended `DEV-229` (SEMM re-seam / tower-local Y / pre-T ordering), `DEV-230` (single zigzag over reserved ramming depth and deferred boundary/MK4 machinery), `DEV-231` (multi-extruder validation diagnostics + `filament_change_length` deferral).
+- `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md`: updated `filament_minimal_purge_on_wipe_tower` row to implemented and recorded the `filament_change_length` exclusion/deferral.
+
+### Implementation notes
+
+- **Ramming depth and band:** default SEMM ramming parameters `"120 100 ..."` produce `ram_line_width = 0.48`, `usable_width = 58.8`, `ramming_volume = 21.525`, `ramming_depth = 4 * 0.48 = 1.92 mm` at `60 x 0.4 x 0.2`; `plan_tower_depths` / block tiling reserve it and scan rows start below it. The ramming entity itself remains one 4-point zigzag over `ram_y_step` (`DEV-230`).
+- **SEMM association and E contract:** a wipe-tower run maps to the nearest preceding `ToolChange` when no non-WipeTower move intervened; unload emits before the `ToolChange`, load after the `FilamentStart` injection; synthesized `Move.e` is the absolute anchor (`e_position + delta`) so the serializer emits the intended relative G-code `E` (verified live in D1-D4; initial naive relative-in-Move emission produced 10x deltas and was fixed).
+- **Tower Y coordinate:** `machine-gcode-emit` does not co-declare `wipe_tower_y` (per key accounting); SEMM moves therefore use tower-local `y = line_width / 2` while X uses absolute `wipe_tower_x` span. Recorded as `DEV-229` / Rule 9 draft 1.
+
+### Verification results (closing tree)
+
+- `cargo xtask gen-config-docs` and `--check` - exit 0 (`541 module keys, 82 host keys, 34 Orca deviation(s)`).
+- `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` - exit 0 (48 lockfiles synced, 27 root-workspace members skipped; `machine_gcode_emit_guest` and `wipe-tower-guest` rebuilt; final `--check` exit 0).
+- `cargo build --workspace` - exit 0.
+- `cargo check --workspace --all-targets` - exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` - exit 0.
+- `cargo xtask check-literals` - exit 0 (`0 violation(s) in 0 file(s)`).
+- `cargo xtask check-test-quality` - exit 0 (`0 finding(s) in 0 file(s)`).
+- `cargo xtask check-fmt` - exit 0 (`80 package(s) clean`).
+- `cargo test -p wipe-tower --test mmu_hardware_config_schema_tdd` - 3 passed, 0 failed.
+- `cargo test -p wipe-tower --test wipe_tower_tdd` - 30 passed, 0 failed.
+- `cargo test -p wipe-tower --test bed_bounds_tdd` - 15 passed, 0 failed.
+- `cargo test -p wipe-tower --test finalization_live_tdd` - 11 passed, 0 failed.
+- `cargo test -p machine-gcode-emit --test semm_choreography_tdd` - 8 passed, 0 failed.
+- `cargo test -p machine-gcode-emit --test machine_gcode_emit_tdd` - 41 passed, 0 failed.
+- `cargo test -p slicer-config --test registry_assembly_tdd` - 31 passed, 0 failed.
+- `cargo test -p slicer-scheduler --test scheduler_integration -- config_bounds_enforcement_tdd` - 40 passed (71 filtered), 0 failed.
+- `cargo test -p slicer-runtime --test contract -- config_view_binding_tdd integrated_parity_wipe_tower_tdd` - 23 passed (302 filtered), 0 failed.
+- `cargo test -p slicer-runtime --test executor -- finalization_live_tdd` - 2 passed (262 filtered), 0 failed.
+- `cargo test -p slicer-gcode --lib` - 35 passed, 0 failed.
+
+### Rule 8 live differential
+
+- OrcaSlicer: installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`; output header `; generated by OrcaSlicer 2.5.1 on 2026-12-28`.
+- Presets: `target/orca-vendor` (`BBL/machine/Custom X1 Carbon 0.4 nozzle.json`, `BBL/process/0.20mm Standard @Custom X1C.json`, `BBL/filament/P92 Filament A.json` + `P92 Filament B.json`; per-tool D5/D6 values supplied through temporary filament-preset edits restored after the run). Model: `target/scratch/orca-diff-20/models/two_tool_10.3mf`.
+- Orca command shape: `orca-slicer.exe --slice 0 --load-settings <machine>;<process> --load-filaments <A;B> --arrange=0 --auxiliary-fan=0 --additional-cooling-fan-speed=0 --machine-start-gcode=START --machine-end-gcode=END --change-filament-gcode=CHANGE --enable-prime-tower=1 --wipe-tower-x=30 --wipe-tower-y=50 --prime-tower-width=60 --wipe-tower-type=type2 --layer-change-gcode=G92\ E0 --enable-filament-ramming=1 --single-extruder-multi-material=1 [per-case overrides] --outputdir <dir> <model>`.
+- Port command shape: `target/debug/pnp_cli.exe slice --model <model> --module-dir modules/core-modules --no-default-module-paths --config <per-case JSON> --output <out.gcode> --no-progress-events` with port base `layer_height=0.2`, `initial_layer_print_height=0.2`, `nozzle_diameter=0.4`, `line_width=0.5`, `wipe_tower_x=30`, `wipe_tower_y=50`, `prime_tower_width=60`, `prime_volume=45`, `retract_length=2`, matching start/end/change macros, nozzles `[200,230]`.
+- Driver/evidence: `target/scratch/orca-diff-67/run_diff67.py`, `results.json`, per-case `out/{orca,port}_<case>.gcode` (all ignored under `target/`). Windows Python subprocess exit codes are shown unsigned (e.g. Orca rejection `4294967232` = negative exit).
+
+| Case | CLI overrides | OrcaSlicer 2.5.1 measured | Port measured | Verdict |
+|---|---|---|---|---|
+| D1 | 2-tool SEMM defaults | unload pure-E `-15@6000, -55.3@5400, -15.8@2700, -7.9@1620`; 8 cooling strokes `E +5/-5` alternating (`F 519..802`); park `E +2.0@2000`; load pure-E `18@180`; load X moves `E 63` and `E 9` | unload pure-E identical `-15@6000, -55.3@5400, -15.8@2700, -7.9@1620`; 8 cooling strokes `E +5/-5` alternating (`F 1557.6..2407.2`); park `E +2.0@2000`; load `18@180`, `E 63`, `E 9` | Match on ladder/park/load distances and counts; cooling `F` differs because Orca rib-square width ~27.5 mm vs port 60 mm (`DEV-215`/`DEV-226`) |
+| D2 | `--cooling-tube-retraction 60 --cooling-tube-length 8 --filament-unloading-speed-start 80 --filament-unloading-speed 60` | ladder `-15@4800, -34.3@3600, -9.8@1800, -4.9@1080`; 8 cooling strokes `E +8/-8`; park `-28@2000` | ladder identical `-15@4800, -34.3@3600, -9.8@1800, -4.9@1080`; 8 cooling strokes `E +8/-8`; park `-28@2000` | Match |
+| D3 | `--filament-cooling-moves 2 --filament-cooling-initial-speed 2 --filament-cooling-final-speed 5 --filament-stamping-distance 1 --filament-stamping-loading-speed 20` | 4 cooling strokes `E +5/-5`; stamping only on `i=1`: stationary retract `-3.5@5400` + 6 alternating `E 0.5833` moves (total 3.5 mm); second cooling pair after | 4 cooling strokes `E +5/-5`; stamping only on `i=1`: stationary retract `-3.5@5400` + 2 there-and-back moves `E 1.75` each (total 3.5 mm); second cooling pair after | Match on placement (`i=1` only), stamping E total 3.5 and retract `-3.5@5400`; sub-move count differs with tower width (`DEV-226`) |
+| D4 | `--filament-toolchange-delay 1.5 --parking-pos-retraction 100 --extra-loading-move 8 --high-current-on-filament-swap=1` | `G4 S1.500`; park `-6.0@2000`; load `E 21.6@180`, X moves `E 75.6` / `E 10.8`; `M907 E750` before unload; `M907 E550` after load | `G4 S1.500`; park `-6.0@2000`; load `E 21.6@180`, X moves `E 75.6` / `E 10.8`; `M907 E750` before unload; `M907 E550` after load | Match |
+| D5 | `--single-extruder-multi-material=0 --wait-for-temp-on-wipe-tower=1 --filament-multitool-ramming 1,0 --filament-multitool-ramming-volume 12,10 --filament-multitool-ramming-flow 6,10` | CLI vector override materialized `1,1 / 12,12 / 6,6` in CONFIG_BLOCK (Orca CLI limitation); preset-file rerun materialized `1,0 / 12,10 / 6,10`: zero unload ladder (`E-15` absent), `M109` deferred wait present at tower (`50` wait commands), ramming band at tower entry with tool 0 enabled | zero unload ladder (`E-15` absent); deferred wait `M109` present at tower (`98` wait commands, run-frequency divergence); multitool ramming zigzag at tower entry for old-tool 0 block (`Y50..51`), tool 1 disabled | Match on zero SEMM choreography, deferred wait enabled, tool-0-only ramming; wait-run frequency differs (existing run scanning) |
+| D6 | `--filament-minimal-purge-on-wipe-tower 5,25` with flush-into + `--prime-volume=10` | CLI override materialized `5,5`; preset-file rerun materialized `5,25`. With default Orca `flush_volumes_matrix = 0,137,69,0`, tower_e default `8300.6254` -> floors `8300.561` (floors mostly masked by matrix) | port config `filament_minimal_purge_on_wipe_tower = 5,25` (no matrix -> `prime_volume=10`), tower_e default `7508.6304` -> floors `8017.7313` (+509.1009, floors bind) | Partial live oracle: Orca default matrix exceeds 5/25 floors; port per-tool floors bind and AC-12 unit test pins floors 5/25 exactly |
+| D7 | 2-extruder `--nozzle-diameter 0.4,0.4 --extruder-printable-area 0x0,200x0,200x200,0x200#50x0,250x0,250x200,50x200 --extruder-printable-height 100,1`, tower x 10 vs 60 | x=10 rejected (`Prime tower is partially outside the printable area...`, exit unsigned `4294967232`); x=60 accepted (rc 0, `1,114,265` bytes, 3 prime-tower sections on last layer) | x=10 rejected fatal code 3: `wipe_tower corner (6.800, 46.800) lies outside extruder_printable_area bed polygon for extruder 1`; x=60 accepted (rc 0, `398,165` bytes, 0 prime-tower sections on last layer) | Match on shared-bed reject/accept; last-layer live shape differs because the model's last layer has a single toolchange to extruder 1 (port skips its purge/body per AC-14; Orca retains 3 tower sections); AC-14 unit test pins tool-1 skip with tool-0 emit |
+
+Live observations beyond the recorded rows:
+
+- Port SEMM moves emit at tower-local `Y = line_width / 2` (`0.25`) while Orca emits transformed tower-frame `Y` around `40..80`; recorded as `DEV-229` (Rule 9 draft 1).
+- Host-emitted pre-`T<n>` retract (`E-2 F2400`) appears before the port unload ladder; Orca places its `E-2 F1800` inside the toolchange sequence (`DEV-229`).
+- Port `M104/M109` temperature count is higher than Orca (`99` vs `51` preheat in D1-D4; `400/98` vs `103/50` in D5) because `machine-gcode-emit`'s run scanner and host tool-change emission fire at higher frequency; the deferred wait itself is present and correctly gated.
+- Orca `--filament-minimal-purge-on-wipe-tower` / `--filament-multitool-ramming` CLI vector overrides broadcast the first value across tools (`5,5` / `1,1`), so per-tool live oracle verification used temporary per-filament preset values in `target/orca-vendor` (restored after the run).
+
+### Rule 9 deferral drafts (unnumbered - orchestrator assigns IDs)
+
+1. **Tower-origin Y placement for SEMM choreography / `wipe_tower_y` co-declaration.** Port SEMM moves use tower-local `y = line_width / 2` and absolute `wipe_tower_x`; either co-declare `wipe_tower_y` on `machine-gcode-emit` or re-seam through a host tower-origin transform, and reconcile pre-`T<n>` retract ordering (`DEV-229`).
+2. **`filament_change_length`.** Type1 / dual-nozzle only; zero `WipeTower2.cpp` read sites; declare when `wipe_tower_type` + multi-nozzle filament grouping exist (`DEV-231`).
+3. **Multi-row ramming loop + boundary wipe start + MK4 cold ramming.** Fill the full reserved `ramming_depth` with repeated ramming rows, port `boundary_wipe_start` wipe-row quantization, `m_is_mk4mmu3` cold-ramming/`M591`, `single_extruder_multi_material_priming`, `GCode::is_ramming` travel gating, and typed `GCodeCommand` variants for `M907`/`M906`/`M900`/`M572`/`G4`/`M400` (`DEV-230`).
+4. **Port selection / rib square-tower replanning.** `wipe_tower_type` selector and `WipeTower::plan_tower_new`-style rib square width replanning (already tracked by `DEV-215` / `DEV-226`) plus port-side shared-polygon clipping equivalence notes (`DEV-231`).

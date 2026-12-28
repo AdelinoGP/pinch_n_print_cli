@@ -639,12 +639,9 @@ fn wipe_tower_declares_wall_rotation_and_extra_flow_keys() {
         "wipe_tower_extra_flow: canonical max"
     );
 
-    // AC-1 / AC-N3: the three deferred keys must not be declared here.
-    for deferred in [
-        "purge_in_prime_tower",
-        "single_extruder_multi_material",
-        "wipe_tower_extra_spacing",
-    ] {
+    // AC-1 / AC-N3: the two still-deferred keys must not be declared here.
+    // (`single_extruder_multi_material` became live in packet 67.)
+    for deferred in ["purge_in_prime_tower", "wipe_tower_extra_spacing"] {
         assert!(
             m.get("config")
                 .and_then(|config| config.get("schema"))

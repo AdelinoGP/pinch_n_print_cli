@@ -1489,3 +1489,141 @@ fn p94_top_surface_expansion_bounds() {
         Some(&ConfigValue::Float(0.5))
     );
 }
+
+/// Packet 67 AC-11: the MMU hardware / SEMM / extruder-bound keys enforce
+/// their manifest bounds and ADR-0075 denied scopes, while the unbounded
+/// negative `extra_loading_move` and per-tool/per-extruder overrides pass.
+#[test]
+fn p67_mmu_hardware_bounds_and_scopes() {
+    let wipe_manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/wipe-tower/wipe-tower.toml");
+    let wipe = load_module_from_paths(&wipe_manifest, &wipe_manifest.with_extension("wasm"))
+        .expect("real wipe-tower manifest must load");
+    let emit_manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml");
+    let emit = load_module_from_paths(&emit_manifest, &emit_manifest.with_extension("wasm"))
+        .expect("real machine-gcode-emit manifest must load");
+    let bounds = ConfigBoundsIndex::try_from_modules([&wipe, &emit])
+        .expect("wipe-tower and machine-gcode-emit schemas reconcile");
+
+    let rejected = [
+        ("cooling_tube_retraction", ConfigValue::Float(-1.0)),
+        ("cooling_tube_length", ConfigValue::Float(-0.1)),
+        ("parking_pos_retraction", ConfigValue::Float(-1.0)),
+        ("filament_cooling_moves", ConfigValue::Int(21)),
+        (
+            "filament_minimal_purge_on_wipe_tower",
+            ConfigValue::Float(-1.0),
+        ),
+        ("extruder_printable_height", ConfigValue::Float(1001.0)),
+    ];
+    for (key, value) in rejected {
+        let source = HashMap::from([(key.to_string(), value)]);
+        let error = resolve_global_config(&source, &bounds)
+            .expect_err("out-of-range packet 67 value must reject");
+        match error {
+            ConfigResolutionError::OutOfRange {
+                key: ref rejected_key,
+                ..
+            } => assert_eq!(
+                rejected_key, key,
+                "rejection must name the offending key {key}"
+            ),
+            other => panic!("expected OutOfRange naming {key}, got {other:?}"),
+        }
+    }
+
+    // `extra_loading_move` has no bounds: negatives are canonical defaults.
+    resolve_global_config(
+        &HashMap::from([("extra_loading_move".to_string(), ConfigValue::Float(-5.0))]),
+        &bounds,
+    )
+    .expect("extra_loading_move = -5.0 must be accepted");
+
+    // `cooling_tube_length` is whole-print-only: tool scope denied.
+    let tool_scope = HashMap::from([(
+        "tool_config:0:cooling_tube_length".to_string(),
+        ConfigValue::Float(10.0),
+    )]);
+    let error = resolve_config(
+        &tool_scope,
+        &bounds,
+        &ResolutionTarget {
+            tool_index: Some(0),
+            ..ResolutionTarget::default()
+        },
+        &ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        },
+    )
+    .expect_err("cooling_tube_length at tool scope must be denied");
+    assert_eq!(
+        error,
+        ResolutionError::ScopeDenied {
+            key: "cooling_tube_length".to_owned(),
+            scope: slicer_config::ConfigScope::Tool(0),
+        }
+    );
+
+    // `single_extruder_multi_material` is whole-print-only: extruder scope denied.
+    let extruder_scope = HashMap::from([(
+        "extruder_config:0:single_extruder_multi_material".to_string(),
+        ConfigValue::Bool(false),
+    )]);
+    let error = resolve_config(
+        &extruder_scope,
+        &bounds,
+        &ResolutionTarget {
+            extruder_index: Some(0),
+            ..ResolutionTarget::default()
+        },
+        &ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        },
+    )
+    .expect_err("single_extruder_multi_material at extruder scope must be denied");
+    assert_eq!(
+        error,
+        ResolutionError::ScopeDenied {
+            key: "single_extruder_multi_material".to_owned(),
+            scope: slicer_config::ConfigScope::Extruder(0),
+        }
+    );
+
+    // Per-tool `filament_cooling_moves = 0` and per-extruder
+    // `extruder_printable_height = 180.0` are in bounds and allowed.
+    resolve_config(
+        &HashMap::from([(
+            "tool_config:1:filament_cooling_moves".to_string(),
+            ConfigValue::Int(0),
+        )]),
+        &bounds,
+        &ResolutionTarget {
+            tool_index: Some(1),
+            ..ResolutionTarget::default()
+        },
+        &ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        },
+    )
+    .expect("tool_config:1:filament_cooling_moves = 0 must be accepted");
+    resolve_config(
+        &HashMap::from([(
+            "extruder_config:1:extruder_printable_height".to_string(),
+            ConfigValue::Float(180.0),
+        )]),
+        &bounds,
+        &ResolutionTarget {
+            extruder_index: Some(1),
+            ..ResolutionTarget::default()
+        },
+        &ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        },
+    )
+    .expect("extruder_config:1:extruder_printable_height = 180.0 must be accepted");
+}
