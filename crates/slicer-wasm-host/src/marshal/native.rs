@@ -2274,8 +2274,25 @@ pub fn build_native_finalization_request(
     module: &CompiledModuleLive<'_>,
     layers: &[slicer_ir::LayerCollectionIR],
 ) -> NativeFinalizationRequest {
-    let _ = input;
+    let declared_keys = module.config_view.declared_keys().to_vec();
+    let region_configs = match input.region_map.as_deref() {
+        Some(map) => map
+            .entries
+            .keys()
+            .map(|key| {
+                (
+                    key.clone(),
+                    slicer_scheduler::execution_plan::project_declared_config_view(
+                        map.config_for(key),
+                        declared_keys.iter().map(String::as_str),
+                    ),
+                )
+            })
+            .collect(),
+        None => std::collections::HashMap::new(),
+    };
     NativeFinalizationRequest {
+        region_configs,
         // Region keys are shown as the WASM leg shows them: `Custom` paint
         // values degrade to `ToolIndex(0)` (`finalization_region_key_ir_to_wit`).
         layers: layers

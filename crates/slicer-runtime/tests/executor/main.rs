@@ -120,3 +120,5 @@ mod support_interface_fill_holder_dispatch;
 mod top_surface_expansion_tdd;
 mod tree_support_top_gap_variable_height_tdd;
 mod uncompensated_footprint_readers_tdd;
+mod zaa_layer_finalization_tdd;
+mod zaa_slice_plane_consistency_tdd;

@@ -368,6 +368,8 @@ is the authoritative catalog of their defaults and ranges.
 | `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `monotonic-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
+| `zaa_dont_alternate_fill_direction` | bool | `—` | — | — | `monotonic-infill` |
+| `zaa_enabled` | bool | `—` | — | — | `monotonic-infill` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `monotonicline-infill` |
 | `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `monotonicline-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonicline-infill` |
@@ -706,6 +708,10 @@ is the authoritative catalog of their defaults and ranges.
 | `wipe_tower_wall_type` | enum | `"rib"` | — (values: rectangle|cone|rib) | — | `wipe-tower` |
 | `wipe_tower_x` | float | `10.0` | [0.0, 300.0] | — | `wipe-tower` |
 | `wipe_tower_y` | float | `10.0` | [0.0, 300.0] | — | `wipe-tower` |
+| `zaa_dont_alternate_fill_direction` | bool | `—` | — | — | `z-anti-aliasing` |
+| `zaa_enabled` | bool | `—` | — | — | `z-anti-aliasing` |
+| `zaa_min_z` | float | `—` | [0.0, 100.0] | — | `z-anti-aliasing` |
+| `zaa_minimize_perimeter_height` | float | `—` | [0.0, 90.0] | — | `z-anti-aliasing` |
 <!-- END GENERATED: module-config-keys -->
 
 **Note — `dont_filter_internal_bridges`:** since packet 234a the value selects
@@ -934,6 +940,10 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `travel_jerk` | float | `12.0` | >= 0 (canonical coFloats default 12, min 0; layer-1+ travel jerk) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `use_relative_e_distances` | bool | `true` | — (false selects M82; serializer issues G92 E0 on mode change (packet 54)) | — | `run.rs::DEFAULT_USE_RELATIVE_E_DISTANCES` |
 | `wall_generator` | string | `"classic"` | — (values classic or arachne; selects the perimeter-generator claim holder (com.core.classic-perimeters vs com.core.arachne-perimeters) at module-load time, before ResolvedConfig exists (packet 112 Step 10)) | — | `slicer-scheduler::execution_plan::DEFAULT_WALL_GENERATOR` |
+| `zaa_dont_alternate_fill_direction` | bool | `false` | — (canonical coBool default false; disables alternating fill direction when ZAA is enabled) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `zaa_enabled` | bool | `false` | — (canonical coBool default false; enables Z-layer contouring (ZAA) in com.core.z-anti-aliasing) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `zaa_min_z` | float | `0.05` | 0 to 100 (canonical coFloat mm [0, 100] default 0.05; minimum Z-layer height and slicing-plane control) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `zaa_minimize_perimeter_height` | float | `35.0` | 0 to 90 (canonical coFloat deg [0, 90] default 35.0; slope threshold for top-surface perimeter height reduction (0 disables)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 <!-- END GENERATED: host-speeds -->
 
 **Support filament selection:** `support_filament` and

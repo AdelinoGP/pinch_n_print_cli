@@ -152,6 +152,10 @@ pub struct PrepassStageInput<'a> {
 pub struct FinalizationStageInput<'a> {
     /// Arc-cloned from `blackboard.mesh()` at the call site.
     pub mesh: Arc<MeshIR>,
+    /// Arc-cloned from `blackboard.region_map()` at the call site. Feeds the
+    /// additive `config-for-region` finalization output-builder method
+    /// (ADR-0081); `None` falls back to the stage's whole-print config view.
+    pub region_map: Option<Arc<RegionMapIR>>,
     /// Unused lifetime anchor; kept for signature symmetry and future field-level borrows.
     pub _phantom: std::marker::PhantomData<&'a ()>,
 }

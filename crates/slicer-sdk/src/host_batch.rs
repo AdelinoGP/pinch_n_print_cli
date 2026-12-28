@@ -273,6 +273,44 @@ pub fn raycast_z_down_batch(requests: &[RaycastRequest]) -> Vec<Option<f32>> {
     }
 }
 
+/// Cast several upward rays in one host call.
+#[must_use]
+pub fn raycast_z_up_hit_batch(requests: &[RaycastRequest]) -> Vec<Option<crate::host::RaycastHit>> {
+    #[cfg(not(feature = "wasm-guest"))]
+    {
+        requests
+            .iter()
+            .map(|r| crate::host::raycast_z_up_hit(&r.object_id, r.x, r.y, r.start_z))
+            .collect()
+    }
+    #[cfg(feature = "wasm-guest")]
+    {
+        use wit::slicer::common::host_services as svc;
+        let wit_requests: Vec<svc::RaycastRequest> = requests
+            .iter()
+            .map(|r| svc::RaycastRequest {
+                object_id: r.object_id.clone(),
+                x: r.x,
+                y: r.y,
+                start_z: r.start_z,
+            })
+            .collect();
+        svc::raycast_z_up_hit_batch(&wit_requests)
+            .into_iter()
+            .map(|opt| {
+                opt.map(|hit| crate::host::RaycastHit {
+                    distance: hit.distance,
+                    normal: Point3 {
+                        x: hit.normal.x,
+                        y: hit.normal.y,
+                        z: hit.normal.z,
+                    },
+                })
+            })
+            .collect()
+    }
+}
+
 /// Query several surface normals in one host call.
 #[must_use]
 pub fn surface_normal_at_batch(requests: &[SurfaceNormalRequest]) -> Vec<Option<Point3>> {
@@ -349,7 +387,9 @@ package slicer:common {
         simplify-polygon-batch: func(requests: list<simplify-request>) -> list<polygon>;
 
         record raycast-request { object-id: object-id, x: f32, y: f32, start-z: f32 }
+        record raycast-hit { distance: f32, normal: point3 }
         raycast-z-down-batch: func(requests: list<raycast-request>) -> list<option<f32>>;
+        raycast-z-up-hit-batch: func(requests: list<raycast-request>) -> list<option<raycast-hit>>;
 
         record surface-normal-request { object-id: object-id, x: f32, y: f32, z: f32 }
         surface-normal-at-batch: func(requests: list<surface-normal-request>) -> list<option<point3>>;

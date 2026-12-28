@@ -58,6 +58,8 @@ package slicer:common {
         enum offset-join-type { miter, round, square }
         raycast-z-down: func(object-id: object-id, x: f32, y: f32, start-z: f32) -> option<f32>;
         surface-normal-at: func(object-id: object-id, x: f32, y: f32, z: f32) -> option<point3>;
+        record raycast-hit { distance: f32, normal: point3 }
+        raycast-z-up-hit: func(object-id: object-id, x: f32, y: f32, start-z: f32) -> option<raycast-hit>;
         object-bounds: func(object-id: object-id) -> bounding-box3;
         clip-polygons: func(subject: list<ex-polygon>, clip: list<ex-polygon>, op: clip-operation) -> list<ex-polygon>;
         offset-polygons: func(polygons: list<ex-polygon>, delta-mm: f32, join: offset-join-type, arc-tolerance-mm: f32, miter-limit: option<f32>) -> list<ex-polygon>;
@@ -367,16 +369,37 @@ pub fn log_error(message: &str) {
 
 // ── Mesh source injection ───────────────────────────────────────────────
 
+/// A `+Z` ray hit returned by [`raycast_z_up_hit`]: the distance along `+Z`
+/// from the requested start Z, and the hit triangle's unit normal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RaycastHit {
+    /// Distance along `+Z` from `start_z` to the hit surface (mm).
+    pub distance: f32,
+    /// Unit normal of the hit triangle.
+    pub normal: Point3,
+}
+
 /// Backing source for mesh queries (`raycast_z_down`, `surface_normal_at`,
-/// `object_bounds`). Production embedders install a real implementation that
-/// reads from the host's MeshIR through [`install_mesh_source_guard`]; tests
-/// use [`test_support::install_mesh_source`].
+/// `raycast_z_up_hit`, `object_bounds`). Production embedders install a real
+/// implementation that reads from the host's MeshIR through
+/// [`install_mesh_source_guard`]; tests use [`test_support::install_mesh_source`].
 pub trait MeshSource: Send + Sync + 'static {
     /// Cast a ray from `(x, y, start_z)` straight down `-Z`. Returns the
     /// hit Z if any, `None` if no surface is hit.
     fn raycast_z_down(&self, object_id: &str, x: f32, y: f32, start_z: f32) -> Option<f32>;
     /// Returns the surface normal at the given world-space point, if known.
     fn surface_normal_at(&self, object_id: &str, x: f32, y: f32, z: f32) -> Option<Point3>;
+    /// Cast a ray from `(x, y, start_z)` straight up `+Z`. Returns the nearest
+    /// hit and its unit normal, or `None` if no surface is hit.
+    fn raycast_z_up_hit(
+        &self,
+        _object_id: &str,
+        _x: f32,
+        _y: f32,
+        _start_z: f32,
+    ) -> Option<RaycastHit> {
+        None
+    }
     /// Returns axis-aligned object bounds (mm) or `None` if the object is
     /// unknown to the source.
     fn object_bounds(&self, object_id: &str) -> Option<BoundingBox3>;
@@ -459,6 +482,32 @@ pub fn surface_normal_at(object_id: &str, x: f32, y: f32, z: f32) -> Option<Poin
             x: p.x,
             y: p.y,
             z: p.z,
+        })
+    }
+}
+
+/// Casts a vertical ray upward against an object mesh.
+///
+/// Returns the nearest hit (`distance` along `+Z`, triangle unit normal), or
+/// `None` when no surface is found or no [`MeshSource`] is installed.
+#[must_use]
+pub fn raycast_z_up_hit(object_id: &str, x: f32, y: f32, start_z: f32) -> Option<RaycastHit> {
+    #[cfg(not(feature = "wasm-guest"))]
+    {
+        with_mesh_source(|src| src.and_then(|s| s.raycast_z_up_hit(object_id, x, y, start_z)))
+    }
+    #[cfg(feature = "wasm-guest")]
+    {
+        __sdk_host_services_import::slicer::common::host_services::raycast_z_up_hit(
+            object_id, x, y, start_z,
+        )
+        .map(|hit| RaycastHit {
+            distance: hit.distance,
+            normal: Point3 {
+                x: hit.normal.x,
+                y: hit.normal.y,
+                z: hit.normal.z,
+            },
         })
     }
 }

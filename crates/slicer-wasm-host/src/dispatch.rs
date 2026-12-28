@@ -1791,6 +1791,7 @@ impl WasmRuntimeDispatcher {
         instance_pool: &Arc<crate::pool::WasmInstancePool>,
         config_view: &slicer_ir::ConfigView,
         mesh_ir: Arc<slicer_ir::MeshIR>,
+        region_map: Option<Arc<slicer_ir::RegionMapIR>>,
         layers: &mut [slicer_ir::LayerCollectionIR],
         ir_writes: &[String],
     ) -> Result<Vec<host::FinalizationBuilderPush>, DispatchError> {
@@ -1830,6 +1831,8 @@ impl WasmRuntimeDispatcher {
 
             let ctx = HostExecutionContextBuilder::new(module_id.to_string(), 0.0, 0.0)
                 .mesh_ir(Some(mesh_ir))
+                .region_map(region_map)
+                .declared_config_keys(config_view.declared_keys().to_vec())
                 .build()
                 .with_finalization_ir_writes(ir_writes);
             let mut store = self.new_call_store(ctx);
@@ -3832,6 +3835,11 @@ impl FinalizationStageRunner for WasmRuntimeDispatcher {
                     message: "native entry family does not match finalization runner".to_string(),
                 });
             };
+            let _mesh_guard = slicer_sdk::host::install_mesh_source_guard(Box::new(
+                crate::host::NativeMeshSource {
+                    mesh: std::sync::Arc::clone(&input.mesh),
+                },
+            ));
             let response = match with_native_tool_topology(module, || {
                 entry(&crate::marshal::native::build_native_finalization_request(
                     stage_export,
@@ -3885,6 +3893,7 @@ impl FinalizationStageRunner for WasmRuntimeDispatcher {
             &module.instance_pool,
             &module.config_view,
             input.mesh.clone(),
+            input.region_map.clone(),
             layers,
             module.ir_writes,
         ) {
@@ -4747,6 +4756,22 @@ pub fn apply_finalization_pushes(
                             })
                             .collect(),
                     ),
+                    host::WitEntityMutation::SetContouredPathPoints(v) => {
+                        EntityMutation::SetContouredPathPoints(
+                            v.into_iter()
+                                .map(|pt| slicer_ir::Point3WithWidth {
+                                    x: pt.x,
+                                    y: pt.y,
+                                    z: pt.z,
+                                    width: pt.width,
+                                    flow_factor: pt.flow_factor,
+                                    overhang_quartile: pt.overhang_quartile,
+                                    dist_to_top_mm: pt.dist_to_top_mm,
+                                    overhang_distance_mm: pt.overhang_distance_mm,
+                                })
+                                .collect(),
+                        )
+                    }
                     host::WitEntityMutation::SetPointSpeedFactors(v) => {
                         EntityMutation::SetPointSpeedFactors(v)
                     }
@@ -4957,6 +4982,7 @@ mod fatal_policy_tests {
             &WasmInstancePool::placeholder(),
             &config,
             Arc::new(MeshIR::default()),
+            None,
             &mut layers,
             &[],
         )

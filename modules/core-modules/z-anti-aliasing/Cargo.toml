@@ -1,0 +1,24 @@
+[package]
+name = "z-anti-aliasing"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Z Anti-Aliasing (ZAA) contouring module for the LayerFinalization stage"
+
+[dependencies]
+slicer-sdk = { path = "../../../crates/slicer-sdk", default-features = false }
+wit-bindgen = { workspace = true, optional = true }
+slicer-schema = { path = "../../../crates/slicer-schema" }
+slicer-ir = { path = "../../../crates/slicer-ir" }
+slicer-core = { path = "../../../crates/slicer-core" }
+
+[dev-dependencies]
+slicer-sdk = { path = "../../../crates/slicer-sdk", features = ["test"] }
+
+[lints]
+workspace = true
+
+[features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+wasm-guest = ["dep:wit-bindgen", "slicer-sdk/wasm-guest"]

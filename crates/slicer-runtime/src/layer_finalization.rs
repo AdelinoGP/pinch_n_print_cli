@@ -153,6 +153,7 @@ pub fn execute_layer_finalization_owned(
         }
         let input = FinalizationStageInput {
             mesh: std::sync::Arc::clone(blackboard.mesh()),
+            region_map: blackboard.region_map().cloned(),
             _phantom: std::marker::PhantomData,
         };
         let res = runner.run_stage(&stage.stage_id, &live_module, input, &mut layers);

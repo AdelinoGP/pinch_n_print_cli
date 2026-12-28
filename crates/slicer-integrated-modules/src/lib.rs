@@ -71,6 +71,8 @@ use tree_support::TreeSupport;
 use wave_overhangs::WaveOverhangs;
 #[cfg(feature = "wipe-tower")]
 use wipe_tower::WipeTower;
+#[cfg(feature = "z-anti-aliasing")]
+use z_anti_aliasing::ZAntiAliasing;
 
 #[cfg(feature = "raft-default")]
 use raft_default::RaftDefault;
@@ -282,6 +284,11 @@ manifest_const!(
     RAFT_DEFAULT_MANIFEST,
     "raft-default",
     "../../../modules/core-modules/raft-default/raft-default.toml"
+);
+manifest_const!(
+    Z_ANTI_ALIASING_MANIFEST,
+    "z-anti-aliasing",
+    "../../../modules/core-modules/z-anti-aliasing/z-anti-aliasing.toml"
 );
 
 macro_rules! integrated_registry {
@@ -610,6 +617,13 @@ integrated_registry!(
         "com.core.traditional-support-interface-grid",
         "integrated://traditional-support-interface-grid"
     ),
+    (
+        "z-anti-aliasing",
+        Z_ANTI_ALIASING_MANIFEST,
+        ZAntiAliasing,
+        "com.core.z-anti-aliasing",
+        "integrated://z-anti-aliasing"
+    ),
 );
 
 /// Return the generated prepared pair for every integrated module that declares
@@ -730,7 +744,8 @@ mod classic_perimeters_tests {
     not(feature = "machine-gcode-emit"),
     not(feature = "wave-overhangs"),
     not(feature = "raft-default"),
-    not(feature = "fan-mover")
+    not(feature = "fan-mover"),
+    not(feature = "z-anti-aliasing")
 ))]
 #[test]
 fn integrated_registrations_are_empty_by_default() {
@@ -778,7 +793,8 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "machine-gcode-emit"),
     not(feature = "wave-overhangs"),
     not(feature = "raft-default"),
-    not(feature = "fan-mover")
+    not(feature = "fan-mover"),
+    not(feature = "z-anti-aliasing")
 ))]
 mod hybrid_pilot_tests {
     use super::{integrated_registrations, native_entries};
@@ -877,7 +893,8 @@ mod hybrid_pilot_tests {
     feature = "machine-gcode-emit",
     feature = "wave-overhangs",
     feature = "raft-default",
-    feature = "fan-mover"
+    feature = "fan-mover",
+    feature = "z-anti-aliasing"
 ))]
 mod full_coverage_tests {
     use super::{integrated_registrations, native_entries};
@@ -1040,8 +1057,8 @@ mod full_coverage_tests {
         let unique: BTreeSet<_> = dependency_features.iter().collect();
         assert_eq!(unique.len(), dependency_features.len());
         // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
-        // + Packet 13 (3) + Packet 14 (6) = 40.
-        assert_eq!(dependency_features.len(), 40);
+        // + Packet 13 (3) + Packet 14 (6) + Packet 74 (1) = 41.
+        assert_eq!(dependency_features.len(), 41);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

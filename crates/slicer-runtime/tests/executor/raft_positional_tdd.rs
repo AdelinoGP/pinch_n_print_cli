@@ -203,7 +203,8 @@ fn raft_layer_index_equals_vec_position() {
     // makes the key type a compile-time assertion, and a raft index is a valid
     // key like any other.
     let raw_polygons_by_layer: HashMap<u32, HashMap<String, Vec<ExPolygon>>> =
-        batch_slice_objects_by_layer(blackboard.mesh().as_ref(), &plan.global_layers);
+        batch_slice_objects_by_layer(blackboard.mesh().as_ref(), &plan.global_layers, None)
+            .expect("slice batch succeeds");
     for layer in plan.global_layers.iter() {
         assert!(
             raw_polygons_by_layer.contains_key(&layer.index),

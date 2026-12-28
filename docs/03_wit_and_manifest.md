@@ -64,7 +64,7 @@ crates/slicer-schema/wit/
     prepass-support-geometry/prepass-support-geometry.wit                    # package slicer:prepass-support-geometry@2.1.0
     postpass-gcode-postprocess/postpass-gcode-postprocess.wit          # package slicer:postpass-gcode-postprocess@1.0.0
     postpass-text-postprocess/postpass-text-postprocess.wit             # package slicer:postpass-text-postprocess@1.0.0
-    finalization-layer-finalization/finalization-layer-finalization.wit  # package slicer:finalization-layer-finalization@1.4.0
+    finalization-layer-finalization/finalization-layer-finalization.wit  # package slicer:finalization-layer-finalization@1.5.0
 ```
 
 **Host** consumption is defined in `crates/slicer-wasm-host/src/host.rs`. That file
@@ -779,7 +779,8 @@ imports live in `crates/slicer-schema/wit/deps/common.wit`, package
 `slicer:common`, split across three interfaces:
 
 - `host-services` — logging (`log`), mesh queries that keep mesh data host-side
-  (`raycast-z-down`, `surface-normal-at`, `object-bounds`), host-side Clipper2
+  (`raycast-z-down`, `raycast-z-up-hit`, `raycast-z-up-hit-batch`,
+  `surface-normal-at`, `object-bounds`), host-side Clipper2
   geometry ops (`clip-polygons`, `offset-polygons`, `simplify-polygon`), the
   host-only-algorithm bridges (`medial-axis`, `generate-arachne-walls`), and
   `now-us` and `tool-count`. Modules import it as
@@ -1155,7 +1156,11 @@ is the idiomatic component-model spelling (cf. `wasi:cli/run@0.2.0#run`).
 ### `finalization-layer-finalization/finalization-layer-finalization.wit`
 
 **Source of truth:** `crates/slicer-schema/wit/deps/finalization-layer-finalization/finalization-layer-finalization.wit`
-(package `slicer:finalization-layer-finalization@1.4.0` — 1.3.0 → 1.4.0 added
+(package `slicer:finalization-layer-finalization@1.5.0` — 1.4.0 → 1.5.0 added
+the additive `entity-mutation` variant `set-contoured-path-points` (ZAA
+subdivision permitted on `order_lock`-bearing entities, ADR-0081) and
+`finalization-output-builder.config-for-region(region-key) -> option<config-view>`
+for per-region config projection; 1.3.0 → 1.4.0 added
 the additive `finalization-output-builder.push-point-annotation` method, the
 guest channel for the entity-keyed mid-path `LayerCollectionIR.point_annotations`
 side table (packet 62, ADR-0080). 1.2.0 → 1.3.0 added

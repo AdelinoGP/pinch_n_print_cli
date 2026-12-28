@@ -4511,6 +4511,77 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: EXTRUDER_CAPABLE_SCOPES,
         vector_scope: VectorScope::Extruder,
     },
+    // P93 (packet orca-feature-gaps_74): Z Anti-Aliasing (ZAA). Canonical
+    // `PrintConfig.cpp` `init_fff_params` declares all four keys;
+    // `zaa_min_z` is `coFloat` mm [0, 100] default 0.05, and
+    // `zaa_minimize_perimeter_height` is `coFloat` deg [0, 90] default 35.
+    // All four are print-scoped and statable at every scope.
+    HostRuntimeKey {
+        key: "zaa_enabled",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta {
+            display: Some("Z contouring enabled"),
+            group: Some("Quality"),
+            description: Some("Enable Z-layer contouring (aka Z-layer anti-aliasing)."),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "zaa_min_z",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("0.05"),
+        meta: HostKeyMeta {
+            display: Some("Minimum Z height"),
+            group: Some("Quality"),
+            unit: Some("mm"),
+            description: Some("Minimum Z-layer height. Also controls the slicing plane."),
+            min: Some(0.0),
+            max: Some(100.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "zaa_minimize_perimeter_height",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("35.0"),
+        meta: HostKeyMeta {
+            display: Some("Minimize wall height angle"),
+            group: Some("Quality"),
+            unit: Some("deg"),
+            description: Some("Reduce the height of top-surface perimeters to match the model edge height. Set to 0 to disable."),
+            min: Some(0.0),
+            max: Some(90.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "zaa_dont_alternate_fill_direction",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta {
+            display: Some("Don't alternate fill direction"),
+            group: Some("Quality"),
+            description: Some("Disable alternating fill direction when using Z contouring."),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and

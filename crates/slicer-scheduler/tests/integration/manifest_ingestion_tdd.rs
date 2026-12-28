@@ -627,11 +627,12 @@ fn core_modules_directory_is_discoverable_and_all_load() {
     // + Packet 62 (fan-mover) + Packet 16 (traditional-support-interface-grid)
     // + Packet 13 (lateral-lattice-infill, lateral-honeycomb-infill, locked-zag-infill)
     // + Packet 14 (monotonicline-infill, alignedrectilinear-infill, concentric-infill,
-    //   hilbert-curve-infill, archimedean-chords-infill, octagram-spiral-infill) = 40.
+    //   hilbert-curve-infill, archimedean-chords-infill, octagram-spiral-infill)
+    // + Packet 74 (z-anti-aliasing) = 41.
     assert_eq!(
         report.modules.len(),
-        40,
-        "the core-module tree must report exactly 40 core modules"
+        41,
+        "the core-module tree must report exactly 41 core modules"
     );
 
     // Verify no errors in diagnostics (warnings are ok)

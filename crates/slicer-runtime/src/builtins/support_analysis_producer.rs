@@ -200,7 +200,8 @@ pub fn commit_support_analysis_builtin(
                     // excludes these two paint subtypes from region splitting, so they
                     // never appear as a `variant_chain` entry -- slicing the modifier
                     // volumes here is the only way this stage can see them.
-                    let modifiers = ModifierGeometry::slice(mesh, &plan.global_layers);
+                    let modifiers =
+                        ModifierGeometry::slice(mesh, &plan.global_layers, region_map.as_deref());
 
                     // SA-6: LPT scheduling (descending lower + region vertex
                     // count, tie-broken by canonical index) with `with_max_len(1)`
@@ -759,7 +760,11 @@ struct ModifierGeometry {
 }
 
 impl ModifierGeometry {
-    fn slice(mesh: &slicer_ir::MeshIR, global_layers: &[slicer_ir::slice_ir::GlobalLayer]) -> Self {
+    fn slice(
+        mesh: &slicer_ir::MeshIR,
+        global_layers: &[slicer_ir::slice_ir::GlobalLayer],
+        region_map: Option<&slicer_ir::RegionMapIR>,
+    ) -> Self {
         let mut geometry = ModifierGeometry::default();
         for object in &mesh.objects {
             if object.modifier_volumes.is_empty() {
@@ -792,7 +797,16 @@ impl ModifierGeometry {
                         .filter(|region| region.object_id == object.id)
                         .map(|region| region.effective_layer_height)
                         .fold(0.0_f32, f32::max);
-                    slicer_core::algos::prepass_slice::layer_sample_plane_z(layer.z, band)
+                    slicer_core::algos::prepass_slice::layer_sample_plane_z_for_object(
+                        region_map,
+                        layer.index,
+                        &object.id,
+                        layer.z,
+                        band,
+                    )
+                    .unwrap_or_else(|_| {
+                        slicer_core::algos::prepass_slice::layer_sample_plane_z(layer.z, band)
+                    })
                 })
                 .collect();
             for (position, entries) in slice_modifier_volumes(&scoped, &object_zs)

@@ -1,0 +1,66 @@
+[module]
+id           = "com.core.z-anti-aliasing"
+version      = "0.1.0"
+display-name = "Z Anti-Aliasing"
+description  = "Z-layer contouring (ZAA) over finalized top solid infill, ironing, and perimeter paths"
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "PostPass::LayerFinalization"
+
+[ir-access]
+reads  = ["LayerCollectionIR"]
+writes = ["LayerCollectionIR.ordered_entities"]
+
+[claims]
+holds    = []
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+# Soft same-stage ordering: contour finalized toolpaths before part-cooling
+# computes layer times from their emitted moves.
+before            = ["com.core.part-cooling"]
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema]
+
+# Host keys (ADR-0081, packet orca-feature-gaps_74): no `default` — the host
+# `HOST_RUNTIME_KEYS` channel owns the authoritative defaults.
+[config.schema.zaa_enabled]
+type        = "bool"
+display     = "Z contouring enabled"
+group       = "Quality"
+description = "Enable Z-layer contouring (aka Z-layer anti-aliasing)."
+
+[config.schema.zaa_min_z]
+type        = "float"
+min         = 0.0
+max         = 100.0
+unit        = "mm"
+display     = "Minimum Z height"
+group       = "Quality"
+description = "Minimum Z-layer height. Also controls the slicing plane."
+
+[config.schema.zaa_minimize_perimeter_height]
+type        = "float"
+min         = 0.0
+max         = 90.0
+unit        = "deg"
+display     = "Minimize wall height angle"
+group       = "Quality"
+description = "Reduce the height of top-surface perimeters to match the model edge height. Set to 0 to disable."
+
+[config.schema.zaa_dont_alternate_fill_direction]
+type        = "bool"
+display     = "Don't alternate fill direction"
+group       = "Quality"
+description = "Disable alternating fill direction when using Z contouring."
+
+[hints]
+estimated-ms-per-layer = 5
+layer-parallel-safe    = false

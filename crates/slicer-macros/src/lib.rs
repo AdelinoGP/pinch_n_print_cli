@@ -550,7 +550,9 @@ fn generate_slicer_module_impl(
             #[cfg(all(not(feature = "wasm-guest"), not(test)))]
             fn __slicer_native_finalization_entry(req: &::slicer_sdk::native::NativeFinalizationRequest) -> ::std::result::Result<::slicer_sdk::native::NativeFinalizationResponse, ::slicer_sdk::error::ModuleError> {
                 let module = <#self_ty as ::slicer_sdk::traits::FinalizationModule>::from_config(&req.config)?;
-                let mut output = ::slicer_sdk::traits::FinalizationOutputBuilder::new();
+                let region_configs = req.region_configs.clone();
+                let mut output = ::slicer_sdk::traits::FinalizationOutputBuilder::new()
+                    .with_region_config_resolver(move |key: &::slicer_ir::RegionKey| region_configs.get(key).cloned());
                 let result = <#self_ty as ::slicer_sdk::traits::FinalizationModule>::run_finalization(&module, &req.layers, &mut output, &req.config);
                 ::slicer_sdk::paint_wire::check_finalization_output(&output)?;
                 result?;
@@ -2384,7 +2386,15 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                         .with_motion_data(travel_moves, retracts, speed_profiles, annotations));
                     }
 
-                    let mut sdk_output = ::slicer_sdk::traits::FinalizationOutputBuilder::new();
+                    let wit_output = ::std::rc::Rc::new(output);
+                    let wit_output_for_config = ::std::rc::Rc::clone(&wit_output);
+                    let mut sdk_output = ::slicer_sdk::traits::FinalizationOutputBuilder::new()
+                        .with_region_config_resolver(move |key: &::slicer_ir::RegionKey| {
+                            let wit_key = __slicer_fin_region_key_to_wit(key).ok()?;
+                            wit_output_for_config
+                                .config_for_region(&wit_key)
+                                .map(|view| __slicer_adapt_config_flat(&view))
+                        });
                     let out = <#self_ty as ::slicer_sdk::traits::FinalizationModule>::run_finalization(
                         &module, &sdk_layers, &mut sdk_output, &ir_config,
                     );
@@ -2412,7 +2422,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                             Ok(key) => key,
                             Err(e) => return Err(__slicer_error_out(e)),
                         };
-                        let _ = output.push_entity_with_priority(layer_index, &wit_path, tool_index, &wit_region_key, priority);
+                        let _ = wit_output.push_entity_with_priority(layer_index, &wit_path, tool_index, &wit_region_key, priority);
                     }
                     for op in sdk_output.merge_ops() {
                         match op {
@@ -2436,11 +2446,25 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                                             })
                                             .collect(),
                                     ),
+                                    ::slicer_sdk::traits::EntityMutation::SetContouredPathPoints(v) => EntityMutation::SetContouredPathPoints(
+                                        v.iter()
+                                            .map(|pt| Point3WithWidth {
+                                                x: pt.x,
+                                                y: pt.y,
+                                                z: pt.z,
+                                                width: pt.width,
+                                                flow_factor: pt.flow_factor,
+                                                overhang_quartile: pt.overhang_quartile,
+                                                dist_to_top_mm: pt.dist_to_top_mm,
+                                                overhang_distance_mm: pt.overhang_distance_mm,
+                                            })
+                                            .collect(),
+                                    ),
                                 };
                                 // Packet 189: `entity-mutation` now carries a
                                 // `list<f32>` payload, so wit-bindgen generates a
                                 // by-reference parameter here (it is no longer Copy).
-                                let _ = output.modify_entity(*layer, *entity_id, &wit_mutation);
+                                let _ = wit_output.modify_entity(*layer, *entity_id, &wit_mutation);
                             }
                             ::slicer_sdk::traits::MergeOp::SortLayer { layer, key } => {
                                 let wit_key = match key {
@@ -2448,13 +2472,13 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                                     ::slicer_sdk::traits::SortKey::ByEntityId => SortKey::ByEntityId,
                                     ::slicer_sdk::traits::SortKey::ByObjectIdThenPriority => SortKey::ByObjectIdThenPriority,
                                 };
-                                let _ = output.sort_layer_by(*layer, wit_key);
+                                let _ = wit_output.sort_layer_by(*layer, wit_key);
                             }
                             ::slicer_sdk::traits::MergeOp::InsertSynthLayer { idx, data } => {
                                 let wit_paths: ::std::vec::Vec<ExtrusionPath3d> =
                                     data.paths.iter().map(__slicer_path_ir_to_wit).collect();
                                 let wit_data = SyntheticLayerData { z: data.z, paths: wit_paths };
-                                let _ = output.insert_synthetic_layer_after(*idx, &wit_data);
+                                let _ = wit_output.insert_synthetic_layer_after(*idx, &wit_data);
                             }
                             ::slicer_sdk::traits::MergeOp::InsertEntityAt { layer, position, path, tool_index, region_key } => {
                                 let wit_path = __slicer_path_ir_to_wit(path);
@@ -2462,18 +2486,18 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                                     Ok(key) => key,
                                     Err(e) => return Err(__slicer_error_out(e)),
                                 };
-                                let _ = output.insert_entity_at(*layer, *position, &wit_path, *tool_index, &wit_region_key);
+                                let _ = wit_output.insert_entity_at(*layer, *position, &wit_path, *tool_index, &wit_region_key);
                             }
                             ::slicer_sdk::traits::MergeOp::SetEntityOrder { layer, items } => {
                                 let wit_items: ::std::vec::Vec<(u32, bool)> = items.iter().copied().collect();
-                                let _ = output.set_entity_order(*layer, &wit_items);
+                                let _ = wit_output.set_entity_order(*layer, &wit_items);
                             }
                         }
                     }
                     for (z, paths) in sdk_output.synthetic_layers() {
                         let wit_paths: ::std::vec::Vec<ExtrusionPath3d> =
                             paths.iter().map(__slicer_path_ir_to_wit).collect();
-                        let _ = output.insert_synthetic_layer(*z, &wit_paths);
+                        let _ = wit_output.insert_synthetic_layer(*z, &wit_paths);
                     }
                     // Ticket 47: replay the annotation stream (comment/raw)
                     // across the WIT boundary — `push_fan_speed` /
@@ -2490,7 +2514,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                                 AnnotationKind::Raw(text.clone())
                             }
                         };
-                        let _ = output.push_annotation(&AnnotationView {
+                        let _ = wit_output.push_annotation(&AnnotationView {
                             layer_index: *layer_index,
                             after_entity_index: annotation.after_entity_index,
                             kind: wit_kind,
@@ -2509,7 +2533,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
                                 AnnotationKind::Raw(text.clone())
                             }
                         };
-                        let _ = output.push_point_annotation(
+                        let _ = wit_output.push_point_annotation(
                             *layer_index,
                             point_annotation.entity_id,
                             point_annotation.point_index,

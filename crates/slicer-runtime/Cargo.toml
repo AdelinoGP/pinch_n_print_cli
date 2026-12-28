@@ -73,6 +73,7 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "tree-support-planner",
     "wave-overhangs",
     "wipe-tower",
+    "z-anti-aliasing",
 ] }
 slicer-gcode = { path = "../slicer-gcode" }
 # Model validators reached from the slice path (build-volume height gate in
@@ -247,6 +248,9 @@ path = "../../modules/core-modules/wipe-tower"
 
 [dev-dependencies.path-optimization-default]
 path = "../../modules/core-modules/path-optimization-default"
+
+[dev-dependencies.z-anti-aliasing]
+path = "../../modules/core-modules/z-anti-aliasing"
 
 [dev-dependencies.machine-gcode-emit]
 path = "../../modules/core-modules/machine-gcode-emit"

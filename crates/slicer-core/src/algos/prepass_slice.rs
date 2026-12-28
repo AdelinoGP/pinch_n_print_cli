@@ -31,7 +31,7 @@ use slicer_ir::{
 use slicer_ir::BlackboardError;
 
 /// Structured failures for the host built-in `PrePass::Slice` stage.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LayerSliceError {
     /// A layer referenced an `ObjectId` that is not present in `MeshIR`.
     UnknownObject {
@@ -39,6 +39,20 @@ pub enum LayerSliceError {
         layer_index: u32,
         /// The missing object identifier.
         object_id: ObjectId,
+    },
+    /// Canonical `compute_slice_z` rejected `lo + zaa_min_z` because it falls
+    /// outside the layer band `[lo, hi]` (`RuntimeError("Bad min Z value")`).
+    InvalidZaaMinZ {
+        /// Object whose enabled region carried the offending `zaa_min_z`.
+        object_id: ObjectId,
+        /// Layer index whose band was violated.
+        layer_index: u32,
+        /// The offending `zaa_min_z` offset (mm).
+        z_offset: f32,
+        /// Layer band bottom (mm).
+        lo: f32,
+        /// Layer band top (mm).
+        hi: f32,
     },
     /// `commit_slice_builtin` could not commit the produced Vec — typically
     /// because `PrePass::Slice` was committed twice for the same print.
@@ -58,6 +72,17 @@ impl fmt::Display for LayerSliceError {
                 f,
                 "PrePass::Slice at layer {layer_index} references unknown object '{object_id}'"
             ),
+            Self::InvalidZaaMinZ {
+                object_id,
+                layer_index,
+                z_offset,
+                lo,
+                hi,
+            } => write!(
+                f,
+                "Bad min Z value: zaa_min_z {z_offset} mm puts object '{object_id}' layer \
+                 {layer_index} slice plane outside [{lo}, {hi}]"
+            ),
             Self::Blackboard(inner) => write!(f, "PrePass::Slice blackboard error: {inner}"),
             Self::MissingLayerPlan => write!(
                 f,
@@ -66,6 +91,29 @@ impl fmt::Display for LayerSliceError {
         }
     }
 }
+
+/// Error from the pure [`zaa_slice_plane_z`] helper.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InvalidZaaMinZError {
+    /// The offending `zaa_min_z` offset (mm).
+    pub z_offset: f32,
+    /// Layer band bottom (mm).
+    pub lo: f32,
+    /// Layer band top (mm).
+    pub hi: f32,
+}
+
+impl fmt::Display for InvalidZaaMinZError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Bad min Z value: zaa_min_z {} mm outside layer band [{}, {}]",
+            self.z_offset, self.lo, self.hi
+        )
+    }
+}
+
+impl std::error::Error for InvalidZaaMinZError {}
 
 impl From<BlackboardError> for LayerSliceError {
     fn from(value: BlackboardError) -> Self {
@@ -807,6 +855,108 @@ pub fn layer_sample_plane_z(layer_z: f32, effective_layer_height: f32) -> f32 {
     }
 }
 
+/// Canonical `compute_slice_z` (`PrintObjectSlice.cpp`) slice plane.
+///
+/// For layer index `0` or when `zaa_min_z` is `None` (no enabled region),
+/// returns the layer-band midpoint [`layer_sample_plane_z`]. For layers
+/// `>= 1` with ZAA active, returns `lo + zaa_min_z` (`lo = layer_z - height`)
+/// and rejects values outside `[lo, hi]` (beyond `is_approx` tolerance).
+pub fn zaa_slice_plane_z(
+    layer_index: u32,
+    layer_z: f32,
+    effective_layer_height: f32,
+    zaa_min_z: Option<f32>,
+) -> Result<f32, InvalidZaaMinZError> {
+    let midpoint = layer_sample_plane_z(layer_z, effective_layer_height);
+    let Some(z_offset) = zaa_min_z else {
+        return Ok(midpoint);
+    };
+    if layer_index == 0 || !(effective_layer_height.is_finite() && effective_layer_height > 0.0) {
+        return Ok(midpoint);
+    }
+    let hi = layer_z;
+    let lo = layer_z - effective_layer_height;
+    let slice_z = lo + z_offset;
+    let approx_tolerance = 1.0e-4_f32;
+    let is_approx = |a: f32, b: f32| (a - b).abs() <= approx_tolerance;
+    if (slice_z < lo && !is_approx(slice_z, lo)) || (slice_z > hi && !is_approx(slice_z, hi)) {
+        return Err(InvalidZaaMinZError { z_offset, lo, hi });
+    }
+    Ok(slice_z)
+}
+
+/// Object-effective `zaa_min_z`: minimum across this object's regions at
+/// `layer_index` whose resolved config has `zaa_enabled == true`. `None` when
+/// no region is enabled (or the object has no entries at this layer).
+pub fn zaa_object_min_z(
+    region_map: &RegionMapIR,
+    layer_index: u32,
+    object_id: &str,
+) -> Option<f32> {
+    let mut min_z: Option<f32> = None;
+    for (key, plan) in &region_map.entries {
+        if key.global_layer_index != layer_index || key.object_id != object_id {
+            continue;
+        }
+        let config = &region_map.configs[plan.config.0 as usize];
+        if !crate::algos::z_anti_aliasing::resolved_zaa_enabled(config) {
+            continue;
+        }
+        let z = crate::algos::z_anti_aliasing::resolved_zaa_min_z(config);
+        min_z = Some(match min_z {
+            Some(current) => current.min(z),
+            None => z,
+        });
+    }
+    min_z
+}
+
+/// Layer-wide effective `zaa_min_z`: minimum across every enabled region at
+/// `layer_index` (used by callers whose modifier slicing is layer-scoped).
+pub fn zaa_layer_min_z(region_map: &RegionMapIR, layer_index: u32) -> Option<f32> {
+    let mut min_z: Option<f32> = None;
+    for (key, plan) in &region_map.entries {
+        if key.global_layer_index != layer_index {
+            continue;
+        }
+        let config = &region_map.configs[plan.config.0 as usize];
+        if !crate::algos::z_anti_aliasing::resolved_zaa_enabled(config) {
+            continue;
+        }
+        let z = crate::algos::z_anti_aliasing::resolved_zaa_min_z(config);
+        min_z = Some(match min_z {
+            Some(current) => current.min(z),
+            None => z,
+        });
+    }
+    min_z
+}
+
+/// Compute an object layer's canonical slice plane from the committed
+/// `RegionMapIR` (ZAA-aware `compute_slice_z`).
+pub fn layer_sample_plane_z_for_object(
+    region_map: Option<&RegionMapIR>,
+    layer_index: u32,
+    object_id: &str,
+    layer_z: f32,
+    effective_layer_height: f32,
+) -> Result<f32, InvalidZaaMinZError> {
+    let min_z = region_map.and_then(|rm| zaa_object_min_z(rm, layer_index, object_id));
+    zaa_slice_plane_z(layer_index, layer_z, effective_layer_height, min_z)
+}
+
+/// Compute a layer-wide canonical slice plane from the committed
+/// `RegionMapIR` (minimum `zaa_min_z` across all enabled regions on the layer).
+pub fn layer_sample_plane_z_for_layer(
+    region_map: Option<&RegionMapIR>,
+    layer_index: u32,
+    layer_z: f32,
+    effective_layer_height: f32,
+) -> Result<f32, InvalidZaaMinZError> {
+    let min_z = region_map.and_then(|rm| zaa_layer_min_z(rm, layer_index));
+    zaa_slice_plane_z(layer_index, layer_z, effective_layer_height, min_z)
+}
+
 /// Pre-slice every object mesh referenced across `global_layers` in one
 /// `slice_mesh_ex` call per object, instead of one call per (layer, object)
 /// pair. `slice_mesh_ex` performs a full O(triangle-count) scan of the mesh
@@ -821,7 +971,8 @@ pub fn layer_sample_plane_z(layer_z: f32, effective_layer_height: f32) -> f32 {
 pub fn batch_slice_objects_by_layer(
     mesh: &MeshIR,
     global_layers: &[GlobalLayer],
-) -> HashMap<u32, HashMap<ObjectId, Vec<ExPolygon>>> {
+    region_map: Option<&RegionMapIR>,
+) -> Result<HashMap<u32, HashMap<ObjectId, Vec<ExPolygon>>>, LayerSliceError> {
     let mut layers_and_zs_by_object: HashMap<ObjectId, (Vec<u32>, Vec<f32>)> = HashMap::new();
     for layer in global_layers {
         // One plane per (global layer, object). Every region of an object at one
@@ -843,12 +994,21 @@ pub fn batch_slice_objects_by_layer(
                 .or_insert(active.effective_layer_height);
         }
         for (object_id, band) in band_by_object {
+            let plane_z =
+                layer_sample_plane_z_for_object(region_map, layer.index, object_id, layer.z, band)
+                    .map_err(|error| LayerSliceError::InvalidZaaMinZ {
+                        object_id: object_id.clone(),
+                        layer_index: layer.index,
+                        z_offset: error.z_offset,
+                        lo: error.lo,
+                        hi: error.hi,
+                    })?;
             let entry = layers_and_zs_by_object
                 .entry(object_id.clone())
                 .or_default();
             if entry.0.last() != Some(&layer.index) {
                 entry.0.push(layer.index);
-                entry.1.push(layer_sample_plane_z(layer.z, band));
+                entry.1.push(plane_z);
             }
         }
     }
@@ -866,7 +1026,7 @@ pub fn batch_slice_objects_by_layer(
                 .insert(object_id.clone(), polygons);
         }
     }
-    result
+    Ok(result)
 }
 
 /// Layer-invariant and per-layer data pre-computed once for a whole
@@ -966,9 +1126,23 @@ fn execute_prepass_slice_single_layer_impl(
             Some(cached) => cached.clone(),
             None => {
                 // No batch cache (direct call / test harness): sample this
-                // object layer at its canonical midpoint. `layer.z` stays the
-                // print top recorded on the resulting `SliceIR`.
-                let plane_z = layer_sample_plane_z(layer.z, active.effective_layer_height);
+                // object layer at its canonical `compute_slice_z` plane.
+                // `layer.z` stays the print top recorded on the resulting
+                // `SliceIR`.
+                let plane_z = layer_sample_plane_z_for_object(
+                    region_map,
+                    layer.index,
+                    &active.object_id,
+                    layer.z,
+                    active.effective_layer_height,
+                )
+                .map_err(|error| LayerSliceError::InvalidZaaMinZ {
+                    object_id: active.object_id.clone(),
+                    layer_index: layer.index,
+                    z_offset: error.z_offset,
+                    lo: error.lo,
+                    hi: error.hi,
+                })?;
                 let mut sliced = slice_mesh_ex(&object_world_mesh(object), &[plane_z]);
                 sliced.pop().unwrap_or_default()
             }

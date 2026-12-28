@@ -1305,6 +1305,9 @@ pub enum WitEntityMutation {
     SetFlowFactor(f32),
     /// Replace all points on the matched entity's path (packet 191).
     SetPathPoints(Vec<Point3WithWidth>),
+    /// Replace points on an order-locked entity with a Z-contouring
+    /// subdivision (ADR-0081).
+    SetContouredPathPoints(Vec<Point3WithWidth>),
     /// Carry a per-point speed factor vector for the matched entity (packet 189).
     SetPointSpeedFactors(Vec<f32>),
 }
@@ -1941,6 +1944,11 @@ pub struct HostExecutionContext {
     pub(crate) mesh_ir: Option<Arc<MeshIR>>,
     /// Host-owned exact-Z support geometry service available to family planners.
     pub(crate) exact_z_query: Option<Arc<crate::exact_z_query::ExactZQueryService>>,
+    /// Committed per-region config map for `config-for-region` (ADR-0081).
+    pub(crate) region_map: Option<Arc<slicer_ir::RegionMapIR>>,
+    /// Calling module's declared-read whitelist used to project per-region
+    /// config views (ADR-0081).
+    pub(crate) declared_config_keys: Vec<String>,
 
     /// Fill-role claim IDs held by `module_id` per `(object_id, region_id)`,
     /// resolved by `validation::resolve_held_claims` against the per-region
@@ -2072,6 +2080,8 @@ pub struct HostExecutionContextBuilder {
     catchup_z_bottom: Option<f32>,
     mesh_ir: Option<Arc<MeshIR>>,
     exact_z_query: Option<Arc<crate::exact_z_query::ExactZQueryService>>,
+    region_map: Option<Arc<slicer_ir::RegionMapIR>>,
+    declared_config_keys: Vec<String>,
 }
 
 #[cfg(feature = "wasmtime")]
@@ -2090,6 +2100,8 @@ impl HostExecutionContextBuilder {
             catchup_z_bottom: None,
             mesh_ir: None,
             exact_z_query: None,
+            region_map: None,
+            declared_config_keys: Vec::new(),
         }
     }
 
@@ -2113,6 +2125,18 @@ impl HostExecutionContextBuilder {
         v: Option<Arc<crate::exact_z_query::ExactZQueryService>>,
     ) -> Self {
         self.exact_z_query = v;
+        self
+    }
+
+    /// Set the committed region config map for `config-for-region`.
+    pub fn region_map(mut self, v: Option<Arc<slicer_ir::RegionMapIR>>) -> Self {
+        self.region_map = v;
+        self
+    }
+
+    /// Set the calling module's declared-read whitelist for per-region configs.
+    pub fn declared_config_keys(mut self, v: Vec<String>) -> Self {
+        self.declared_config_keys = v;
         self
     }
 
@@ -2163,6 +2187,8 @@ impl HostExecutionContextBuilder {
             catchup_z_bottom: self.catchup_z_bottom,
             mesh_ir: self.mesh_ir,
             exact_z_query: self.exact_z_query,
+            region_map: self.region_map,
+            declared_config_keys: self.declared_config_keys,
             held_claims_per_region: std::collections::HashMap::new(),
             mem_tracker: MemTracker::default(),
             profiling_enabled: false,
@@ -3009,8 +3035,19 @@ fn raycast_vertical_triangle(
     y: f32,
     start_z: f32,
 ) -> Option<f32> {
+    raycast_vertical_triangle_distance(triangle, x, y, start_z, -1.0)
+        .map(|distance| start_z - distance)
+}
+
+fn raycast_vertical_triangle_distance(
+    triangle: [slicer_ir::Point3; 3],
+    x: f32,
+    y: f32,
+    start_z: f32,
+    direction_z: f32,
+) -> Option<f32> {
     let origin = [x, y, start_z];
-    let direction = [0.0, 0.0, -1.0];
+    let direction = [0.0, 0.0, direction_z];
     let a = point3_to_array(triangle[0]);
     let b = point3_to_array(triangle[1]);
     let c = point3_to_array(triangle[2]);
@@ -3040,7 +3077,7 @@ fn raycast_vertical_triangle(
         return None;
     }
 
-    Some(start_z - distance.max(0.0))
+    Some(distance.max(0.0))
 }
 
 fn triangle_unit_normal(triangle: [slicer_ir::Point3; 3]) -> Option<[f32; 3]> {
@@ -3174,6 +3211,24 @@ impl slicer_sdk::host::MeshSource for NativeMeshSource {
         surface_normal_at_against(object, x, y, z)
     }
 
+    fn raycast_z_up_hit(
+        &self,
+        object_id: &str,
+        x: f32,
+        y: f32,
+        start_z: f32,
+    ) -> Option<slicer_sdk::host::RaycastHit> {
+        let object = self
+            .mesh
+            .objects
+            .iter()
+            .find(|candidate| candidate.id == object_id)?;
+        raycast_z_up_hit_against(object, x, y, start_z).map(|hit| slicer_sdk::host::RaycastHit {
+            distance: hit.distance,
+            normal: hit.normal,
+        })
+    }
+
     fn object_bounds(&self, object_id: &str) -> Option<slicer_ir::BoundingBox3> {
         let object = self
             .mesh
@@ -3203,6 +3258,47 @@ pub(crate) fn raycast_z_down_against(
         }
         if best_hit.is_none_or(|current| hit_z > current) {
             best_hit = Some(hit_z);
+        }
+    }
+    best_hit
+}
+
+/// Nearest upward (`+Z`) ray hit against an object mesh: distance from
+/// `start_z` along `+Z` and the hit triangle's unit normal (ADR-0081).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MeshRaycastHit {
+    pub distance: f32,
+    pub normal: slicer_ir::Point3,
+}
+
+pub(crate) fn raycast_z_up_hit_against(
+    object: &slicer_ir::ObjectMesh,
+    x: f32,
+    y: f32,
+    start_z: f32,
+) -> Option<MeshRaycastHit> {
+    let mut best_hit: Option<MeshRaycastHit> = None;
+    for triangle in object.mesh.indices.as_chunks::<3>().0 {
+        let Some(vertices) = triangle_vertices(object, triangle) else {
+            continue;
+        };
+        let Some(distance) = raycast_vertical_triangle_distance(vertices, x, y, start_z, 1.0)
+        else {
+            continue;
+        };
+        let Some(normal) = triangle_unit_normal(vertices) else {
+            continue;
+        };
+        let hit = MeshRaycastHit {
+            distance,
+            normal: slicer_ir::Point3 {
+                x: normal[0],
+                y: normal[1],
+                z: normal[2],
+            },
+        };
+        if best_hit.is_none_or(|current| distance < current.distance) {
+            best_hit = Some(hit);
         }
     }
     best_hit
@@ -3247,6 +3343,26 @@ fn raycast_z_down_mesh_query(
         return Ok(None);
     };
     Ok(raycast_z_down_against(object, x, y, start_z))
+}
+
+#[cfg(feature = "wasmtime")]
+fn raycast_z_up_hit_mesh_query(
+    ctx: &mut HostExecutionContext,
+    object_id: &str,
+    x: f32,
+    y: f32,
+    start_z: f32,
+) -> wasmtime::Result<Option<slicer_sdk::host::RaycastHit>> {
+    ctx.runtime_reads.push(String::from("MeshIR"));
+    let Some(object) = lookup_object_mesh(ctx, "raycast-z-up-hit", object_id)? else {
+        return Ok(None);
+    };
+    Ok(
+        raycast_z_up_hit_against(object, x, y, start_z).map(|hit| slicer_sdk::host::RaycastHit {
+            distance: hit.distance,
+            normal: hit.normal,
+        }),
+    )
 }
 
 #[cfg(feature = "wasmtime")]
@@ -3442,6 +3558,23 @@ impl hs::Host for HostExecutionContext {
         z: f32,
     ) -> wasmtime::Result<Option<Point3>> {
         Ok(surface_normal_at_mesh_query(self, &object_id, x, y, z)?.map(ir_point3_to_layer))
+    }
+
+    fn raycast_z_up_hit(
+        &mut self,
+        object_id: hs::ObjectId,
+        x: f32,
+        y: f32,
+        start_z: f32,
+    ) -> wasmtime::Result<Option<hs::RaycastHit>> {
+        Ok(
+            raycast_z_up_hit_mesh_query(self, &object_id, x, y, start_z)?.map(|hit| {
+                hs::RaycastHit {
+                    distance: hit.distance,
+                    normal: ir_point3_to_layer(hit.normal),
+                }
+            }),
+        )
     }
 
     fn object_bounds(&mut self, object_id: hs::ObjectId) -> wasmtime::Result<BoundingBox3> {
@@ -3656,6 +3789,42 @@ impl hs::Host for HostExecutionContext {
             |(request, object)| {
                 object
                     .and_then(|o| raycast_z_down_against(o, request.x, request.y, request.start_z))
+            },
+        );
+        Ok(results)
+    }
+
+    fn raycast_z_up_hit_batch(
+        &mut self,
+        requests: Vec<hs::RaycastRequest>,
+    ) -> wasmtime::Result<Vec<Option<hs::RaycastHit>>> {
+        self.runtime_reads.push(String::from("MeshIR"));
+        self.batch_calls
+            .push((String::from("MeshIR"), requests.len() as u32));
+
+        let mut resolved: Vec<Option<&slicer_ir::ObjectMesh>> = Vec::with_capacity(requests.len());
+        for request in &requests {
+            resolved.push(lookup_object_mesh(
+                self,
+                "raycast-z-up-hit",
+                &request.object_id,
+            )?);
+        }
+
+        let items: Vec<(&hs::RaycastRequest, Option<&slicer_ir::ObjectMesh>)> =
+            requests.iter().zip(resolved).collect();
+        let (results, _mode) = crate::batch::map_batch(
+            &items,
+            |(_, object)| object.map_or(0, |o| (o.mesh.indices.len() / 3) as u64),
+            |(request, object)| {
+                object
+                    .and_then(|o| {
+                        raycast_z_up_hit_against(o, request.x, request.y, request.start_z)
+                    })
+                    .map(|hit| hs::RaycastHit {
+                        distance: hit.distance,
+                        normal: ir_point3_to_layer(hit.normal),
+                    })
             },
         );
         Ok(results)
@@ -6419,6 +6588,9 @@ mod finalization_impls {
                 fm::EntityMutation::SetSpeedFactor(v) => WitEntityMutation::SetSpeedFactor(v),
                 fm::EntityMutation::SetFlowFactor(v) => WitEntityMutation::SetFlowFactor(v),
                 fm::EntityMutation::SetPathPoints(v) => WitEntityMutation::SetPathPoints(v),
+                fm::EntityMutation::SetContouredPathPoints(v) => {
+                    WitEntityMutation::SetContouredPathPoints(v)
+                }
                 fm::EntityMutation::SetPointSpeedFactors(v) => {
                     WitEntityMutation::SetPointSpeedFactors(v)
                 }
@@ -6654,6 +6826,41 @@ mod finalization_impls {
                 })
                 .collect();
             Ok(result)
+        }
+
+        fn config_for_region(
+            &mut self,
+            self_: Resource<fm::FinalizationOutputBuilder>,
+            key: fm::RegionKey,
+        ) -> wasmtime::Result<Option<Resource<ConfigViewData>>> {
+            // Resource handle must still exist; missing handle is a trap.
+            {
+                let typed: Resource<FinalizationOutputBuilderData> =
+                    Resource::new_borrow(self_.rep());
+                let _ = self.table.get(&typed)?;
+            }
+            let Some(region_map) = self.region_map.as_ref() else {
+                return Ok(None);
+            };
+            let Ok(region_id) = slicer_ir::parse_canonical_region_id(&key.region_id) else {
+                return Ok(None);
+            };
+            let ir_key = slicer_ir::RegionKey {
+                global_layer_index: key.layer_index,
+                object_id: key.object_id,
+                region_id,
+                variant_chain: finalization_chain_wit_to_ir(&key.variant_chain),
+            };
+            if !region_map.entries.contains_key(&ir_key) {
+                return Ok(None);
+            }
+            self.runtime_reads.push(String::from("RegionMapIR"));
+            let projected = slicer_scheduler::execution_plan::project_declared_config_view(
+                region_map.config_for(&ir_key),
+                self.declared_config_keys.iter().map(String::as_str),
+            );
+            let handle = self.table.push(config_view_to_data(&projected))?;
+            Ok(Some(handle))
         }
 
         fn drop(&mut self, rep: Resource<fm::FinalizationOutputBuilder>) -> wasmtime::Result<()> {

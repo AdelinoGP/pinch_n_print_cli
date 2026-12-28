@@ -2476,3 +2476,134 @@ fn point_annotation_unknown_layer_and_unknown_entity_reject() {
     );
     assert_eq!(layers, vec![layer], "atomic rollback");
 }
+
+/// AC-7 (packet `orca-feature-gaps_74`): `SetContouredPathPoints` is legal on
+/// an `order_lock`-bearing entity when it only subdivides/modulates the
+/// existing XY polyline, and rejects geometry drift / unclosed loops atomically.
+#[test]
+fn contoured_path_points() {
+    let pt = |x: f32, y: f32, z: f32| slicer_ir::Point3WithWidth {
+        x,
+        y,
+        z,
+        width: 0.4,
+        flow_factor: 1.0,
+        ..Default::default()
+    };
+    let original_points = vec![pt(0.0, 0.0, 0.4), pt(1.0, 0.0, 0.4)];
+    let mut entity = make_entity(1, ExtrusionRole::TopSolidInfill);
+    entity.path.order_lock = Some(42);
+    entity.path.points = original_points.clone();
+    let initial = vec![make_layer(0, 0.2, vec![]), make_layer(1, 0.4, vec![entity])];
+
+    // Valid subdivision on the order-locked entity: midpoint lies on the
+    // original XY segment, endpoints match, loop closure n/a (not a loop).
+    let mut layers = initial.clone();
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .modify_entity(
+            1,
+            1,
+            EntityMutation::SetContouredPathPoints(vec![
+                pt(0.0, 0.0, 0.4),
+                pt(0.5, 0.0, 0.45),
+                pt(1.0, 0.0, 0.4),
+            ]),
+        )
+        .expect("record contoured path");
+    builder
+        .apply_to(&mut layers)
+        .expect("contoured subdivision of an order-locked entity must apply");
+    let updated = &layers[1].ordered_entities[0];
+    assert_eq!(updated.path.points.len(), 3);
+    assert_eq!(updated.path.points[1].z, 0.45);
+    assert!(
+        updated.path.order_lock.is_some(),
+        "order lock survives the contour edit (remapped to global)"
+    );
+
+    // Shifting an interior point off the original polyline by > 1e-3 mm fails
+    // with a typed error and leaves the layer collection untouched.
+    let mut drifted = initial.clone();
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .modify_entity(
+            1,
+            1,
+            EntityMutation::SetContouredPathPoints(vec![
+                pt(0.0, 0.0, 0.4),
+                pt(0.5, 0.01, 0.45),
+                pt(1.0, 0.0, 0.4),
+            ]),
+        )
+        .expect("record drifted contour");
+    let error = builder
+        .apply_to(&mut drifted)
+        .expect_err("off-polyline interior point must reject");
+    assert_eq!(
+        error,
+        FinalizationApplyError::ContouredGeometryChanged {
+            layer: 1,
+            entity_id: 1,
+        }
+    );
+    assert_eq!(drifted, initial, "rejected edit must be atomic");
+
+    // Shifting an endpoint off the original endpoint also rejects.
+    let mut endpoint_shift = initial.clone();
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .modify_entity(
+            1,
+            1,
+            EntityMutation::SetContouredPathPoints(vec![pt(0.0, 0.0, 0.4), pt(1.002, 0.0, 0.4)]),
+        )
+        .expect("record endpoint shift");
+    let error = builder
+        .apply_to(&mut endpoint_shift)
+        .expect_err("endpoint drift > 1e-3 mm must reject");
+    assert!(matches!(
+        error,
+        FinalizationApplyError::ContouredGeometryChanged { .. }
+    ));
+    assert_eq!(endpoint_shift, initial, "endpoint rejection must be atomic");
+
+    // Unclosed loop replacement rejects with FinalizationApplyError::UnclosedLoop.
+    let mut loop_entity = make_entity(2, ExtrusionRole::OuterWall);
+    loop_entity.path.order_lock = Some(42);
+    loop_entity.path.points = vec![
+        pt(0.0, 0.0, 0.4),
+        pt(1.0, 0.0, 0.4),
+        pt(1.0, 1.0, 0.4),
+        pt(0.0, 0.0, 0.4),
+    ];
+    let loop_initial = vec![make_layer(1, 0.4, vec![loop_entity])];
+    let mut loop_layers = loop_initial.clone();
+    let mut builder = FinalizationOutputBuilder::new();
+    builder
+        .modify_entity(
+            1,
+            2,
+            EntityMutation::SetContouredPathPoints(vec![
+                pt(0.0, 0.0, 0.4),
+                pt(0.5, 0.0, 0.4),
+                pt(1.0, 0.0, 0.4),
+                pt(1.0, 1.0, 0.4),
+            ]),
+        )
+        .expect("record unclosed loop contour");
+    let error = builder
+        .apply_to(&mut loop_layers)
+        .expect_err("unclosed loop contour must reject");
+    assert_eq!(
+        error,
+        FinalizationApplyError::UnclosedLoop {
+            layer: 1,
+            entity_id: 2,
+        }
+    );
+    assert_eq!(
+        loop_layers, loop_initial,
+        "unclosed loop rejection is atomic"
+    );
+}

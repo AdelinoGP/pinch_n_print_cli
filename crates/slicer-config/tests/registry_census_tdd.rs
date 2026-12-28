@@ -306,8 +306,8 @@ fn host_runtime_rows_are_exact() {
     // three packet-73 top-surface-expansion rows + five packet-71 P42
     // ooze-prevention/preheat rows + seventeen packet-33 flow-ratio/SAFC keys +
     // twelve packet-35 acceleration keys + nine packet-38 per-role/travel XY
-    // jerk and first-layer JD rows = 145.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 145);
+    // jerk and first-layer JD rows + four packet-74 ZAA rows = 149.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 149);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -661,6 +661,11 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "top_surface_jerk",
             "travel_jerk",
             "initial_layer_travel_jerk",
+            // P93 (packet orca-feature-gaps_74): Z Anti-Aliasing (ZAA).
+            "zaa_enabled",
+            "zaa_min_z",
+            "zaa_minimize_perimeter_height",
+            "zaa_dont_alternate_fill_direction",
         ]
     );
 

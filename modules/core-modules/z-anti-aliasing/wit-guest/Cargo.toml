@@ -1,0 +1,19 @@
+[package]
+name = "z_anti_aliasing_guest"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+z-anti-aliasing = { path = "..", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "0.60.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = []
+wasm-guest = ["z-anti-aliasing/wasm-guest"]

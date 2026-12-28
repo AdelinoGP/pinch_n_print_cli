@@ -77,7 +77,8 @@ pub fn execute_prepass_slice_all_layers(
     let raw_polygons_by_layer = slicer_core::algos::prepass_slice::batch_slice_objects_by_layer(
         mesh.as_ref(),
         &layer_plan.global_layers,
-    );
+        region_map,
+    )?;
     let empty_cache = std::collections::HashMap::new();
 
     // Per-layer slicing is embarrassingly parallel once the raw cross-section
