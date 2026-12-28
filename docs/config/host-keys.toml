@@ -170,3 +170,9 @@ machine_max_acceleration_e             = { default = [], type = "float-list", ra
 machine_max_junction_deviation         = { default = [], type = "float-list", range = "0 to 0.3", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats {normal, stealth} pair, element range 0 to 0.3; unseeded; emitted as M205 J only on Marlin2 when > 0" }
 machine_min_extruding_rate             = { default = [], type = "float-list", range = ">= 0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats {0, 0} pair, element min 0; speed floor for non-travel moves in EstimatorLimits (M205 S)" }
 machine_min_travel_rate                = { default = [], type = "float-list", range = ">= 0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats {0, 0} pair, element min 0; speed floor for travel moves in EstimatorLimits (M205 T)" }
+# P94 (packet orca-feature-gaps_73): top-surface expansion (`PrintRegionConfig`,
+# `SCOPE_PRINT`). Carried in `ResolvedConfig::extensions`; all three emitted from
+# live resolved values in CONFIG_BLOCK.
+top_surface_expansion            = { default = 0.0, type = "float", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat mm, default 0.0, min 0; grows each connected island's exposed top surface by this distance (PrePass::ShellClassification) and gates inner-wall replacement under only_one_wall_top" }
+top_surface_expansion_margin     = { default = 0.0, type = "float", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat mm, default 0.0, range 0 to 10; holds the expanded top surface clear of the wall band by this margin" }
+top_surface_expansion_direction  = { default = "inward_and_outward", type = "string", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coEnum TopSurfaceExpansionDirection (inward_and_outward | inward | outward), wire enum; filters growth to holes, past the outer edge, or both" }

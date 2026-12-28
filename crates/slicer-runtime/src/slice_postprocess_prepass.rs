@@ -60,6 +60,10 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 use slicer_core::algos::prepass_slice::update_external_bridge_orientation;
+use slicer_core::algos::top_surface_expansion::{
+    expand_top_surfaces, parse_direction, TopSurfaceExpansionDirection, TopSurfaceExpansionParams,
+};
+use slicer_core::flow::line_width_to_spacing;
 use slicer_core::polygon_ops::{
     difference, expolygon_area, intersection, offset, opening, opening_ex, union, OffsetJoinType,
 };
@@ -83,6 +87,17 @@ pub enum ShellClassificationError {
     RegionMapNotCommitted,
     /// Blackboard replace_slice_ir or related slot manipulation failed.
     Blackboard(BlackboardError),
+    /// `top_surface_expansion_direction` carried an unknown string value.
+    InvalidTopSurfaceExpansionDirection {
+        /// The rejected value.
+        value: String,
+    },
+    /// The inner-wall line width / layer height pair produced a non-positive
+    /// Flow spacing while resolving expansion parameters.
+    TopSurfaceExpansionSpacing {
+        /// Human-readable `NegativeSpacingError` detail.
+        detail: String,
+    },
 }
 
 impl fmt::Display for ShellClassificationError {
@@ -99,6 +114,15 @@ impl fmt::Display for ShellClassificationError {
             Self::Blackboard(inner) => write!(
                 f,
                 "PrePass::ShellClassification blackboard error: {inner}"
+            ),
+            Self::InvalidTopSurfaceExpansionDirection { value } => write!(
+                f,
+                "PrePass::ShellClassification: invalid top_surface_expansion_direction {value:?}; \
+                 expected one of [\"inward_and_outward\", \"inward\", \"outward\"]"
+            ),
+            Self::TopSurfaceExpansionSpacing { detail } => write!(
+                f,
+                "PrePass::ShellClassification: top-surface expansion spacing resolution failed: {detail}"
             ),
         }
     }
@@ -175,9 +199,17 @@ pub fn commit_shell_classification_builtin(
                 resolve_shell_counts(region_map.as_ref(), source_key, timeline, &new_vec);
             let params =
                 resolve_opening_params(region_map.as_ref(), source_key, timeline, &new_vec);
-            compute_region_updates(&new_vec, source_key, timeline, k_top, k_bot, params)
+            compute_region_updates(
+                &new_vec,
+                region_map.as_ref(),
+                source_key,
+                timeline,
+                k_top,
+                k_bot,
+                params,
+            )
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
 
     // Apply updates serially. Each update targets a single SlicedRegion (by
     // its full source key within the SliceIR at slice_idx); regions from
@@ -481,12 +513,13 @@ fn merge_shadow_contributions(
 /// touched. The closure tracks all state in `local`, keyed by slice index.
 fn compute_region_updates(
     snapshot: &[SliceIR],
+    region_map: &RegionMapIR,
     source_key: &SupportSourceKey,
     timeline: &[usize],
     k_top: u8,
     k_bot: u8,
     params: ShellClassificationParams,
-) -> Vec<RegionEdit> {
+) -> Result<Vec<RegionEdit>, ShellClassificationError> {
     // Pass 2 shrinks the shell shadow by one complete extrusion line width.
     // That width and Pass 1's opening radius are two different canonical
     // quantities (see `ShellClassificationParams`) and are resolved
@@ -504,10 +537,10 @@ fn compute_region_updates(
     // iteration, so the resulting map is identical to the previous sequential
     // build. This pass performs two `difference` calls and one canonical
     // `opening_ex` per exposed side, on full-layer geometry.
-    let pass1: Vec<(usize, RegionUpdate)> = timeline
+    let pass1: Vec<Result<Option<(usize, RegionUpdate)>, ShellClassificationError>> = timeline
         .par_iter()
         .enumerate()
-        .filter_map(|(pos, &slice_idx)| {
+        .map(|(pos, &slice_idx)| {
             let region_polys = |slice: &SliceIR| {
                 slice
                     .find_region(source_key)
@@ -533,29 +566,69 @@ fn compute_region_updates(
             let mut update = RegionUpdate::default();
             let mut touched = false;
 
-            if k_top > 0 {
-                let top_diff =
-                    apply_opening(&difference(&r_polys, &upper_polys), opening_radius_mm);
-                if !top_diff.is_empty() {
-                    update.top_shell_index = Some(0);
-                    update.top_solid_seed = Some(top_diff.clone());
-                    update.top_solid_fill = Some(top_diff);
-                    touched = true;
-                }
+            let top_diff = if k_top > 0 {
+                apply_opening(&difference(&r_polys, &upper_polys), opening_radius_mm)
+            } else {
+                Vec::new()
+            };
+            let bot_diff = if k_bot > 0 {
+                apply_opening(&difference(&r_polys, &lower_polys), opening_radius_mm)
+            } else {
+                Vec::new()
+            };
+
+            if !top_diff.is_empty() {
+                let layer = &snapshot[slice_idx];
+                let layer_key = RegionKey {
+                    global_layer_index: layer.global_layer_index,
+                    object_id: source_key.object_id.clone(),
+                    region_id: source_key.region_id,
+                    variant_chain: source_key.variant_chain.clone(),
+                };
+                let effective_layer_height = layer
+                    .find_region(source_key)
+                    .map(|region| region.effective_layer_height)
+                    .filter(|height| height.is_finite() && *height > 0.0);
+                let new_top = if let Some(plan) = region_map.entries.get(&layer_key) {
+                    let config = region_map.config_for_raw(plan.config);
+                    let layer_height_mm = effective_layer_height.unwrap_or_else(|| {
+                        read_extension_float(config, "layer_height")
+                            .map(|v| v as f32)
+                            .filter(|h| h.is_finite() && *h > 0.0)
+                            .unwrap_or(0.2)
+                    });
+                    let expansion = resolve_top_surface_expansion_params(config, layer_height_mm)?;
+                    if expansion.expansion_mm > 0.0
+                        && expansion.top_shell_layers > 0
+                        && expansion.top_surface_density_pct > 0.0
+                    {
+                        expand_top_surfaces(&r_polys, &top_diff, &bot_diff, &expansion)
+                    } else {
+                        top_diff
+                    }
+                } else {
+                    top_diff
+                };
+                update.top_shell_index = Some(0);
+                update.top_solid_seed = Some(new_top.clone());
+                update.top_solid_fill = Some(new_top);
+                touched = true;
             }
 
-            if k_bot > 0 {
-                let bot_diff =
-                    apply_opening(&difference(&r_polys, &lower_polys), opening_radius_mm);
-                if !bot_diff.is_empty() {
-                    update.bottom_shell_index = Some(0);
-                    update.bottom_solid_fill = Some(bot_diff);
-                    touched = true;
-                }
+            if !bot_diff.is_empty() {
+                update.bottom_shell_index = Some(0);
+                update.bottom_solid_fill = Some(bot_diff);
+                touched = true;
             }
 
-            touched.then_some((slice_idx, update))
+            Ok(touched.then_some((slice_idx, update)))
         })
+        .collect();
+    let pass1: Vec<(usize, RegionUpdate)> = pass1
+        .into_iter()
+        .collect::<Result<Vec<Option<(usize, RegionUpdate)>>, _>>()?
+        .into_iter()
+        .flatten()
         .collect();
     let mut local: HashMap<usize, RegionUpdate> = pass1.into_iter().collect();
     // Slices that received at least one top Pass-2 shadow. Every other slice's
@@ -648,7 +721,7 @@ fn compute_region_updates(
         }
     });
 
-    local
+    Ok(local
         .into_iter()
         .map(|(slice_idx, update)| RegionEdit {
             slice_idx,
@@ -657,7 +730,7 @@ fn compute_region_updates(
             variant_chain: source_key.variant_chain.clone(),
             update,
         })
-        .collect()
+        .collect())
 }
 
 // ============================================================================
@@ -773,6 +846,129 @@ fn resolve_opening_params(
         opening_radius_mm: external_width_mm / OPENING_RADIUS_DIVISOR,
         shell_width_mm,
     }
+}
+
+fn read_extension_float(config: &ResolvedConfig, key: &str) -> Option<f64> {
+    match config.extensions.get(key)? {
+        ConfigValue::Float(value) => Some(*value),
+        ConfigValue::Int(value) => Some(*value as f64),
+        ConfigValue::FloatOrPercent {
+            value,
+            is_percent: false,
+        } => Some(*value),
+        ConfigValue::String(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn read_extension_bool(config: &ResolvedConfig, key: &str) -> Option<bool> {
+    match config.extensions.get(key)? {
+        ConfigValue::Bool(value) => Some(*value),
+        ConfigValue::Int(0) => Some(false),
+        ConfigValue::Int(1) => Some(true),
+        _ => None,
+    }
+}
+
+fn resolve_extension_width_mm(config: &ResolvedConfig, key: &str, base_mm: f64) -> Option<f32> {
+    match config.extensions.get(key)? {
+        ConfigValue::Float(value) if *value > 0.0 => Some(*value as f32),
+        ConfigValue::Int(value) if *value > 0 => Some(*value as f32),
+        ConfigValue::FloatOrPercent {
+            value,
+            is_percent: false,
+        } if *value > 0.0 => Some(*value as f32),
+        ConfigValue::FloatOrPercent {
+            value,
+            is_percent: true,
+        } if *value > 0.0 && base_mm > 0.0 => Some((*value / 100.0 * base_mm) as f32),
+        _ => None,
+    }
+}
+
+fn resolve_top_surface_density_pct(config: &ResolvedConfig) -> f64 {
+    match config.extensions.get("top_surface_density") {
+        Some(ConfigValue::Percent(value)) => *value,
+        Some(ConfigValue::Float(value)) => *value,
+        Some(ConfigValue::Int(value)) => *value as f64,
+        Some(ConfigValue::FloatOrPercent {
+            value,
+            is_percent: true,
+        }) => *value,
+        Some(ConfigValue::FloatOrPercent {
+            value,
+            is_percent: false,
+        }) => *value,
+        Some(ConfigValue::String(text)) => {
+            let trimmed = text.trim();
+            trimmed
+                .strip_suffix('%')
+                .unwrap_or(trimmed)
+                .parse::<f64>()
+                .unwrap_or(100.0)
+        }
+        _ => 100.0,
+    }
+}
+
+/// Resolve the P94 top-surface expansion parameters for one region layer from
+/// its `ResolvedConfig`. All three P94 keys live in
+/// `ResolvedConfig::extensions`; `top_surface_density` is optional until
+/// ticket 221 declares it and defaults to canonical 100%.
+fn resolve_top_surface_expansion_params(
+    config: &ResolvedConfig,
+    layer_height_mm: f32,
+) -> Result<TopSurfaceExpansionParams, ShellClassificationError> {
+    let expansion_mm = read_extension_float(config, "top_surface_expansion").unwrap_or(0.0) as f32;
+    let margin_mm =
+        read_extension_float(config, "top_surface_expansion_margin").unwrap_or(0.0) as f32;
+    let direction = match config.extensions.get("top_surface_expansion_direction") {
+        None => TopSurfaceExpansionDirection::InwardAndOutward,
+        Some(ConfigValue::String(text)) => parse_direction(text).map_err(|error| {
+            ShellClassificationError::InvalidTopSurfaceExpansionDirection { value: error.value }
+        })?,
+        Some(other) => {
+            return Err(
+                ShellClassificationError::InvalidTopSurfaceExpansionDirection {
+                    value: format!("{other:?}"),
+                },
+            )
+        }
+    };
+    let ext_perimeter_width_mm = resolve_shell_external_width_mm(config);
+    let nozzle_diameter_mm = read_extension_float(config, "nozzle_diameter")
+        .filter(|value| *value > 0.0)
+        .unwrap_or(0.4);
+    let inner_wall_width_mm =
+        resolve_extension_width_mm(config, "inner_wall_line_width", nozzle_diameter_mm)
+            .unwrap_or(ext_perimeter_width_mm);
+    let perimeter_spacing_mm = line_width_to_spacing(inner_wall_width_mm, layer_height_mm)
+        .map_err(
+            |error| ShellClassificationError::TopSurfaceExpansionSpacing {
+                detail: error.to_string(),
+            },
+        )?;
+    let top_solid_infill_width_mm =
+        resolve_extension_width_mm(config, "top_surface_line_width", nozzle_diameter_mm).unwrap_or(
+            if config.line_width > 0.0 {
+                config.line_width as f32
+            } else {
+                FALLBACK_LINE_WIDTH_MM
+            },
+        );
+
+    Ok(TopSurfaceExpansionParams {
+        expansion_mm,
+        margin_mm,
+        direction,
+        top_shell_layers: config.top_shell_layers,
+        top_surface_density_pct: resolve_top_surface_density_pct(config),
+        wall_loops: config.wall_loops,
+        only_one_wall_top: read_extension_bool(config, "only_one_wall_top").unwrap_or(false),
+        ext_perimeter_width_mm,
+        perimeter_spacing_mm,
+        top_solid_infill_width_mm,
+    })
 }
 
 // ============================================================================
@@ -2126,6 +2322,7 @@ mod tests {
         // no opening is applied and the shadow never shrinks.
         let edits = compute_region_updates(
             &snapshot,
+            &RegionMapIR::default(),
             &source_key("o", 0, Vec::new()),
             &[0, 1, 2, 3],
             0,
@@ -2134,7 +2331,8 @@ mod tests {
                 opening_radius_mm: 0.0,
                 shell_width_mm: 0.0,
             },
-        );
+        )
+        .expect("region updates resolve");
 
         let l3 = edits
             .iter()
@@ -2260,23 +2458,31 @@ mod tests {
 
         // Production widths: the canonical opening runs on every layer here, so
         // a scheduling-dependent result would show up.
-        let baseline = normalize(compute_region_updates(
-            &snapshot,
-            &source_key("o", 0, Vec::new()),
-            &timeline,
-            3,
-            3,
-            ShellClassificationParams::default(),
-        ));
-        for _ in 0..8 {
-            let again = normalize(compute_region_updates(
+        let baseline = normalize(
+            compute_region_updates(
                 &snapshot,
+                &RegionMapIR::default(),
                 &source_key("o", 0, Vec::new()),
                 &timeline,
                 3,
                 3,
                 ShellClassificationParams::default(),
-            ));
+            )
+            .expect("baseline region updates resolve"),
+        );
+        for _ in 0..8 {
+            let again = normalize(
+                compute_region_updates(
+                    &snapshot,
+                    &RegionMapIR::default(),
+                    &source_key("o", 0, Vec::new()),
+                    &timeline,
+                    3,
+                    3,
+                    ShellClassificationParams::default(),
+                )
+                .expect("repeated region updates resolve"),
+            );
             assert_eq!(baseline, again, "shell classification output is not stable");
         }
     }
@@ -2988,6 +3194,7 @@ mod tests {
         let k_top = 4u8;
         let edits = compute_region_updates(
             &snapshot,
+            &RegionMapIR::default(),
             &source_key("o", 0, Vec::new()),
             &timeline,
             k_top,
@@ -2996,7 +3203,8 @@ mod tests {
                 opening_radius_mm: 0.0,
                 shell_width_mm: 0.0,
             },
-        );
+        )
+        .expect("region updates resolve");
 
         // Sequential oracle: seeds from the immutable snapshot, then every
         // seed's chain folded in ascending seed order.

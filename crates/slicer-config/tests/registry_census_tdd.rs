@@ -302,8 +302,9 @@ fn host_runtime_rows_are_exact() {
     // extruder-identity rows + three ADR-0076 holder rows + two packet-11
     // alignment rows + two ticket-05 lifecycle rows + fifteen packet-70
     // bed-temperature/plate rows + three packet-69 nozzle-hardness keys +
-    // fifteen packet-27 machine-envelope / input-shaping / PLR rows = 99.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 99);
+    // fifteen packet-27 machine-envelope / input-shaping / PLR rows +
+    // three packet-73 top-surface-expansion rows = 102.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 102);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -604,6 +605,10 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "machine_max_junction_deviation",
             "machine_min_extruding_rate",
             "machine_min_travel_rate",
+            // P94 (packet orca-feature-gaps_73): top-surface expansion keys.
+            "top_surface_expansion",
+            "top_surface_expansion_margin",
+            "top_surface_expansion_direction",
         ]
     );
 

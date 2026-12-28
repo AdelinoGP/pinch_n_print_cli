@@ -601,3 +601,50 @@ fn resolved_config_keys_match_default() {
         }
     }
 }
+
+/// Packet `orca-feature-gaps_73`: locks the three P94 top-surface expansion
+/// rows in `docs/config/host-keys.toml` against `HOST_RUNTIME_KEYS`.
+#[test]
+fn p94_top_surface_expansion_keys_match_host_runtime_declarations() {
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    for key in [
+        "top_surface_expansion",
+        "top_surface_expansion_margin",
+        "top_surface_expansion_direction",
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(row.field_type),
+            "host-keys.toml {key} type != HOST_RUNTIME_KEYS field_type"
+        );
+        let expected_default = row
+            .default
+            .unwrap_or_else(|| panic!("{key} must carry a canonical default"));
+        match &doc["default"] {
+            toml::Value::String(value) => assert_eq!(value, expected_default),
+            toml::Value::Float(value) => assert_eq!(
+                *value,
+                expected_default
+                    .parse::<f64>()
+                    .expect("documented float default parses")
+            ),
+            other => panic!("host-keys.toml {key} default has unexpected shape {other:?}"),
+        }
+        assert_eq!(
+            doc.get("omit_from_config_block")
+                .and_then(toml::Value::as_bool),
+            None,
+            "host-keys.toml {key} omits nothing; default emission stays on"
+        );
+        assert!(!row.meta.omit_from_config_block);
+    }
+}
