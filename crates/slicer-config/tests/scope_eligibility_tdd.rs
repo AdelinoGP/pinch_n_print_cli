@@ -106,7 +106,7 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "support_multi_bed_types",
     // Packet orca-feature-gaps_69: scalar nozzle hardness override.
     "nozzle_hrc",
-    // Packet 27: machine envelope, input shaping, and PLR.
+    // Packet 27: machine envelope, input shaping, and power-loss recovery.
     "emit_machine_limits_to_gcode",
     "enable_power_loss_recovery",
     "input_shaping_emit",
@@ -195,6 +195,16 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
     "sparse_infill_acceleration",
     "internal_solid_infill_acceleration",
     "initial_layer_travel_acceleration",
+    // Packet 38: per-extruder XY jerk and first-layer junction deviation.
+    "default_jerk",
+    "default_junction_deviation",
+    "infill_jerk",
+    "initial_layer_jerk",
+    "inner_wall_jerk",
+    "outer_wall_jerk",
+    "top_surface_jerk",
+    "travel_jerk",
+    "initial_layer_travel_jerk",
 ];
 
 /// Packet 11's host-published per-object key: canonical-model denied set

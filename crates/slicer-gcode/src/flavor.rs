@@ -164,15 +164,52 @@ impl GcodeFlavor {
         matches!(self, Self::Repetier | Self::Marlin2 | Self::RepRapFirmware)
     }
 
-    /// Mirrors `GCodeWriter.cpp::set_jerk_xy`.
-    pub fn set_jerk_xy(&self, jerk: f32) -> String {
-        match self {
-            Self::Klipper => {
-                format!("SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY={:.0}\n", jerk)
+    /// Mirrors `GCodeWriter.cpp::set_jerk_xy`: skip values below `0.01` and
+    /// near-duplicates of the shared writer state `last_jerk`, clamp the
+    /// axis velocity against the positive `max_jerk_x` / `max_jerk_y` machine
+    /// limits, and emit the floating-point value without integer rounding.
+    pub fn set_jerk_xy(
+        &self,
+        jerk: f32,
+        max_jerk_x: f32,
+        max_jerk_y: f32,
+        last_jerk: &mut f32,
+    ) -> Option<String> {
+        if jerk < 0.01 || (jerk - *last_jerk).abs() < 1e-4 {
+            return None;
+        }
+        *last_jerk = jerk;
+
+        // Canonical clamps sequentially against X then Y, so the result is the
+        // smallest positive configured axis limit.
+        let clamp_xy = |mut value: f32| {
+            if max_jerk_x > 0.0 && value > max_jerk_x {
+                value = max_jerk_x;
             }
-            Self::Repetier => format!("M207 X{:.0}\n", jerk),
+            if max_jerk_y > 0.0 && value > max_jerk_y {
+                value = max_jerk_y;
+            }
+            value
+        };
+
+        match self {
+            Self::Klipper => Some(format!(
+                "SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY={}\n",
+                clamp_xy(jerk)
+            )),
+            Self::Repetier => Some(format!("M207 X{}\n", clamp_xy(jerk))),
             Self::Marlin | Self::Marlin2 | Self::RepRapFirmware => {
-                format!("M205 X{:.0} Y{:.0}\n", jerk, jerk)
+                let jerk_x = if max_jerk_x > 0.0 && jerk > max_jerk_x {
+                    max_jerk_x
+                } else {
+                    jerk
+                };
+                let jerk_y = if max_jerk_y > 0.0 && jerk > max_jerk_y {
+                    max_jerk_y
+                } else {
+                    jerk
+                };
+                Some(format!("M205 X{jerk_x} Y{jerk_y}\n"))
             }
         }
     }

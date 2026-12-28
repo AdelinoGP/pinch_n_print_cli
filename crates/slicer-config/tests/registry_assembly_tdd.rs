@@ -1327,24 +1327,34 @@ fn live_host_channels_carry_the_adr_0075_vector_axes() {
         keys_with(VectorScope::Extruder),
         [
             // Packet orca-feature-gaps_35: ten per-extruder acceleration keys.
+            // Packet orca-feature-gaps_38: nine per-extruder jerk / JD keys.
             "bridge_acceleration",
             "default_acceleration",
+            "default_jerk",
+            "default_junction_deviation",
             "enable_pressure_advance",
             // Packet 68: per-extruder XY offset.
             "extruder_offset",
+            "infill_jerk",
             "initial_layer_acceleration",
+            "initial_layer_jerk",
             "initial_layer_travel_acceleration",
+            "initial_layer_travel_jerk",
             "inner_wall_acceleration",
+            "inner_wall_jerk",
             "internal_solid_infill_acceleration",
             "nozzle_diameter",
             // Packet orca-feature-gaps_69: per-extruder nozzle material.
             "nozzle_type",
             "outer_wall_acceleration",
+            "outer_wall_jerk",
             "pressure_advance",
             "retract_length",
             "sparse_infill_acceleration",
             "top_surface_acceleration",
+            "top_surface_jerk",
             "travel_acceleration",
+            "travel_jerk",
         ]
     );
     let machine_pairs = registry

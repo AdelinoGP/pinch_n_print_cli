@@ -833,6 +833,81 @@ fn p42_ooze_prevention_keys_match_host_runtime_declarations() {
     }
 }
 
+/// Packet 38: locks the nine per-role/travel XY jerk and first-layer junction
+/// deviation rows in `docs/config/host-keys.toml` against their
+/// `HOST_RUNTIME_KEYS` declarations (type, default, `vector_scope`, `base_key`).
+#[test]
+fn packet38_speed_jerk_keys_match_host_runtime_declarations() {
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let keys = [
+        "default_jerk",
+        "default_junction_deviation",
+        "infill_jerk",
+        "initial_layer_jerk",
+        "inner_wall_jerk",
+        "outer_wall_jerk",
+        "top_surface_jerk",
+        "travel_jerk",
+        "initial_layer_travel_jerk",
+    ];
+    for key in keys {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(row.field_type),
+            "host-keys.toml {key} type != HOST_RUNTIME_KEYS field_type"
+        );
+        let expected_default = row
+            .default
+            .unwrap_or_else(|| panic!("{key} must carry a canonical default"));
+        match &doc["default"] {
+            toml::Value::String(value) => assert_eq!(
+                value, expected_default,
+                "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+            ),
+            toml::Value::Integer(value) => assert_eq!(
+                value.to_string(),
+                expected_default,
+                "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+            ),
+            toml::Value::Float(value) => {
+                let documented: f64 = *value;
+                let expected: f64 = expected_default.parse().unwrap_or_else(|_| {
+                    panic!("{key} default {expected_default:?} is not numeric")
+                });
+                assert!(
+                    (documented - expected).abs() < 1e-9,
+                    "host-keys.toml {key} default {documented} != HOST_RUNTIME_KEYS default {expected}"
+                );
+            }
+            other => panic!("host-keys.toml {key} default has unexpected shape {other:?}"),
+        }
+        assert_eq!(
+            row.vector_scope,
+            slicer_ir::VectorScope::Extruder,
+            "{key} must be per-extruder (ADR-0075)"
+        );
+        assert_eq!(
+            doc.get("vector_scope").and_then(toml::Value::as_str),
+            Some("extruder"),
+            "host-keys.toml {key} vector_scope != extruder"
+        );
+        assert_eq!(
+            doc.get("base_key").and_then(toml::Value::as_str),
+            row.meta.base_key,
+            "host-keys.toml {key} base_key != HOST_RUNTIME_KEYS base_key"
+        );
+    }
+}
+
 #[test]
 fn resolved_config_keys_match_default() {
     let v = host_keys();
