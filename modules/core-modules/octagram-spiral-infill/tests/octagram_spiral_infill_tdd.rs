@@ -418,13 +418,13 @@ fn ac16_missing_object_is_fatal_before_any_path_push() {
 use std::collections::BTreeSet;
 
 use slicer_core::plane_path::{fill_plane_path, PlanePathKind, PlanePathOutput, PlanePathParams};
-use slicer_core::polygon_ops::{offset_with_miter_limit, OffsetJoinType};
 use slicer_core::surface_fill_order::SurfaceFillOrder;
 use slicer_ir::ExtrusionRole;
 
 fn annulus_world() -> ExPolygon {
     let contour = square_polygon(10.0, 10.0, 20.0);
-    let hole = square_polygon(10.0, 10.0, 6.0);
+    let mut hole = square_polygon(10.0, 10.0, 6.0);
+    hole.contour.points.reverse();
     ExPolygon {
         contour: contour.contour,
         holes: vec![hole.contour],
@@ -560,19 +560,12 @@ fn translate_points(points: &[Point2], dx: i64, dy: i64) -> Vec<Point2> {
 fn kernel_annulus(fill_order: SurfaceFillOrder, calib: bool, direction: f64) -> PlanePathOutput {
     let spacing_mm = line_width_to_spacing(LINE_WIDTH, LAYER_HEIGHT).unwrap();
     let center = annulus_center();
-    let inset = offset_with_miter_limit(
-        &[annulus_world()],
-        -(0.5 * spacing_mm),
-        OffsetJoinType::Miter,
-        3.0,
-        0.0,
-    );
-    assert_eq!(inset.len(), 1, "annulus insets to one expolygon");
+    let world = annulus_world();
     let local = ExPolygon {
         contour: slicer_ir::Polygon {
-            points: translate_points(&inset[0].contour.points, -center.x, -center.y),
+            points: translate_points(&world.contour.points, -center.x, -center.y),
         },
-        holes: inset[0]
+        holes: world
             .holes
             .iter()
             .map(|hole| slicer_ir::Polygon {

@@ -318,6 +318,80 @@ fn solid_bucket_short_bridge_paths_survive_the_linker() {
 }
 
 #[test]
+fn solid_bucket_keeps_outer_only_corner_scan_line() {
+    // A 45-degree outer-only corner scan line is ~0.35 mm long. Canonical
+    // `remove_short_polylines` filters at 0.8 * flow spacing
+    // (0.8 * line_width_to_spacing(0.45, 0.2) = 0.3257 mm), so the line
+    // survives; using raw line_width (0.8 * 0.45 = 0.36 mm) drops it and
+    // leaves the perpendicular corner triangle unprinted.
+    let area = square(0.0, 10.0);
+    let corner_line = ExtrusionPath3D {
+        points: vec![
+            Point3WithWidth {
+                x: 9.705,
+                y: 9.95,
+                z: 0.2,
+                width: 0.45,
+                ..Default::default()
+            },
+            Point3WithWidth {
+                x: 9.95,
+                y: 9.705,
+                z: 0.2,
+                width: 0.45,
+                ..Default::default()
+            },
+        ],
+        ..extrusion_path3d_base(ExtrusionRole::TopSolidInfill)
+    };
+    let line_length = ((0.245_f64).powi(2) + (0.245_f64).powi(2)).sqrt() as f32;
+    assert!(
+        line_length > 0.8 * line_width_to_spacing(0.45, 0.2).unwrap(),
+        "fixture guard: line is above the flow-spacing short threshold"
+    );
+    assert!(
+        line_length < 0.8 * 0.45,
+        "fixture guard: line is below the raw-width short threshold"
+    );
+    // exhaustive: this fixture explicitly sets every InfillRegion field used by orchestration.
+    let prior = vec![InfillRegion {
+        object_id: "object".to_string(),
+        region_id: 1,
+        variant_chain: Vec::new(),
+        sparse_infill: vec![],
+        solid_infill: vec![corner_line],
+        ironing: vec![],
+        internal_bridge_infill: Vec::new(),
+        narrow_internal_solid_fill: Vec::new(),
+    }];
+    let views = vec![solid_view_with_anchor(
+        1, area, None, 0, 0.45, 0.2, 4.0, 20.0,
+    )];
+    let module_config = config(0.45, 0.2);
+
+    let output = run_with_config(&prior, &views, &module_config);
+    let kept: Vec<&ExtrusionPath3D> = output
+        .solid_paths()
+        .iter()
+        .filter(|path| path.role == ExtrusionRole::TopSolidInfill)
+        .collect();
+    assert_eq!(
+        kept.len(),
+        1,
+        "outer-only corner scan line must survive the solid-bucket linker"
+    );
+    let kept_length: f32 = kept[0]
+        .points
+        .windows(2)
+        .map(|pair| ((pair[1].x - pair[0].x).powi(2) + (pair[1].y - pair[0].y).powi(2)).sqrt())
+        .sum();
+    assert!(
+        (kept_length - line_length).abs() <= 0.002,
+        "corner line must keep its full length {line_length:.4} mm, got {kept_length:.4} mm"
+    );
+}
+
+#[test]
 fn solid_bucket_ribbon_bridge_boundary_keeps_long_scan() {
     // L45 benchy production regression: bridge_areas[8] is a 0.0175 mm-wide
     // ribbon (two near-coincident rails ~175 units apart, joined at shared

@@ -377,13 +377,13 @@ fn ac16_missing_object_is_fatal_before_any_path_push() {
 use std::collections::BTreeSet;
 
 use slicer_core::plane_path::{fill_plane_path, PlanePathKind, PlanePathOutput, PlanePathParams};
-use slicer_core::polygon_ops::{offset_with_miter_limit, OffsetJoinType};
 use slicer_core::surface_fill_order::SurfaceFillOrder;
 use slicer_ir::ExtrusionRole;
 
 fn annulus_world() -> ExPolygon {
     let contour = square_polygon(10.0, 10.0, 20.0);
-    let hole = square_polygon(10.0, 10.0, 6.0);
+    let mut hole = square_polygon(10.0, 10.0, 6.0);
+    hole.contour.points.reverse();
     ExPolygon {
         contour: contour.contour,
         holes: vec![hole.contour],
@@ -519,19 +519,12 @@ fn translate_points(points: &[Point2], dx: i64, dy: i64) -> Vec<Point2> {
 fn kernel_annulus(fill_order: SurfaceFillOrder, calib: bool, direction: f64) -> PlanePathOutput {
     let spacing_mm = line_width_to_spacing(LINE_WIDTH, LAYER_HEIGHT).unwrap();
     let center = annulus_center();
-    let inset = offset_with_miter_limit(
-        &[annulus_world()],
-        -(0.5 * spacing_mm),
-        OffsetJoinType::Miter,
-        3.0,
-        0.0,
-    );
-    assert_eq!(inset.len(), 1, "annulus insets to one expolygon");
+    let world = annulus_world();
     let local = ExPolygon {
         contour: slicer_ir::Polygon {
-            points: translate_points(&inset[0].contour.points, -center.x, -center.y),
+            points: translate_points(&world.contour.points, -center.x, -center.y),
         },
-        holes: inset[0]
+        holes: world
             .holes
             .iter()
             .map(|hole| slicer_ir::Polygon {
@@ -875,60 +868,10 @@ fn calib_archimedean_longest_spiral_last_and_chained_order() {
         let pts = pp_units(path);
         mapping.push(match_default_fragment(&default_frags, &pts));
     }
-    // Hand-derived calibration order on the annulus fixture. `default_paths`
-    // is the clip-order fragment list (53 fragments; fragment 10 is the
-    // longest source spiral). `chain_polylines` over the other 52 fragments
-    // links each fragment's endpoint to the nearest remaining endpoint (the
-    // zero-length joins at shared clip vertices), alternating fragment
-    // direction whenever the link meets a fragment's last point first.
-    // Written as (default fragment index, reversed) in emitted order, the
-    // chained preceding sequence is:
-    //   (19,true) -> (18,false) -> (17,true) -> (16,false) -> (15,true) ->
-    //   (14,false) -> (13,true) -> (12,false) -> (11,true) -> (31,true) ->
-    //   (36,false) -> (38,true) -> (40,false) -> (42,true) -> (44,false) ->
-    //   (46,true) -> (48,false) -> (50,true) -> (52,false) -> (34,true) ->
-    //   (33,false) -> (25,false) -> (27,true) -> (29,false) -> (22,true) ->
-    //   (21,false) -> (20,true) -> (23,true) -> (32,true) -> (24,true) ->
-    //   (26,false) -> (28,true) -> (0,true) -> (1,false) -> (2,true) ->
-    //   (3,false) -> (4,true) -> (5,false) -> (6,true) -> (7,false) ->
-    //   (8,true) -> (9,false) -> (30,false) -> (35,true) -> (37,false) ->
-    //   (39,true) -> (41,false) -> (43,true) -> (45,false) -> (47,true) ->
-    //   (49,false) -> (51,true)
-    // and the longest spiral fragment 10 is appended last, reversed so it
-    // starts at its centre-nearest endpoint: (10,false) in clip order.
+    // Hand-derived calibration order on the un-inset annulus fixture (53
+    // fragments; fragment 20 is the longest source spiral appended last,
+    // starting at its centre-nearest endpoint: (20, false) in clip order).
     let expected_mapping: Vec<(usize, bool)> = vec![
-        (19, true),
-        (18, false),
-        (17, true),
-        (16, false),
-        (15, true),
-        (14, false),
-        (13, true),
-        (12, false),
-        (11, true),
-        (31, true),
-        (36, false),
-        (38, true),
-        (40, false),
-        (42, true),
-        (44, false),
-        (46, true),
-        (48, false),
-        (50, true),
-        (52, false),
-        (34, true),
-        (33, false),
-        (25, false),
-        (27, true),
-        (29, false),
-        (22, true),
-        (21, false),
-        (20, true),
-        (23, true),
-        (32, true),
-        (24, true),
-        (26, false),
-        (28, true),
         (0, true),
         (1, false),
         (2, true),
@@ -939,17 +882,49 @@ fn calib_archimedean_longest_spiral_last_and_chained_order() {
         (7, false),
         (8, true),
         (9, false),
-        (30, false),
-        (35, true),
-        (37, false),
-        (39, true),
-        (41, false),
-        (43, true),
-        (45, false),
-        (47, true),
-        (49, false),
+        (31, false),
+        (36, true),
+        (38, false),
+        (40, true),
+        (42, false),
+        (44, true),
+        (46, false),
+        (48, true),
+        (50, false),
+        (52, true),
+        (25, true),
+        (27, false),
+        (29, true),
+        (23, true),
+        (22, false),
+        (21, true),
+        (24, true),
+        (26, false),
+        (28, true),
+        (34, false),
+        (33, true),
+        (32, false),
         (51, true),
+        (49, false),
+        (47, true),
+        (45, false),
+        (43, true),
+        (41, false),
+        (39, true),
+        (37, false),
+        (35, true),
+        (30, false),
         (10, false),
+        (11, true),
+        (12, false),
+        (13, true),
+        (14, false),
+        (15, true),
+        (16, false),
+        (17, true),
+        (18, false),
+        (19, true),
+        (20, false),
     ];
     let actual_mapping: Vec<(usize, bool)> = mapping
         .iter()

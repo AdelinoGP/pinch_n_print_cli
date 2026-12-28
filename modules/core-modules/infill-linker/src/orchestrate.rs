@@ -270,7 +270,14 @@ pub fn orchestrate_infill(
                 anchor_length_max: sparse_anchor.anchor_length_max_mm.to_bits(),
             },
             sparse_spacing_mm: (line_width / density).max(f32::EPSILON),
-            solid_spacing_mm: line_width.max(f32::EPSILON),
+            // Canonical `Fill::spacing`: flow spacing, not the raw line width.
+            // `for_infill_overlap` and `remove_short_polylines` both use it, so
+            // raw width would clip the boundary too far in (by 0.05*(width -
+            // spacing)) and filter out the outer-only corner scan lines that
+            // fill the 45-degree corner triangles.
+            solid_spacing_mm: line_width_to_spacing(line_width, layer_height)
+                .unwrap_or(line_width)
+                .max(f32::EPSILON),
             sparse_anchor,
             sparse_paths: region.sparse_infill.clone(),
             solid_paths: region.solid_infill.clone(),

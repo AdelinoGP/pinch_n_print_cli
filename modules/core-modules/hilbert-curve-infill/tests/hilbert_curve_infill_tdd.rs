@@ -164,37 +164,17 @@ fn into_rotated_frame(world: Point2, object_centre: Point2, direction: f64) -> P
 }
 
 /// Expected `shift` anchor in the rotated frame, in port units, hand-derived
-/// from the kernel's `snug_bounding_box` construction: inset the 10x10 island
-/// by `-0.5*s`, rotate by `-direction`, take its extents, inflate by
+/// from the kernel's `snug_bounding_box` construction: rotate the 10x10 island
+/// (the module passes the host-partitioned top-fill polygon directly, with no
+/// module-level half-spacing inset), take its extents, inflate by
 /// `SCALED_EPSILON` (1 port unit), then grow by one flow spacing `d`.
 fn expected_surface_anchor(direction: f64) -> Point2 {
     let s_mm = line_width_to_spacing(LINE_WIDTH, LAYER_HEIGHT).unwrap();
     let spacing_units = slicer_ir::mm_to_units(s_mm);
     let object_centre = Point2::from_mm(15.0, 6.0);
-    let island = island_world();
-    let shrunk: Vec<Point2> = island
-        .contour
-        .points
-        .iter()
-        .map(|&p| {
-            let local = Point2 {
-                x: p.x - object_centre.x,
-                y: p.y - object_centre.y,
-            };
-            if local.x < 0 {
-                Point2 {
-                    x: local.x + spacing_units / 2,
-                    y: local.y,
-                }
-            } else {
-                local
-            }
-        })
-        .collect();
-    // Simpler and exact: the island's inset square keeps the same centre; its
-    // side is `10mm - s`, so half side is `(100000 - spacing_units)/2`.
-    let _ = shrunk;
-    let half_side = (100_000 - spacing_units) / 2;
+    // The island's square keeps the same centre; its side is `10mm`, so half
+    // side is `100000/2` port units.
+    let half_side = 100_000 / 2;
     let centre_local = Point2 {
         x: slicer_ir::mm_to_units(18.0) - object_centre.x,
         y: slicer_ir::mm_to_units(6.0) - object_centre.y,
@@ -331,10 +311,13 @@ fn ac6_hilbert_anchors_follow_center_of_surface_pattern_and_internal_is_snug() {
             interior_on_lattice > 0,
             "{mode}: population guard interior vertices"
         );
-        // Hilbert lattice vertex count bounds for the island side W and
-        // d = mm_to_units(s).
+        // Hilbert lattice vertex count bounds for the un-inset island side W
+        // and d = mm_to_units(s): an interval of length W holds at most
+        // floor(W/d) + 1 lattice points per axis, so the square holds at most
+        // that squared.
         let w_units = 100_000;
-        let upper = (w_units as f64 * w_units as f64) / (d as f64 * d as f64);
+        let points_per_axis = (w_units as f64 / d as f64).floor() + 1.0;
+        let upper = points_per_axis * points_per_axis;
         let lower = upper - 4.0 * w_units as f64 / d as f64;
         assert!(
             (interior_on_lattice as f64) >= lower && (interior_on_lattice as f64) <= upper,
@@ -585,11 +568,11 @@ fn ac_n2_unknown_center_of_surface_pattern_falls_back_to_each_surface() {
 // ── Packet 21: calibration special order ───────────────────────────────────
 
 use slicer_core::plane_path::{fill_plane_path, PlanePathKind, PlanePathOutput, PlanePathParams};
-use slicer_core::polygon_ops::{offset_with_miter_limit, OffsetJoinType};
 
 fn annulus_world() -> ExPolygon {
     let contour = square_polygon(10.0, 10.0, 20.0);
-    let hole = square_polygon(10.0, 10.0, 6.0);
+    let mut hole = square_polygon(10.0, 10.0, 6.0);
+    hole.contour.points.reverse();
     ExPolygon {
         contour: contour.contour,
         holes: vec![hole.contour],
@@ -671,19 +654,12 @@ fn translate_points(points: &[Point2], dx: i64, dy: i64) -> Vec<Point2> {
 fn kernel_hilbert_annulus(calib: bool) -> PlanePathOutput {
     let spacing_mm = line_width_to_spacing(LINE_WIDTH, LAYER_HEIGHT).unwrap();
     let center = annulus_center();
-    let inset = offset_with_miter_limit(
-        &[annulus_world()],
-        -(0.5 * spacing_mm),
-        OffsetJoinType::Miter,
-        3.0,
-        0.0,
-    );
-    assert_eq!(inset.len(), 1, "annulus insets to one expolygon");
+    let world = annulus_world();
     let local = ExPolygon {
         contour: slicer_ir::Polygon {
-            points: translate_points(&inset[0].contour.points, -center.x, -center.y),
+            points: translate_points(&world.contour.points, -center.x, -center.y),
         },
-        holes: inset[0]
+        holes: world
             .holes
             .iter()
             .map(|hole| slicer_ir::Polygon {
