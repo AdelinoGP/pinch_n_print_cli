@@ -804,6 +804,7 @@ fn run_scan(case: &ScanCase) -> Vec<ExtrusionPath3D> {
         &case.role,
         case.line_width,
         case.adjust_for_solid,
+        0.0,
         case.x_shift,
     )
 }

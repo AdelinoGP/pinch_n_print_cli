@@ -564,11 +564,14 @@ fn rotate_point(x: i64, y: i64, cos_a: f64, sin_a: f64) -> (i64, i64) {
 /// promise that the last row touches the far boundary.
 #[test]
 fn solid_spacing_adjusted_for_solid_role() {
-    // A 0.42mm top width at full density gives raw spacing=0.42mm. On a
-    // 10mm span, canonical adjust_solid_spacing(10mm, 0.42mm):
-    // intervals=floor((100000-1)/4200)=23, spacing=floor(99999/23)=4347
-    // units (0.4347mm), factor 1.035 within the 1.2x cap, so 24 half-open
-    // rows (0..=99981) are emitted.
+    // A 0.42mm top width at h=0.2 has canonical flow spacing
+    // 0.42 - 0.2*(1 - PI/4) = 0.377080mm -> 3771 integer units. On a 10mm
+    // span, adjust_solid_spacing(100000, 3771):
+    // intervals=floor(99999/3771)=26, spacing=floor(99999/26)=3846 units
+    // (0.3846mm), factor 1.020 within the 1.2x cap, so 27 half-open rows
+    // (0..=99996) are emitted. The emitted width is the flow width for the
+    // adjusted spacing: 0.3846 + 0.2*(1 - PI/4) = 0.427520mm.
+    let expected_width = 0.3846_f32 + 0.2_f32 * (1.0 - std::f32::consts::FRAC_PI_4);
     let config = baseline_config()
         .float("sparse_infill_density", 18.0)
         .int("fill_multiline", 1)
@@ -604,11 +607,11 @@ fn solid_spacing_adjusted_for_solid_role() {
         .unwrap();
 
     let solid = output.solid_paths();
-    // AC-5: 24 adjusted scan lines.
+    // AC-5: 27 adjusted scan lines.
     assert_eq!(
         solid.len(),
-        24,
-        "AC-5: expected 24 adjusted scan lines, got {}",
+        27,
+        "AC-5: expected 27 adjusted scan lines, got {}",
         solid.len()
     );
 
@@ -627,13 +630,13 @@ fn solid_spacing_adjusted_for_solid_role() {
     );
     assert_eq!(
         y_vals_vec.len(),
-        24,
+        27,
         "AC-5: every scan line must have a unique y"
     );
     for pair in y_vals_vec.windows(2) {
         assert_eq!(
             pair[1] - pair[0],
-            4347,
+            3846,
             "AC-5: adjusted scan spacing must be uniform"
         );
     }
@@ -650,6 +653,14 @@ fn solid_spacing_adjusted_for_solid_role() {
             "AC-5: solid line should be horizontal, dy={}",
             dy
         );
+        for point in &path.points {
+            assert!(
+                (point.width - expected_width).abs() < 1e-4,
+                "AC-5: emitted width must be the flow width of the adjusted spacing \
+                 ({expected_width}), got {}",
+                point.width
+            );
+        }
     }
 }
 
@@ -658,13 +669,13 @@ fn solid_spacing_adjusted_for_solid_role() {
 /// falling back to the unmodified `distance`.
 ///
 /// Root cause: the pre-fix `adjust_solid_spacing` returned `distance` on the
-/// over-cap branch. Formerly failing inputs: a 10 mm x 1.5 mm solid top-fill
-/// region at 0 deg with 1.0 mm solid spacing (15,000 units of span over
-/// 10,000 units of spacing). The pre-fix rule returned 10,000 units (1.0 mm)
-/// and placed rows at y = 0 and y = 10,000; canonical returns 12,000 units
-/// (1.2 mm) and places them at y = 0 and y = 12,000. Both cases emit two rows,
-/// so the row *grid* is the formerly failing observation, not the row count.
-/// No RNG and no property context are involved.
+/// over-cap branch. At `line_width = 1.0`, `h = 0.2`, canonical flow spacing is
+/// `1.0 - 0.2*(1 - PI/4) = 0.957080 mm` -> 9571 integer units. A 1.5 mm span
+/// (15,000 units) with that spacing has one interval, so `distance_new =
+/// 14999` units (factor 1.567) exceeds the 1.2x cap; canonical returns
+/// `floor(9571 * 1.2 + 0.5) = 11485` units and places rows at y = 0 and
+/// y = 11485. The flow width for that spacing is
+/// `1.1485 + 0.2*(1 - PI/4) = 1.191420 mm`.
 #[test]
 fn solid_spacing_over_cap_uses_canonical_1_2_factor() {
     let config = baseline_config()
@@ -698,7 +709,7 @@ fn solid_spacing_over_cap_uses_canonical_1_2_factor() {
     assert_eq!(
         solid.len(),
         2,
-        "a 1.5 mm span at the canonical 1.2 mm spacing emits 2 rows, got {}",
+        "a 1.5 mm span at the capped 1.1485 mm spacing emits 2 rows, got {}",
         solid.len()
     );
     let rows: BTreeSet<i64> = solid
@@ -707,9 +718,10 @@ fn solid_spacing_over_cap_uses_canonical_1_2_factor() {
         .collect();
     assert_eq!(
         rows,
-        BTreeSet::from([0, 12_000]),
-        "rows must sit on the 12,000-unit canonical grid"
+        BTreeSet::from([0, 11_485]),
+        "rows must sit on the 11,485-unit capped canonical grid"
     );
+    let expected_width = 1.1485_f32 + 0.2_f32 * (1.0 - std::f32::consts::FRAC_PI_4);
     for path in solid {
         assert_eq!(
             slicer_ir::mm_to_units(path.points[0].x),
@@ -721,12 +733,13 @@ fn solid_spacing_over_cap_uses_canonical_1_2_factor() {
             100_000,
             "each row ends at the region maximum X"
         );
-        assert!((path.points[0].width - 1.0).abs() < 0.001);
+        assert!((path.points[0].width - expected_width).abs() < 0.001);
     }
 }
 
-/// Solid shells must use full-density spacing and the width for their emitted
-/// role, rather than sparse-infill density and width.
+/// Solid shells must use full-density spacing and the flow width for their
+/// emitted role, rather than sparse-infill density/width or keeping the raw
+/// role width after `adjust_solid_spacing` widens the spacing.
 #[test]
 fn solid_surfaces_use_full_density_and_role_width() {
     let config = baseline_config()
@@ -767,10 +780,14 @@ fn solid_surfaces_use_full_density_and_role_width() {
         .unwrap();
 
     let top_paths = top_output.solid_paths();
+    // 0.5 mm at h=0.2 -> flow spacing 0.457080 mm -> 4571 units; adjusted on
+    // 10 mm: intervals=99999/4571=21, spacing=99999/21=4761 units (0.4761 mm)
+    // -> 22 rows; flow width = 0.4761 + 0.042920 = 0.519020 mm.
+    let top_expected_width = 0.4761_f32 + 0.2_f32 * (1.0 - std::f32::consts::FRAC_PI_4);
     assert_eq!(
         top_paths.len(),
-        20,
-        "10 mm top surface at 0.5 mm width must emit 20 full-density lines, got {}",
+        22,
+        "10 mm top surface at 0.5 mm role width must emit 22 full-density lines, got {}",
         top_paths.len()
     );
     assert!(top_paths
@@ -779,7 +796,7 @@ fn solid_surfaces_use_full_density_and_role_width() {
     assert!(top_paths.iter().all(|path| path
         .points
         .iter()
-        .all(|point| (point.width - 0.5).abs() < 0.001)));
+        .all(|point| (point.width - top_expected_width).abs() < 0.001)));
 
     let mut bottom_region = SliceRegionViewBuilder::new()
         .object_id("obj1")
@@ -806,10 +823,14 @@ fn solid_surfaces_use_full_density_and_role_width() {
         .unwrap();
 
     let bottom_paths = bottom_output.solid_paths();
+    // 0.7 mm at h=0.2 -> flow spacing 0.657080 mm -> 6571 units; adjusted on
+    // 10 mm: intervals=99999/6571=15, spacing=99999/15=6666 units (0.6666 mm)
+    // -> 16 rows; flow width = 0.6666 + 0.042920 = 0.709520 mm.
+    let bottom_expected_width = 0.6666_f32 + 0.2_f32 * (1.0 - std::f32::consts::FRAC_PI_4);
     assert_eq!(
         bottom_paths.len(),
-        15,
-        "10 mm first-layer bottom at 0.7 mm width must emit 15 canonical full-density lines, got {}",
+        16,
+        "10 mm first-layer bottom at 0.7 mm role width must emit 16 canonical full-density lines, got {}",
         bottom_paths.len()
     );
     assert!(bottom_paths
@@ -818,7 +839,7 @@ fn solid_surfaces_use_full_density_and_role_width() {
     assert!(bottom_paths.iter().all(|path| path
         .points
         .iter()
-        .all(|point| (point.width - 0.7).abs() < 0.001)));
+        .all(|point| (point.width - bottom_expected_width).abs() < 0.001)));
 
     let mut internal_region = SliceRegionViewBuilder::new()
         .object_id("obj1")
@@ -845,10 +866,14 @@ fn solid_surfaces_use_full_density_and_role_width() {
         .unwrap();
 
     let internal_paths = internal_output.solid_paths();
+    // 0.6 mm at h=0.2 -> flow spacing 0.557080 mm -> 5571 units; adjusted on
+    // 10 mm: intervals=99999/5571=17, spacing=99999/17=5882 units (0.5882 mm)
+    // -> 18 rows; flow width = 0.5882 + 0.042920 = 0.631120 mm.
+    let internal_expected_width = 0.5882_f32 + 0.2_f32 * (1.0 - std::f32::consts::FRAC_PI_4);
     assert_eq!(
         internal_paths.len(),
-        17,
-        "10 mm internal solid at 0.6 mm width must emit 17 canonical full-density lines, got {}",
+        18,
+        "10 mm internal solid at 0.6 mm role width must emit 18 canonical full-density lines, got {}",
         internal_paths.len()
     );
     assert!(internal_paths
@@ -857,7 +882,103 @@ fn solid_surfaces_use_full_density_and_role_width() {
     assert!(internal_paths.iter().all(|path| path
         .points
         .iter()
-        .all(|point| (point.width - 0.6).abs() < 0.001)));
+        .all(|point| (point.width - internal_expected_width).abs() < 0.001)));
+}
+
+/// A 20 mm solid top-fill square must tile its own area under canonical
+/// `ExtrusionPath::polygons_covered_by_spacing`: the flow spacing of every
+/// emitted width equals the actual row spacing, so no inter-line sliver is
+/// left for `infill-gap-fill` to reconstruct (pre-fix the 0.400 mm lines sat
+/// at ~0.408 mm row spacing with only ~0.357 mm of flow-spacing coverage,
+/// leaving ~50 mm^2 of uncovered slivers in a 400 mm^2 square).
+#[test]
+fn solid_fill_spacing_footprints_cover_a_20mm_square() {
+    use slicer_core::flow::{flow_to_width, line_width_to_spacing};
+    use slicer_core::polygon_ops;
+
+    let config = baseline_config()
+        .float("sparse_infill_density", 20.0)
+        .int("fill_multiline", 1)
+        .float("infill_direction", 0.0)
+        .float("line_width", 0.4)
+        .float("top_surface_line_width", 0.4)
+        .build();
+    let module = RectilinearInfill::from_config(&config).unwrap();
+    let sq = square_polygon(10.0, 10.0, 20.0);
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("obj1")
+        .region_id(1)
+        .add_polygon(sq.clone())
+        .add_infill_area(sq.clone())
+        .effective_layer_height(0.2)
+        .z(0.6)
+        .has_nonplanar(false)
+        .top_shell_index(Some(0))
+        .top_solid_fill(vec![sq.clone()])
+        .build();
+    region.set_held_claims(vec!["claim:top-fill".into()]);
+    let mut output = InfillOutputBuilder::new();
+    module
+        .run_infill(3, &[region], &empty_paint_view(), &mut output, &config)
+        .unwrap();
+
+    let solid = output.solid_paths();
+    assert!(
+        solid.len() >= 50,
+        "20 mm square at ~0.36 mm solid spacing must emit >= 50 rows, got {}",
+        solid.len()
+    );
+    let mut row_ys: Vec<i64> = solid
+        .iter()
+        .map(|path| slicer_ir::mm_to_units(path.points[0].y))
+        .collect();
+    row_ys.sort_unstable();
+    row_ys.dedup();
+    assert_eq!(row_ys.len(), solid.len(), "one horizontal row per path");
+    let mut coverage = Vec::new();
+    for path in solid {
+        assert_eq!(path.points.len(), 2, "raw solid path must be two points");
+        let width = path.points[0].width;
+        for point in &path.points {
+            assert!(
+                (point.width - width).abs() < 1e-6,
+                "constant-width solid path required"
+            );
+        }
+        let spacing =
+            line_width_to_spacing(width, 0.2).expect("emitted solid width has positive spacing");
+        assert!(
+            width > spacing,
+            "emitted solid width {width} must exceed its flow spacing {spacing} \
+             (expected ~0.400 vs 0.357), otherwise every pair of rows leaves a sliver"
+        );
+        let expected_width = flow_to_width(spacing, 0.2);
+        assert!(
+            (width - expected_width).abs() < 1e-4,
+            "emitted width {width} must equal flow_to_width({spacing}, 0.2) = {expected_width}"
+        );
+        let polyline: Vec<Point2> = path
+            .points
+            .iter()
+            .map(|p| Point2::from_mm(p.x, p.y))
+            .collect();
+        coverage.extend(polygon_ops::offset_open_polylines(
+            &[polyline],
+            f64::from(0.5 * spacing),
+        ));
+    }
+    let union = polygon_ops::union_ex(&coverage);
+    let uncovered = polygon_ops::difference_ex(std::slice::from_ref(&sq), &union);
+    let uncovered_mm2: f64 = uncovered
+        .iter()
+        .map(polygon_ops::expolygon_area)
+        .sum::<f64>()
+        / 1e8;
+    assert!(
+        uncovered_mm2 < 0.5,
+        "canonical solid spacing must cover the 20 mm square; uncovered {uncovered_mm2:.3} mm^2 \
+         (a pre-fix inter-line sliver lattice leaves ~50 mm^2)"
+    );
 }
 
 // ---------------------------------------------------------------------------

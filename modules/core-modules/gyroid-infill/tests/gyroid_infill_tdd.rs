@@ -527,9 +527,11 @@ fn square_10mm_z_0p2_emits_raw_waves() {
     // The polygon is rotated by CORRECTION_ANGLE_DEG = -45° before wave
     // generation. A 10mm square rotated by -45° has bbox [-7.07, 7.07].
     // After align_to_grid snap and 10×spacing expand, the generation bbox
-    // extends to approximately [-13.2, 17.3] in the rotated frame. After
-    // rotation back to world space, the max extent is ~24.5mm.
-    let spacing_mm = 0.4 / (0.2 * 2.44);
+    // extends outward in the rotated frame and rotates back to world space.
+    // `spacing_mm` derives from canonical flow spacing
+    // `0.4 - 0.2*(1 - PI/4) = 0.357080` mm, divided by `density * 2.44`.
+    let flow_spacing_mm = 0.4_f64 - 0.2_f64 * (1.0 - std::f64::consts::FRAC_PI_4);
+    let spacing_mm = flow_spacing_mm / (0.2 * 2.44);
     let expand = 10.0 * spacing_mm;
     let grid = 2.0 * std::f64::consts::PI * spacing_mm;
     let rotated_half = 5.0 * std::f64::consts::SQRT_2;
@@ -758,11 +760,11 @@ fn rotated_square_45_per_point_correspondence_within_2mm() {
 
     // For a regular grid of witness points in the world frame (which is
     // also the 0° generation frame), assert the nearest emitted 0° point
-    // is within 2mm. The gyroid wave's *period* is `line_width / density =
-    // 0.4 / 0.2 = 2mm` and a wave crosses every witness point within one
-    // period of the wave.
-    let spacing_mm = 0.4_f64 / 0.2_f64;
-    let witness_step = spacing_mm * 0.5;
+    // is within 2mm. The gyroid wave's physical period scales with the
+    // canonical flow spacing `flow_spacing(0.4, 0.2) / density`; a 1 mm
+    // witness step is well inside one wave period at 20% density.
+    let spacing_mm = (0.4_f64 - 0.2_f64 * (1.0 - std::f64::consts::FRAC_PI_4)) / 0.2_f64;
+    let witness_step = 1.0_f64;
     let witness_extent = 4.0_f64; // stay inside the rotated diamond
     let mut max_dist_0 = 0.0_f64;
     let mut max_dist_45 = 0.0_f64;
@@ -856,8 +858,10 @@ fn expand_factor_is_10x_spacing() {
     assert!(!paths.is_empty(), "should produce paths");
     // The polygon is rotated by CORRECTION_ANGLE_DEG = -45° before wave
     // generation. A 10mm square rotated by -45° has bbox [-7.07, 7.07].
-    // After rotation back to world space, the max extent is ~24.5mm.
-    let spacing_mm = 0.4 / (0.2 * 2.44);
+    // `spacing_mm` derives from canonical flow spacing
+    // `0.4 - 0.2*(1 - PI/4) = 0.357080` mm, divided by `density * 2.44`.
+    let flow_spacing_mm = 0.4_f64 - 0.2_f64 * (1.0 - std::f64::consts::FRAC_PI_4);
+    let spacing_mm = flow_spacing_mm / (0.2 * 2.44);
     let expand_4x = 4.0 * spacing_mm;
     let expand_10x = 10.0 * spacing_mm;
     let grid = 2.0 * std::f64::consts::PI * spacing_mm;
@@ -1008,9 +1012,10 @@ fn adjacent_layers_have_phase_coherent_bbox() {
 /// module-global default set in `from_config`.
 ///
 /// Two scenarios, same module, same module-global density (0.2):
-/// 1. region A — no per-region config — produces `spacing = line_width / (0.2 * 2.44)`
+/// 1. region A — no per-region config — produces
+///    `spacing = flow_spacing(0.4, 0.2) / (0.2 * 2.44)`
 /// 2. region B — per-region `sparse_infill_density = 80` (80%) — produces
-///    `spacing = line_width / (0.8 * 2.44)` (4× the period of A)
+///    `spacing = flow_spacing(0.4, 0.2) / (0.8 * 2.44)` (4× the period of A)
 ///    The wave bbox extent depends on `spacing` (via `10 × spacing_mm` expand),
 ///    so the two regions must produce materially different bboxes. A region
 ///    without per-region override must match the module-global behavior.
@@ -1072,8 +1077,9 @@ fn per_region_density_overrides_module_global() {
         });
     let width_b = extent_b.1 - extent_b.0;
 
-    // Module-global density 0.2 → spacing 0.4 / (0.2 * 2.44) ≈ 0.820 mm
-    // Per-region density 0.8  → spacing 0.4 / (0.8 * 2.44) ≈ 0.205 mm
+    // flow_spacing(0.4, 0.2) = 0.357080 mm.
+    // Module-global density 0.2 → spacing 0.357080 / (0.2 * 2.44) ≈ 0.732 mm
+    // Per-region density 0.8  → spacing 0.357080 / (0.8 * 2.44) ≈ 0.183 mm
     // (ratio 4×). The expanded bbox width for B should be ~half that of A.
     // Allow generous tolerance (the align_to_grid grid snap + the 10×
     // expand + the polygon's rotated bbox all interact).
@@ -1816,9 +1822,10 @@ fn missing_nozzle_is_rejected() {
     assert!(error.fatal, "missing nozzle must be a fatal config error");
 }
 
-/// Packet 05 (MX-022): the 0.4 control must remain byte-identical to the
-/// pre-fix production output. The expected fingerprint is captured from that
-/// old path before the production edit and pinned here.
+/// Packet 05 (MX-022): the 0.4 nozzle control pins the complete sparse-path
+/// output for the initial-layer percent width path. The expected fingerprint
+/// was re-captured after packet 63's canonical flow-spacing base
+/// (`line_width - h*(1 - PI/4)`) changed the gyroid wave period.
 #[test]
 fn nozzle_04_control_matches_pre_fix_fingerprint() {
     let config = with_nozzle(
@@ -1834,8 +1841,8 @@ fn nozzle_04_control_matches_pre_fix_fingerprint() {
     eprintln!("P05-MX022-0.4-CONTROL fingerprint={fingerprint:?}");
     assert_eq!(
         fingerprint,
-        (145_855, 9_256_050_781_321_051_196),
-        "the 0.4 nozzle control moved from the pre-MX-022 production output"
+        (149_384, 1_225_438_408_405_292_341),
+        "the 0.4 nozzle control moved from the canonical flow-spacing output"
     );
 }
 

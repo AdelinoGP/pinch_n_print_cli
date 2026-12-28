@@ -24,8 +24,8 @@
 #![warn(unused_imports)]
 
 use slicer_core::flow::{
-    bridge_flow_factor, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
-    BridgeFlowRequest, RoleWidthContext,
+    bridge_flow_factor, canonical_bridging_flow, flow_to_width, line_width_to_spacing,
+    resolve_role_width, BridgeFlowRequest, RoleWidthContext,
 };
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth,
@@ -42,6 +42,10 @@ const SOLID_DENSITY: f32 = 1.0;
 
 /// Module-local fatal error code: `object_bounds` returned `HostUnavailable`.
 const ERR_OBJECT_BOUNDS_UNAVAILABLE: u32 = 1;
+/// Module-local fatal error code: the resolved solid width produced non-positive spacing.
+const ERR_NEGATIVE_SPACING: u32 = 2;
+/// Fallback layer height (mm) when the region carries none.
+const DEFAULT_LAYER_HEIGHT_MM: f32 = 0.2;
 
 /// Rectilinear infill generator.
 ///
@@ -323,6 +327,14 @@ impl LayerModule for RectilinearInfill {
                 .map(|value| value as f32)
                 .unwrap_or(self.width_context.nozzle_diameter);
 
+            // Solid fills use the rounded-cross-section flow height for both
+            // spacing and the `with_spacing` width conversion below.
+            let solid_layer_height = if region.effective_layer_height() > 0.0 {
+                region.effective_layer_height()
+            } else {
+                DEFAULT_LAYER_HEIGHT_MM
+            };
+
             let sparse_spacing = if region_density > 0.0 {
                 slicer_ir::mm_to_units(region_line_width / region_density)
             } else {
@@ -418,6 +430,7 @@ impl LayerModule for RectilinearInfill {
                             &ExtrusionRole::SparseInfill,
                             region_line_width,
                             false,
+                            0.0,
                             0,
                         );
                         for path in paths {
@@ -440,7 +453,14 @@ impl LayerModule for RectilinearInfill {
                     false,
                     &region_width_context,
                 );
-                let solid_spacing = slicer_ir::mm_to_units(solid_line_width / SOLID_DENSITY);
+                let solid_flow_spacing =
+                    line_width_to_spacing(solid_line_width, solid_layer_height).map_err(|err| {
+                        ModuleError::fatal(
+                            ERR_NEGATIVE_SPACING,
+                            format!("rectilinear-infill: {err}"),
+                        )
+                    })?;
+                let solid_spacing = slicer_ir::mm_to_units(solid_flow_spacing / SOLID_DENSITY);
                 for expoly in top {
                     let paths = scan_expolygon(
                         expoly,
@@ -453,6 +473,7 @@ impl LayerModule for RectilinearInfill {
                         &role,
                         solid_line_width,
                         true,
+                        solid_layer_height,
                         0,
                     );
                     for path in paths {
@@ -476,7 +497,14 @@ impl LayerModule for RectilinearInfill {
                     false,
                     &region_width_context,
                 );
-                let solid_spacing = slicer_ir::mm_to_units(solid_line_width / SOLID_DENSITY);
+                let solid_flow_spacing =
+                    line_width_to_spacing(solid_line_width, solid_layer_height).map_err(|err| {
+                        ModuleError::fatal(
+                            ERR_NEGATIVE_SPACING,
+                            format!("rectilinear-infill: {err}"),
+                        )
+                    })?;
+                let solid_spacing = slicer_ir::mm_to_units(solid_flow_spacing / SOLID_DENSITY);
                 for expoly in bottom {
                     let paths = scan_expolygon(
                         expoly,
@@ -489,6 +517,7 @@ impl LayerModule for RectilinearInfill {
                         &role,
                         solid_line_width,
                         true,
+                        solid_layer_height,
                         0,
                     );
                     for path in paths {
@@ -514,7 +543,14 @@ impl LayerModule for RectilinearInfill {
                     false,
                     &region_width_context,
                 );
-                let solid_spacing = slicer_ir::mm_to_units(solid_line_width / SOLID_DENSITY);
+                let solid_flow_spacing =
+                    line_width_to_spacing(solid_line_width, solid_layer_height).map_err(|err| {
+                        ModuleError::fatal(
+                            ERR_NEGATIVE_SPACING,
+                            format!("rectilinear-infill: {err}"),
+                        )
+                    })?;
+                let solid_spacing = slicer_ir::mm_to_units(solid_flow_spacing / SOLID_DENSITY);
                 for expoly in internal {
                     let paths = scan_expolygon(
                         expoly,
@@ -527,6 +563,7 @@ impl LayerModule for RectilinearInfill {
                         &role,
                         solid_line_width,
                         true,
+                        solid_layer_height,
                         0,
                     );
                     for path in paths {
@@ -711,6 +748,7 @@ impl LayerModule for RectilinearInfill {
                         &bridge_role,
                         bridge_width,
                         false,
+                        0.0,
                         0,
                     );
                     for path in paths {
@@ -783,7 +821,12 @@ fn adjust_solid_spacing(width: i64, distance: i64) -> i64 {
 /// double-counting at polygon vertices (AC-N1).
 ///
 /// When `adjust_for_solid` is true, the line spacing is adjusted via
-/// `adjust_solid_spacing` so that the polygon is divided evenly.
+/// `adjust_solid_spacing` so that the polygon is divided evenly, and the
+/// emitted point width is re-derived from that adjusted spacing with
+/// `solid_flow_height_mm` (`Flow::with_spacing` in canonical
+/// `Fill::fill_surface_extrusion`), so the rounded-cross-section flow
+/// spacing of the emitted width equals the actual line spacing. Pass `0.0`
+/// when `line_width` is already the final width (sparse, bridge, fixtures).
 #[allow(clippy::too_many_arguments)]
 fn scan_expolygon(
     expoly: &ExPolygon,
@@ -796,6 +839,7 @@ fn scan_expolygon(
     role: &ExtrusionRole,
     line_width: f32,
     adjust_for_solid: bool,
+    solid_flow_height_mm: f32,
     x_shift: i64,
 ) -> Vec<ExtrusionPath3D> {
     if line_spacing <= 0 {
@@ -872,6 +916,18 @@ fn scan_expolygon(
     } else {
         line_spacing
     };
+    // Canonical `Fill::fill_surface_extrusion` emits the solid lines with
+    // `params.flow.with_spacing(this->spacing)`: the point width is the width
+    // whose rounded-cross-section spacing equals the (possibly adjusted) line
+    // spacing, not the pre-adjustment role width.
+    let emitted_width = if adjust_for_solid && solid_flow_height_mm > 0.0 {
+        flow_to_width(
+            slicer_ir::units_to_mm(effective_spacing),
+            solid_flow_height_mm,
+        )
+    } else {
+        line_width
+    };
 
     let mut paths = Vec::new();
     let mut scan_y = rmin_y;
@@ -918,7 +974,7 @@ fn scan_expolygon(
                 x: slicer_ir::units_to_mm(sx + refpt_x + x_shift),
                 y: slicer_ir::units_to_mm(sy + refpt_y),
                 z,
-                width: line_width,
+                width: emitted_width,
                 flow_factor,
                 overhang_quartile: None,
                 dist_to_top_mm: 0.0,
@@ -928,7 +984,7 @@ fn scan_expolygon(
                 x: slicer_ir::units_to_mm(ex + refpt_x + x_shift),
                 y: slicer_ir::units_to_mm(ey + refpt_y),
                 z,
-                width: line_width,
+                width: emitted_width,
                 flow_factor,
                 overhang_quartile: None,
                 dist_to_top_mm: 0.0,

@@ -1433,6 +1433,106 @@ fn unexpanded_percent_width_is_fatal() {
     assert_eq!(gap_paths(&output).len(), 1);
 }
 
+/// Regression for the Packet 63 visual-parity defect: canonical solid-fill
+/// geometry (row spacing converted to the rounded-cross-section flow width,
+/// `width = spacing + h * (1 - PI/4)`) tiles its region with no inter-line
+/// sliver, so a fully covered solid block produces zero GapFill paths, while a
+/// genuinely uncovered narrow pocket in the same group still receives GapFill
+/// under `everywhere` and `topbottom` (and none under `nowhere`).
+#[test]
+fn canonical_solid_fill_has_no_inter_line_sliver_gap_fill_but_pockets_still_fill() {
+    let layer_height = 0.2_f32;
+    // 0.4 mm role width -> 0.357080 mm flow spacing -> 3571 integer units
+    // (0.3571 mm). The emitted path width is the flow width of that spacing:
+    // 0.3571 + 0.042920 = 0.400020 mm, so the 0.5*spacing footprint offset on
+    // each side meets the next row exactly.
+    let row_spacing = slicer_ir::units_to_mm(slicer_ir::mm_to_units(spacing(0.4, layer_height)));
+    assert!(
+        (row_spacing - 0.3571).abs() < 1e-6,
+        "row spacing {row_spacing}"
+    );
+    let emitted_width = flow_to_width(row_spacing, layer_height);
+    assert!(
+        (emitted_width - 0.400020).abs() < 1e-5,
+        "emitted width {emitted_width}"
+    );
+    assert!(
+        (spacing(emitted_width, layer_height) - row_spacing).abs() < 1e-5,
+        "flow spacing of the emitted width must equal the row spacing"
+    );
+
+    // Fully covered 20 mm square: 57 rows at the canonical adjusted spacing.
+    let covered = rect(0.0, 0.0, 20.0, 20.0);
+    let mut solid = Vec::new();
+    for row in 0..=56 {
+        let y = row as f32 * row_spacing;
+        solid.push(linear_path(
+            ExtrusionRole::TopSolidInfill,
+            &[(0.0, y), (20.0, y)],
+            emitted_width,
+        ));
+    }
+    // Genuine unfilled pocket: [30, 30.6] x [0, 10] with one line at x = 30.05.
+    // Its coverage reaches x = 30.05 + 0.17855 = 30.22855, leaving an
+    // uncovered 0.37145 mm strip (inside the [0.042850, 0.714159] band).
+    let pocket = rect(30.0, 0.0, 30.6, 10.0);
+    solid.push(linear_path(
+        ExtrusionRole::TopSolidInfill,
+        &[(30.05, 0.0), (30.05, 10.0)],
+        emitted_width,
+    ));
+    let view = PerimeterRegionViewBuilder::new()
+        .region_id(1)
+        .top_solid_fill(vec![covered.clone(), pocket.clone()])
+        .top_shell_index(Some(0))
+        .effective_layer_height(layer_height)
+        .z(0.2)
+        .build();
+    let prior = vec![prior_region(1, solid)];
+
+    let output = run_with(
+        &base_config("everywhere"),
+        std::slice::from_ref(&view),
+        &prior,
+    )
+    .expect("module run");
+    let gaps = gap_paths(&output);
+    assert!(!gaps.is_empty(), "population guard: the pocket must fill");
+    let covered_gap_length = length_inside(&gaps, &covered);
+    assert!(
+        covered_gap_length < 1e-3,
+        "canonical solid fill leaves no sliver to gap-fill; got {covered_gap_length} mm of \
+         GapFill inside the covered block"
+    );
+    let pocket_gap_length = length_inside(&gaps, &pocket);
+    assert!(
+        pocket_gap_length > 1.0,
+        "the genuine unfilled pocket must still receive GapFill; got {pocket_gap_length} mm"
+    );
+
+    for target in ["topbottom", "nowhere"] {
+        let gated =
+            run_with(&base_config(target), std::slice::from_ref(&view), &prior).expect("run");
+        let gated_gaps = gap_paths(&gated);
+        if target == "nowhere" {
+            assert!(
+                gated_gaps.is_empty(),
+                "nowhere must emit no GapFill, got {}",
+                gated_gaps.len()
+            );
+        } else {
+            assert!(
+                length_inside(&gated_gaps, &covered) < 1e-3,
+                "topbottom must not create sliver gap fill in the covered block"
+            );
+            assert!(
+                length_inside(&gated_gaps, &pocket) > 1.0,
+                "topbottom must still fill the exposed top pocket"
+            );
+        }
+    }
+}
+
 /// The module's band constants agree with the canonical derivation, and the
 /// two `INSET_OVERLAP_TOLERANCE` re-exports name the same value.
 #[test]
