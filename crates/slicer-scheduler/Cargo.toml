@@ -6,7 +6,7 @@ authors = ["Pinch 'n Print Team"]
 
 [dependencies]
 slicer-config = { path = "../slicer-config" }
-slicer-frontend = { path = "../slicer-frontend" }
+slicer-frontend = { path = "../slicer-frontend", default-features = false }
 slicer-ir = { path = "../slicer-ir" }
 slicer-schema = { path = "../slicer-schema" }
 serde = { workspace = true, features = ["derive"] }

@@ -7,13 +7,15 @@ authors.workspace = true
 description = "Transport-agnostic frontend facade and versioned wire contract for Pinch'n'Print slicers."
 
 [features]
-default = []
+default = ["starter-profiles"]
 # Filesystem and plugin-directory convenience wrappers for `pnp_cli`.
 # The core crate never touches `std::fs` or `std::process`.
 native = []
 # Optional Orca adapter implementation. The wire type is always available and
 # defaults to Neutral; pnp-wasm can build without any Orca-specific code.
 orca-compat = ["slicer-gcode/orca-compat"]
+# Embed the compact, generic PnP starter profile corpus.
+starter-profiles = ["slicer-config/starter-profiles"]
 
 [dependencies]
 base64 = "0.22"

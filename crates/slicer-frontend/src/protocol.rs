@@ -10,6 +10,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use slicer_config::profile::{
+    PnpProfile, ProfileOverrides, ProfileSettings, ToolProfileResolution,
+};
 
 /// Wire version of the `slicer-frontend` JSON RPC envelope.
 pub const FRONTEND_RPC_VERSION: &str = "1.0.0";
@@ -234,6 +237,14 @@ pub enum FrontendOperation {
     Catalog,
     /// Return the canonical `config-schema` document.
     ConfigSchema,
+    /// List canonical PnP profiles in stable ID order.
+    ListProfiles,
+    /// Resolve profile inheritance and the canonical layered profile stack.
+    ResolveProfile(ResolveProfileRequest),
+    /// Diff two resolved profiles against one another.
+    DiffProfiles(DiffProfilesRequest),
+    /// Import one Orca JSON profile and its optional parent chain.
+    ImportOrcaProfile(ImportOrcaProfileRequest),
     /// Validate an authored config against the loaded schema registry.
     ValidateConfig(ValidateConfigRequest),
     /// Validate and resolve an authored config to effective values.
@@ -323,6 +334,102 @@ pub struct ResolveConfigResponse {
     pub warnings: Vec<FrontendDiagnostic>,
     /// Number of resolved keys.
     pub resolved_key_count: usize,
+}
+
+/// Request for `resolve-profile`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResolveProfileRequest {
+    /// ID or same-kind name of the target profile when `profile` is not inline.
+    /// This is distinct from the RPC envelope's correlation `id`.
+    #[serde(default, alias = "target_id", skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    /// Optional inline target profile, inserted before resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<PnpProfile>,
+    /// Additional canonical profiles available for inheritance and layering.
+    #[serde(default)]
+    pub profiles: Vec<PnpProfile>,
+    /// Optional printer ID overriding the target-kind default selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printer: Option<String>,
+    /// Filament IDs in zero-based tool order.
+    #[serde(default)]
+    pub filaments: Vec<String>,
+    /// Optional process ID overriding the target-kind default selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    /// Project/request and spatial overrides above the profile kinds.
+    #[serde(default)]
+    pub overrides: ProfileOverrides,
+    /// Reject settings absent from the active config registry.
+    #[serde(default)]
+    pub strict: bool,
+}
+
+/// Response for `resolve-profile`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResolveProfileResponse {
+    /// Inheritance-flattened target profile.
+    pub profile: PnpProfile,
+    /// Effective global registry-known settings.
+    pub resolved: ProfileSettings,
+    /// Preserved settings excluded from slicing.
+    pub unknown_settings: ProfileSettings,
+    /// Effective settings for each filament tool.
+    pub per_tool: BTreeMap<u32, ToolProfileResolution>,
+    /// Applied layer labels in canonical precedence order.
+    pub applied_layers: Vec<String>,
+    /// Non-fatal unknown-key diagnostics.
+    pub warnings: Vec<FrontendDiagnostic>,
+}
+
+/// Request for `diff-profiles`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DiffProfilesRequest {
+    /// Current profile ID or same-kind name when `profile` is not inline.
+    /// This is distinct from the RPC envelope's correlation `id`.
+    #[serde(default, alias = "target_id", skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    /// Base profile ID or same-kind name when `base` is not inline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_id: Option<String>,
+    /// Optional inline current profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<PnpProfile>,
+    /// Optional inline base profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<PnpProfile>,
+    /// Additional canonical profiles available for inheritance.
+    #[serde(default)]
+    pub profiles: Vec<PnpProfile>,
+}
+
+/// Request for `import-orca-profile`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportOrcaProfileRequest {
+    /// Target Orca JSON value. Ignored when `bytes` is non-empty.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub profile: Value,
+    /// Optional parent Orca JSON values, in any order.
+    #[serde(default)]
+    pub chain: Vec<Value>,
+    /// Optional target Orca JSON bytes, base64-encoded on the wire.
+    #[serde(default, with = "base64_bytes", skip_serializing_if = "Vec::is_empty")]
+    pub bytes: Vec<u8>,
+    /// Reject imported settings absent from the active config registry.
+    #[serde(default)]
+    pub strict: bool,
+}
+
+/// Response for `import-orca-profile`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportOrcaProfileResponse {
+    /// Inheritance-flattened target profile (the final imported document).
+    pub profile: PnpProfile,
+    /// Every imported and resolved document in request order (chain, then target).
+    pub profiles: Vec<PnpProfile>,
+    /// Non-fatal unknown-key diagnostics across the imported chain.
+    pub warnings: Vec<FrontendDiagnostic>,
 }
 
 /// Request for `slice`.

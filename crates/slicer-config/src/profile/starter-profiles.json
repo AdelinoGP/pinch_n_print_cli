@@ -1,0 +1,193 @@
+[
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-fff-base",
+    "name": "Generic FFF Base",
+    "kind": "printer",
+    "abstract": true,
+    "settings": {
+      "printable_area": "0,0,250,0,250,250,0,250",
+      "printable_height": 250.0,
+      "nozzle_diameter": 0.4
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-fff-04",
+    "name": "Generic FFF 0.4 mm",
+    "kind": "printer",
+    "inherits": "generic-fff-base",
+    "settings": {
+      "nozzle_diameter": 0.4
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-fff-06",
+    "name": "Generic FFF 0.6 mm",
+    "kind": "printer",
+    "inherits": "generic-fff-base",
+    "settings": {
+      "nozzle_diameter": 0.6
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-pla-base",
+    "name": "Generic PLA Base",
+    "kind": "filament",
+    "abstract": true,
+    "settings": {
+      "filament_diameter": 1.75,
+      "filament_density": 1.24,
+      "nozzle_temperature": 220,
+      "nozzle_temperature_initial_layer": 220,
+      "filament_max_volumetric_speed": 12.0
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-petg-base",
+    "name": "Generic PETG Base",
+    "kind": "filament",
+    "abstract": true,
+    "settings": {
+      "filament_diameter": 1.75,
+      "filament_density": 1.27,
+      "nozzle_temperature": 250,
+      "nozzle_temperature_initial_layer": 250,
+      "filament_max_volumetric_speed": 10.0
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-abs-base",
+    "name": "Generic ABS Base",
+    "kind": "filament",
+    "abstract": true,
+    "settings": {
+      "filament_diameter": 1.75,
+      "filament_density": 1.04,
+      "nozzle_temperature": 260,
+      "nozzle_temperature_initial_layer": 260,
+      "filament_max_volumetric_speed": 10.0
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-tpu-base",
+    "name": "Generic TPU Base",
+    "kind": "filament",
+    "abstract": true,
+    "settings": {
+      "filament_diameter": 1.75,
+      "filament_density": 1.21,
+      "nozzle_temperature": 230,
+      "nozzle_temperature_initial_layer": 230,
+      "filament_max_volumetric_speed": 4.0,
+      "filament_retraction_length": 2.0
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-pla",
+    "name": "Generic PLA",
+    "kind": "filament",
+    "inherits": "generic-pla-base",
+    "compatible_printers": ["generic-fff-04", "generic-fff-06"],
+    "settings": {
+      "filament_colour": "#42A5F5"
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-petg",
+    "name": "Generic PETG",
+    "kind": "filament",
+    "inherits": "generic-petg-base",
+    "compatible_printers": ["generic-fff-04", "generic-fff-06"],
+    "settings": {
+      "filament_colour": "#26A69A"
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-abs",
+    "name": "Generic ABS",
+    "kind": "filament",
+    "inherits": "generic-abs-base",
+    "compatible_printers": ["generic-fff-04", "generic-fff-06"],
+    "settings": {
+      "filament_colour": "#78909C"
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-tpu",
+    "name": "Generic TPU",
+    "kind": "filament",
+    "inherits": "generic-tpu-base",
+    "compatible_printers": ["generic-fff-04", "generic-fff-06"],
+    "settings": {
+      "filament_colour": "#AB47BC"
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-process-base",
+    "name": "Generic Process Base",
+    "kind": "process",
+    "abstract": true,
+    "settings": {
+      "layer_height": 0.2,
+      "first_layer_height": 0.2,
+      "line_width": 0.4,
+      "sparse_infill_density": "20%",
+      "enable_support": false
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-process-012",
+    "name": "0.12 mm Fine",
+    "kind": "process",
+    "inherits": "generic-process-base",
+    "settings": {
+      "layer_height": 0.12,
+      "first_layer_height": 0.2
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-process-016",
+    "name": "0.16 mm Standard",
+    "kind": "process",
+    "inherits": "generic-process-base",
+    "settings": {
+      "layer_height": 0.16,
+      "first_layer_height": 0.2
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-process-020",
+    "name": "0.20 mm Standard",
+    "kind": "process",
+    "inherits": "generic-process-base",
+    "settings": {
+      "layer_height": 0.2,
+      "first_layer_height": 0.2
+    }
+  },
+  {
+    "schema_version": "1.0.0",
+    "id": "generic-process-028",
+    "name": "0.28 mm Extra Draft",
+    "kind": "process",
+    "inherits": "generic-process-base",
+    "settings": {
+      "layer_height": 0.28,
+      "first_layer_height": 0.24
+    }
+  }
+]

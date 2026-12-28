@@ -30,8 +30,9 @@ name = "scad_cli_ingest"
 required-features = ["scad"]
 
 [features]
-default = ["report"]
+default = ["report", "starter-profiles"]
 report = ["slicer-runtime/report"]
+starter-profiles = ["slicer-frontend/starter-profiles"]
 scad = ["slicer-model-io/scad"]
 integrated-classic-perimeters = ["slicer-integrated-modules/classic-perimeters"]
 integrated-arachne-perimeters = ["slicer-integrated-modules/arachne-perimeters"]
@@ -68,7 +69,7 @@ integrated-raft-default = ["slicer-integrated-modules/raft-default"]
 [dependencies]
 ctrlc = "3"
 slicer-runtime = { path = "../slicer-runtime", default-features = false }
-slicer-frontend = { path = "../slicer-frontend", features = ["native"] }
+slicer-frontend = { path = "../slicer-frontend", default-features = false, features = ["native"] }
 slicer-gcode = { path = "../slicer-gcode" }
 slicer-integrated-modules = { path = "../slicer-integrated-modules" }
 slicer-scheduler = { path = "../slicer-scheduler" }
