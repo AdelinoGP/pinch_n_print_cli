@@ -17,6 +17,7 @@ pub mod seed;
 pub mod slicer_cache;
 pub mod support_wedge;
 pub mod wasm_cache;
+pub mod zaa_fixture;
 
 use std::collections::{BTreeMap, HashMap};
 use std::marker::PhantomData;
@@ -717,6 +718,7 @@ pub fn prepass_input(blackboard: &Blackboard) -> PrepassStageInput<'_> {
 pub fn finalization_input(blackboard: &Blackboard) -> FinalizationStageInput<'_> {
     FinalizationStageInput {
         mesh: blackboard.mesh().clone(),
+        region_map: blackboard.region_map().cloned(),
         _phantom: PhantomData,
     }
 }

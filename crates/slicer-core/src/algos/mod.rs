@@ -24,3 +24,6 @@ pub mod support_geometry;
 /// Top-surface expansion and only-one-wall-top inner-wall replacement kernel.
 /// Ungated so wasm32 perimeter guests share the exact host arithmetic.
 pub mod top_surface_expansion;
+/// Z Anti-Aliasing (ZAA) pure contouring kernel (ADR-0081). Ungated so wasm32
+/// finalization guests share the exact host arithmetic.
+pub mod z_anti_aliasing;

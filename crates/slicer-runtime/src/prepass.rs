@@ -1027,16 +1027,17 @@ fn execute_prepass_with_builtins_configured_instr_collecting(
             let new_slice_ir = slicer_core::algos::paint_segmentation::execute_paint_segmentation(
                 Arc::clone(&mesh),
                 slice_ir,
-                region_map,
+                Arc::clone(&region_map),
             )
             .map_err(|e| PrepassExecutionError::PaintSegmentation {
                 message: format!("{e:?}"),
             })?;
             let mut split_slices = new_slice_ir.as_ref().clone();
             for slice in &mut split_slices {
-                crate::region_partition::split_modifier_sub_regions_for_prepass(
+                crate::region_partition::split_modifier_sub_regions_for_prepass_with_region_map(
                     slice,
                     mesh.as_ref(),
+                    Some(region_map.as_ref()),
                 )
                 .map_err(|message| PrepassExecutionError::PaintSegmentation { message })?;
             }

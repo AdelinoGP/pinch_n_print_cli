@@ -916,6 +916,11 @@ impl FinalizationStageRunner for WasmRuntimeDispatcher {
                     message: "native entry family does not match finalization runner".to_string(),
                 });
             };
+            let _mesh_guard = slicer_sdk::host::install_mesh_source_guard(Box::new(
+                crate::host::NativeMeshSource {
+                    mesh: std::sync::Arc::clone(&input.mesh),
+                },
+            ));
             let response = match with_native_tool_topology(module, || {
                 entry(&crate::marshal::native::build_native_finalization_request(
                     stage_export,

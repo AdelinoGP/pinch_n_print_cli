@@ -150,6 +150,8 @@ pub struct NativeFinalizationRequest {
     pub layers: Vec<LayerCollectionView>,
     /// Shared configuration view across the native seam.
     pub config: ConfigView,
+    /// Module-filtered per-region config views keyed by region key (ADR-0081).
+    pub region_configs: std::collections::HashMap<slicer_ir::RegionKey, ConfigView>,
     /// Identifier of the stage this entry is bound to.
     pub stage_export: &'static str,
 }

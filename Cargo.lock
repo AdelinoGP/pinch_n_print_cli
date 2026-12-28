@@ -4257,6 +4257,7 @@ dependencies = [
  "tree-support-planner",
  "wave-overhangs",
  "wipe-tower",
+ "z-anti-aliasing",
 ]
 
 [[package]]
@@ -4389,6 +4390,7 @@ dependencies = [
  "wipe-tower",
  "wit-parser 0.247.0",
  "witness",
+ "z-anti-aliasing",
  "zip",
 ]
 
@@ -6545,6 +6547,17 @@ dependencies = [
  "quote",
  "syn 2.0.117",
  "synstructure",
+]
+
+[[package]]
+name = "z-anti-aliasing"
+version = "0.1.0"
+dependencies = [
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
 ]
 
 [[package]]

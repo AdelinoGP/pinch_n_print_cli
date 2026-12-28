@@ -1057,6 +1057,11 @@ pub enum EntityMutation {
     SetFlowFactor(f32),
     /// Replace all points on an entity's path (packet 191).
     SetPathPoints(Vec<Point3WithWidth>),
+    /// Replace points on an entity's path with a Z-contouring subdivision
+    /// (ADR-0081). Unlike [`EntityMutation::SetPathPoints`], this is legal on
+    /// order-locked entities when the XY polyline is preserved (every new
+    /// point within 1e-3 mm of an original segment and the endpoints match).
+    SetContouredPathPoints(Vec<Point3WithWidth>),
     /// Set a per-point speed factor carrier for an entity (packet 189).
     ///
     /// The payload length must equal the target entity's point count; the
@@ -1219,6 +1224,9 @@ pub struct FinalizationOutputBuilder {
     /// lifetime. Enforces the packet-58 locked invariant "single permutation per
     /// layer per `run_finalization` invocation".
     permuted_layers: std::collections::HashSet<u32>,
+    /// Host-backed per-region config resolver (ADR-0081). `None` until a
+    /// host/macro attaches one; `config_for_region` then answers `None`.
+    region_config_resolver: Option<Box<dyn Fn(&RegionKey) -> Option<ConfigView>>>,
 }
 
 /// Which `MergeOp` arm a [`FinalizationApplyError::LayerNotFound`] belongs to.
@@ -1297,6 +1305,14 @@ pub enum FinalizationApplyError {
     /// `SetPathPoints` tried to change the geometry of an order-locked entity.
     LockedEntityGeometry {
         /// The entity_id whose locked geometry was targeted.
+        entity_id: u64,
+    },
+    /// `SetContouredPathPoints` supplied points that leave the original XY
+    /// polyline (or the wrong number of points) (ADR-0081).
+    ContouredGeometryChanged {
+        /// Global layer index of the target layer.
+        layer: u32,
+        /// The entity_id whose contour edit was rejected.
         entity_id: u64,
     },
     /// A `SortLayer` split or reordered a block of entities sharing an
@@ -1413,6 +1429,11 @@ impl std::fmt::Display for FinalizationApplyError {
                 f,
                 "modify_entity: locked entity_id {entity_id} geometry cannot change"
             ),
+            Self::ContouredGeometryChanged { layer, entity_id } => write!(
+                f,
+                "modify_entity: SetContouredPathPoints rejected entity_id {entity_id} in layer \
+                 {layer}: contour edit must stay within the original XY polyline"
+            ),
             Self::LockedEntityBlockViolation { tag } => {
                 write!(f, "locked entity block {tag} was split or reordered")
             }
@@ -1474,6 +1495,61 @@ impl std::fmt::Display for FinalizationApplyError {
 
 impl std::error::Error for FinalizationApplyError {}
 
+/// Tolerance (mm) for checking that a contoured point stays on the original
+/// XY polyline and that endpoints match (ADR-0081).
+const CONTOUR_XY_TOLERANCE_MM: f32 = 1.0e-3;
+
+/// Verify a `SetContouredPathPoints` replacement only subdivides / modulates
+/// the original XY polyline: every new point lies within 1e-3 mm of an
+/// original segment, and the first/last points match the original endpoints.
+fn contour_preserves_polyline(
+    original: &[Point3WithWidth],
+    replacement: &[Point3WithWidth],
+) -> bool {
+    if original.is_empty() || replacement.len() < 2 {
+        return false;
+    }
+    let tol_sq = CONTOUR_XY_TOLERANCE_MM * CONTOUR_XY_TOLERANCE_MM;
+    let point_segment_dist_sq = |px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32| -> f32 {
+        let dx = bx - ax;
+        let dy = by - ay;
+        let len_sq = dx * dx + dy * dy;
+        let t = if len_sq > 0.0 {
+            (((px - ax) * dx + (py - ay) * dy) / len_sq).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let cx = ax + dx * t;
+        let cy = ay + dy * t;
+        (px - cx) * (px - cx) + (py - cy) * (py - cy)
+    };
+    for p in replacement {
+        let mut best = f32::INFINITY;
+        if original.len() == 1 {
+            let o = &original[0];
+            best = (p.x - o.x) * (p.x - o.x) + (p.y - o.y) * (p.y - o.y);
+        } else {
+            for pair in original.windows(2) {
+                let d = point_segment_dist_sq(p.x, p.y, pair[0].x, pair[0].y, pair[1].x, pair[1].y);
+                if d < best {
+                    best = d;
+                }
+            }
+        }
+        if best > tol_sq {
+            return false;
+        }
+    }
+    let first_orig = original.first().expect("non-empty original");
+    let last_orig = original.last().expect("non-empty original");
+    let first_new = replacement.first().expect("non-empty replacement");
+    let last_new = replacement.last().expect("non-empty replacement");
+    let endpoint = |a: &Point3WithWidth, b: &Point3WithWidth| {
+        (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) <= tol_sq
+    };
+    endpoint(first_new, first_orig) && endpoint(last_new, last_orig)
+}
+
 fn validate_locked_entity_order(
     before: &[PrintEntity],
     after: &[PrintEntity],
@@ -1518,7 +1594,25 @@ impl FinalizationOutputBuilder {
             annotations: Vec::new(),
             point_annotations: Vec::new(),
             permuted_layers: std::collections::HashSet::new(),
+            region_config_resolver: None,
         }
+    }
+
+    /// Attach a host-backed per-region config resolver (ADR-0081).
+    #[doc(hidden)]
+    pub fn with_region_config_resolver<F>(mut self, resolver: F) -> Self
+    where
+        F: Fn(&RegionKey) -> Option<ConfigView> + 'static,
+    {
+        self.region_config_resolver = Some(Box::new(resolver));
+        self
+    }
+
+    /// Resolve the calling module's declared-read config view for the region
+    /// identified by `key`, or `None` when unavailable (ADR-0081).
+    #[must_use]
+    pub fn config_for_region(&self, key: &RegionKey) -> Option<ConfigView> {
+        self.region_config_resolver.as_ref().and_then(|f| f(key))
     }
 
     /// Append an extrusion path to an existing layer (legacy alias; priority = 0).
@@ -2175,6 +2269,37 @@ impl FinalizationOutputBuilder {
                                         return Err(FinalizationApplyError::LockedEntityGeometry {
                                             entity_id,
                                         });
+                                    }
+                                    e.path.points = v;
+                                }
+                                EntityMutation::SetContouredPathPoints(v) => {
+                                    if v.len() < 2 {
+                                        return Err(FinalizationApplyError::EmptyPathPoints {
+                                            layer: layer_idx,
+                                            entity_id,
+                                        });
+                                    }
+                                    if e.path.role.is_loop() {
+                                        let is_closed = match (v.first(), v.last()) {
+                                            (Some(first), Some(last)) => {
+                                                first.x == last.x && first.y == last.y
+                                            }
+                                            _ => false,
+                                        };
+                                        if !is_closed {
+                                            return Err(FinalizationApplyError::UnclosedLoop {
+                                                layer: layer_idx,
+                                                entity_id,
+                                            });
+                                        }
+                                    }
+                                    if !contour_preserves_polyline(&e.path.points, &v) {
+                                        return Err(
+                                            FinalizationApplyError::ContouredGeometryChanged {
+                                                layer: layer_idx,
+                                                entity_id,
+                                            },
+                                        );
                                     }
                                     e.path.points = v;
                                 }

@@ -55,7 +55,7 @@ impl LayerProgressSink for NoopLayerProgressSink {
 }
 
 /// Top-level execution failure for the per-layer parallel executor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LayerExecutionError {
     /// Cooperative cancellation was requested by the slice caller.
     Cancelled,
@@ -1493,7 +1493,14 @@ fn stage_modifier_footprints(slice: &mut SliceIR, blackboard: &Blackboard, layer
             })
             .map(|region| region.effective_layer_height)
             .fold(0.0_f32, f32::max);
-        let plane_z = slicer_core::algos::prepass_slice::layer_sample_plane_z(layer.z, band);
+        let plane_z = slicer_core::algos::prepass_slice::layer_sample_plane_z_for_object(
+            blackboard.region_map().map(|map| map.as_ref()),
+            layer.index,
+            &object.id,
+            layer.z,
+            band,
+        )
+        .unwrap_or_else(|_| slicer_core::algos::prepass_slice::layer_sample_plane_z(layer.z, band));
         let mut modifier_indices: Vec<usize> = (0..object.modifier_volumes.len()).collect();
         modifier_indices.sort_by_key(|&index| {
             (
@@ -1855,7 +1862,7 @@ pub struct CaptureOutput {
 /// Failure modes specific to typed tap capture (packet 158). Every variant
 /// fails outright — never a partial success (docs/specs/
 /// visual-pipeline-debug.md Success Criterion 2).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CaptureExecutionError {
     /// A requested tap is not a supported, documented tap.
     UnknownTap {

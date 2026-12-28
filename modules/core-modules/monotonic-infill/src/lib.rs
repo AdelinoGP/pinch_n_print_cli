@@ -56,6 +56,11 @@ pub struct MonotonicInfill {
     align_infill_direction_to_model: bool,
     /// Host-published per-object model rotation in degrees.
     model_rotation_deg: f32,
+    /// Z Anti-Aliasing master gate (`zaa_enabled`, canonical default false).
+    zaa_enabled: bool,
+    /// Suppress odd-layer fill-direction alternation while ZAA is enabled
+    /// (`zaa_dont_alternate_fill_direction`, canonical default false).
+    zaa_dont_alternate_fill_direction: bool,
     /// Resolved per-role width inputs.
     width_context: RoleWidthContext,
 }
@@ -103,6 +108,10 @@ impl LayerModule for MonotonicInfill {
                 .get_float("model_rotation_deg")
                 .map(|value| value as f32)
                 .unwrap_or(0.0),
+            zaa_enabled: config.get_bool("zaa_enabled").unwrap_or(false),
+            zaa_dont_alternate_fill_direction: config
+                .get_bool("zaa_dont_alternate_fill_direction")
+                .unwrap_or(false),
             width_context,
         })
     }
@@ -117,12 +126,6 @@ impl LayerModule for MonotonicInfill {
     ) -> Result<(), ModuleError> {
         let mut locks = OrderLockAllocator::new();
         let first_layer = layer_index == 0;
-        // Canonical `_layer_angle`: 0 on even layer ids, pi/2 on odd.
-        let layer_angle = if layer_index % 2 == 1 {
-            std::f64::consts::FRAC_PI_2
-        } else {
-            0.0
-        };
 
         for region in regions {
             output.begin_region(
@@ -130,6 +133,26 @@ impl LayerModule for MonotonicInfill {
                 *region.region_id(),
                 region.variant_chain(),
             );
+            // Canonical `_layer_angle`: 0 on even layer ids, pi/2 on odd, and
+            // suppressed while ZAA is enabled with
+            // `zaa_dont_alternate_fill_direction` (canonical
+            // `rcfg.zaa_enabled && rcfg.zaa_dont_alternate_fill_direction`).
+            let zaa_enabled = slicer_sdk::config_resolution::resolve_bool(
+                region,
+                "zaa_enabled",
+                self.zaa_enabled,
+            );
+            let dont_alternate = zaa_enabled
+                && slicer_sdk::config_resolution::resolve_bool(
+                    region,
+                    "zaa_dont_alternate_fill_direction",
+                    self.zaa_dont_alternate_fill_direction,
+                );
+            let layer_angle = if !dont_alternate && layer_index % 2 == 1 {
+                std::f64::consts::FRAC_PI_2
+            } else {
+                0.0
+            };
             let z = region.z();
             let layer_height = if region.effective_layer_height() > 0.0 {
                 region.effective_layer_height()

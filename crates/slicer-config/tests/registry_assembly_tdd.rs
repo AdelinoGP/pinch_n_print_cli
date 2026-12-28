@@ -1696,3 +1696,95 @@ fn top_surface_expansion_keys_reconcile() {
     assert_eq!(direction.vector_scope, VectorScope::None);
     assert!(!direction.omit_from_config_block);
 }
+
+/// Packet `orca-feature-gaps_74` AC-1: the four P93 ZAA keys reconcile across
+/// the live host channel and the two module manifests that co-declare them,
+/// with canonical types/defaults/bounds, `SCOPE_PRINT`, empty denied scopes,
+/// `VectorScope::None`, emitted in `CONFIG_BLOCK`, and zero
+/// `ModuleDefaultForHostKey` warnings.
+#[test]
+fn zaa_keys_reconcile() {
+    let keys = [
+        "zaa_enabled",
+        "zaa_min_z",
+        "zaa_minimize_perimeter_height",
+        "zaa_dont_alternate_fill_direction",
+    ];
+    let (monotonic, _) = parse_real_manifest(
+        "monotonic-infill",
+        &["zaa_enabled", "zaa_dont_alternate_fill_direction"],
+    );
+    let (zaa, _) = parse_real_manifest("z-anti-aliasing", &keys);
+    let outcome = assemble_registry(&[monotonic, zaa], &HostChannels::from_live())
+        .expect("P93 ZAA declarations reconcile across host and module manifests");
+
+    let warnings: Vec<_> = outcome
+        .warnings
+        .iter()
+        .filter(|warning| match warning {
+            RegistryWarning::ModuleDefaultForHostKey { key, .. } => keys.contains(&key.as_str()),
+            _ => false,
+        })
+        .collect();
+    assert!(
+        warnings.is_empty(),
+        "ZAA host keys must not trigger ModuleDefaultForHostKey: {warnings:?}"
+    );
+
+    for key in keys {
+        let row = HOST_RUNTIME_KEYS
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(row.scope, slicer_ir::resolved_config::SCOPE_PRINT);
+        assert_eq!(row.scope, "print");
+        assert!(row.denied_scopes.is_empty());
+        assert_eq!(row.vector_scope, VectorScope::None);
+        assert!(!row.selector);
+        assert!(!row.meta.omit_from_config_block);
+    }
+
+    let enabled = outcome
+        .registry
+        .entry("zaa_enabled")
+        .expect("zaa_enabled registered");
+    assert_eq!(enabled.field_type, "bool");
+    assert_eq!(enabled.default.as_deref(), Some("false"));
+    assert!(enabled.denied_scopes.is_empty());
+    assert_eq!(enabled.vector_scope, VectorScope::None);
+    assert!(!enabled.omit_from_config_block);
+
+    let min_z = outcome
+        .registry
+        .entry("zaa_min_z")
+        .expect("zaa_min_z registered");
+    assert_eq!(min_z.field_type, "float");
+    assert_eq!(min_z.default.as_deref(), Some("0.05"));
+    assert_eq!(min_z.min, Some(0.0));
+    assert_eq!(min_z.max, Some(100.0));
+    assert!(min_z.denied_scopes.is_empty());
+    assert_eq!(min_z.vector_scope, VectorScope::None);
+    assert!(!min_z.omit_from_config_block);
+
+    let minimize = outcome
+        .registry
+        .entry("zaa_minimize_perimeter_height")
+        .expect("zaa_minimize_perimeter_height registered");
+    assert_eq!(minimize.field_type, "float");
+    assert_eq!(minimize.default.as_deref(), Some("35.0"));
+    assert_eq!(minimize.min, Some(0.0));
+    assert_eq!(minimize.max, Some(90.0));
+    assert!(minimize.denied_scopes.is_empty());
+    assert_eq!(minimize.vector_scope, VectorScope::None);
+    assert!(!minimize.omit_from_config_block);
+
+    let dont_alt = outcome
+        .registry
+        .entry("zaa_dont_alternate_fill_direction")
+        .expect("zaa_dont_alternate_fill_direction registered");
+    assert_eq!(dont_alt.field_type, "bool");
+    assert_eq!(dont_alt.default.as_deref(), Some("false"));
+    assert!(dont_alt.denied_scopes.is_empty());
+    assert_eq!(dont_alt.vector_scope, VectorScope::None);
+    assert!(!dont_alt.omit_from_config_block);
+}

@@ -124,6 +124,20 @@ display     = "Model rotation"
 group       = "Infill"
 description = "Host-published per-object model rotation in degrees, added to the fill angle when align_infill_direction_to_model is on."
 
+# Host keys (ADR-0081, packet orca-feature-gaps_74): no `default` — the host
+# `HOST_RUNTIME_KEYS` channel owns the authoritative default (false / false).
+[config.schema.zaa_enabled]
+type        = "bool"
+display     = "Z contouring enabled"
+group       = "Quality"
+description = "Enable Z-layer contouring (aka Z-layer anti-aliasing)."
+
+[config.schema.zaa_dont_alternate_fill_direction]
+type        = "bool"
+display     = "Don't alternate fill direction"
+group       = "Quality"
+description = "Disable alternating fill direction when using Z contouring."
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = true

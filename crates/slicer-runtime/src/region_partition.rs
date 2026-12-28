@@ -241,6 +241,17 @@ pub fn split_modifier_sub_regions_for_prepass(
     slice: &mut slicer_ir::SliceIR,
     mesh: &MeshIR,
 ) -> Result<(), String> {
+    split_modifier_sub_regions_for_prepass_with_region_map(slice, mesh, None)
+}
+
+/// ZAA-aware variant of [`split_modifier_sub_regions_for_prepass`] (ADR-0081):
+/// samples modifier footprints on the object's canonical `compute_slice_z`
+/// plane resolved from `region_map`.
+pub fn split_modifier_sub_regions_for_prepass_with_region_map(
+    slice: &mut slicer_ir::SliceIR,
+    mesh: &MeshIR,
+    region_map: Option<&slicer_ir::RegionMapIR>,
+) -> Result<(), String> {
     let mut working = slice.clone();
     // Remove only raw staging footprints. Any already-materialized modifier
     // child is retained, which makes this helper safe for a slice that has
@@ -249,21 +260,32 @@ pub fn split_modifier_sub_regions_for_prepass(
         .regions
         .retain(|region| region.region_id != MODIFIER_FOOTPRINT_REGION_ID);
 
-    // Modifier volumes are sampled on the same canonical band midpoint as the
-    // object cross-section (`compute_slice_z`). The band comes from this
-    // layer's own regions, so the footprint geometry -- and therefore the
-    // Tier-2 `modifier_sub_region_id` hash -- matches `region_mapping`'s
-    // re-derivation exactly.
-    let band = working
-        .regions
-        .iter()
-        .filter(|region| !slicer_ir::is_modifier_namespace_id(region.region_id))
-        .map(|region| region.effective_layer_height)
-        .fold(0.0_f32, f32::max);
-    let plane_z = slicer_core::algos::prepass_slice::layer_sample_plane_z(working.z, band);
-
     let mut footprints = Vec::new();
     for object in &mesh.objects {
+        // Modifier volumes are sampled on the same canonical `compute_slice_z`
+        // plane as the object cross-section. The band comes from this layer's
+        // own regions, so the footprint geometry -- and therefore the Tier-2
+        // `modifier_sub_region_id` hash -- matches `region_mapping`'s
+        // re-derivation exactly.
+        let band = working
+            .regions
+            .iter()
+            .filter(|region| {
+                region.object_id == object.id
+                    && !slicer_ir::is_modifier_namespace_id(region.region_id)
+            })
+            .map(|region| region.effective_layer_height)
+            .fold(0.0_f32, f32::max);
+        let plane_z = slicer_core::algos::prepass_slice::layer_sample_plane_z_for_object(
+            region_map,
+            working.global_layer_index,
+            &object.id,
+            working.z,
+            band,
+        )
+        .unwrap_or_else(|_| {
+            slicer_core::algos::prepass_slice::layer_sample_plane_z(working.z, band)
+        });
         let mut modifier_indices: Vec<usize> = (0..object.modifier_volumes.len()).collect();
         modifier_indices.sort_by_key(|&index| {
             (

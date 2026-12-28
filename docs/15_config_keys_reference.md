@@ -309,6 +309,8 @@ is the authoritative catalog of their defaults and ranges.
 | `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `monotonic-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
+| `zaa_dont_alternate_fill_direction` | bool | `—` | — | — | `monotonic-infill` |
+| `zaa_enabled` | bool | `—` | — | — | `monotonic-infill` |
 | `bridge_speed` | float | `25.0` | — | — | `overhang-classifier-default` |
 | `enable_overhang_speed` | bool | `true` | — | — | `overhang-classifier-default` |
 | `inner_wall_speed` | float | `60.0` | — | — | `overhang-classifier-default` |
@@ -616,6 +618,10 @@ is the authoritative catalog of their defaults and ranges.
 | `wipe_tower_wall_type` | enum | `"rib"` | — (values: rectangle|cone|rib) | — | `wipe-tower` |
 | `wipe_tower_x` | float | `10.0` | [0.0, 300.0] | — | `wipe-tower` |
 | `wipe_tower_y` | float | `10.0` | [0.0, 300.0] | — | `wipe-tower` |
+| `zaa_dont_alternate_fill_direction` | bool | `—` | — | — | `z-anti-aliasing` |
+| `zaa_enabled` | bool | `—` | — | — | `z-anti-aliasing` |
+| `zaa_min_z` | float | `—` | [0.0, 100.0] | — | `z-anti-aliasing` |
+| `zaa_minimize_perimeter_height` | float | `—` | [0.0, 90.0] | — | `z-anti-aliasing` |
 <!-- END GENERATED: module-config-keys -->
 
 **Note — `dont_filter_internal_bridges`:** since packet 234a the value selects

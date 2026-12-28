@@ -68,6 +68,7 @@ integrated-tree-support = ["slicer-integrated-modules/tree-support"]
 integrated-wipe-tower = ["slicer-integrated-modules/wipe-tower"]
 integrated-wave-overhangs = ["slicer-integrated-modules/wave-overhangs"]
 integrated-raft-default = ["slicer-integrated-modules/raft-default"]
+integrated-z-anti-aliasing = ["slicer-integrated-modules/z-anti-aliasing"]
 
 [dependencies]
 ctrlc = "3"

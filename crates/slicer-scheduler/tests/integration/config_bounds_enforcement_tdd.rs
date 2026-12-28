@@ -1489,3 +1489,87 @@ fn p94_top_surface_expansion_bounds() {
         Some(&ConfigValue::Float(0.5))
     );
 }
+
+/// AC-N2 (packet `orca-feature-gaps_74`): P93 ZAA bounds enforcement. Both
+/// `zaa_min_z` (mm, [0, 100]) and `zaa_minimize_perimeter_height` (deg,
+/// [0, 90]) reject out-of-range values on the real `z-anti-aliasing` manifest
+/// and accept object-scoped overrides.
+#[test]
+fn p93_zaa_bounds() {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/z-anti-aliasing/z-anti-aliasing.toml");
+    let wasm = manifest.with_extension("wasm");
+    let module = load_module_from_paths(&manifest, &wasm)
+        .unwrap_or_else(|error| panic!("real z-anti-aliasing manifest must load: {error:?}"));
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
+    let expansion = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    };
+    let resolve = |source: &HashMap<String, ConfigValue>,
+                   target: &ResolutionTarget|
+     -> Result<ResolvedConfig, ResolutionError> {
+        let scoped = ingest_resolution_config(source, &bounds)?;
+        resolve_scope_stack(bounds.registry(), &scoped, target, &expansion)
+    };
+
+    for (key, value) in [
+        ("zaa_min_z", -0.1),
+        ("zaa_min_z", 100.1),
+        ("zaa_minimize_perimeter_height", -0.1),
+        ("zaa_minimize_perimeter_height", 90.1),
+    ] {
+        let source = HashMap::from([(key.to_string(), ConfigValue::Float(value))]);
+        let error = resolve(&source, &ResolutionTarget::default())
+            .expect_err("out-of-bounds ZAA value must reject");
+        match error {
+            ResolutionError::Application(ConfigResolutionError::OutOfRange {
+                key: rejected_key,
+                value: rejected_value,
+                ..
+            }) => {
+                assert_eq!(rejected_key, key, "bounds rejection must name the key");
+                assert_eq!(rejected_value, value);
+            }
+            other => panic!("expected OutOfRange for {key} = {value}, got {other:?}"),
+        }
+    }
+
+    // Per-object override acceptance: object A carries 0.08, object B falls
+    // back to the global 0.05.
+    let source = HashMap::from([
+        ("zaa_min_z".to_string(), ConfigValue::Float(0.05)),
+        (
+            "object_config:obj-A:zaa_min_z".to_string(),
+            ConfigValue::Float(0.08),
+        ),
+        (
+            "object_config:obj-A:zaa_enabled".to_string(),
+            ConfigValue::Bool(true),
+        ),
+    ]);
+    let object_a = resolve(
+        &source,
+        &ResolutionTarget {
+            object_id: "obj-A".to_string(),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect("object-scoped zaa_min_z override must be accepted");
+    assert_eq!(
+        object_a.extensions.get("zaa_min_z"),
+        Some(&ConfigValue::Float(0.08))
+    );
+    let object_b = resolve(
+        &source,
+        &ResolutionTarget {
+            object_id: "obj-B".to_string(),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect("unoverridden object must inherit global zaa_min_z");
+    assert_eq!(
+        object_b.extensions.get("zaa_min_z"),
+        Some(&ConfigValue::Float(0.05))
+    );
+}

@@ -592,7 +592,7 @@ fn slice_leaves_bridges_unclassified() {
     let layers: Vec<GlobalLayer> = (0..15_u32)
         .map(|i| make_global_layer(i, 0.2 * (i + 1) as f32, "slab"))
         .collect();
-    let raw = batch_slice_objects_by_layer(&mesh, &layers);
+    let raw = batch_slice_objects_by_layer(&mesh, &layers, None).expect("slice batch succeeds");
     let slices: Vec<_> = layers
         .iter()
         .map(|layer| {
@@ -642,4 +642,151 @@ fn slice_leaves_bridges_unclassified() {
             );
         }
     }
+}
+
+/// AC-2 (packet `orca-feature-gaps_74`): canonical `compute_slice_z` arithmetic
+/// (`zaa_slice_plane_z` + `batch_slice_objects_by_layer`).
+#[test]
+fn zaa_compute_slice_z() {
+    use slicer_core::algos::prepass_slice::zaa_slice_plane_z;
+    use slicer_ir::ConfigValue;
+
+    // Layer 0 keeps the midpoint regardless of zaa_min_z.
+    assert_eq!(
+        zaa_slice_plane_z(0, 0.2, 0.2, Some(0.05)).expect("layer 0 midpoint"),
+        0.10
+    );
+    // Disabled (`None`) keeps the midpoint on every layer.
+    assert_eq!(
+        zaa_slice_plane_z(1, 0.4, 0.2, None).expect("disabled midpoint"),
+        0.30
+    );
+    // Layer >= 1 with ZAA active slices at lo + zaa_min_z.
+    assert_eq!(
+        zaa_slice_plane_z(1, 0.4, 0.2, Some(0.05)).expect("layer 1 zaa plane"),
+        0.25
+    );
+    // Negative control: zaa_min_z > hi - lo rejects with InvalidZaaMinZ.
+    let error = zaa_slice_plane_z(1, 0.4, 0.2, Some(0.3))
+        .expect_err("zaa_min_z larger than layer height must reject");
+    assert_eq!(
+        error,
+        slicer_core::algos::prepass_slice::InvalidZaaMinZError {
+            z_offset: 0.3,
+            lo: 0.2 - 0.0,
+            hi: 0.4,
+        }
+    );
+
+    // A 10x10x0.245 mm box: at layer 1's band [0.2, 0.4], the midpoint
+    // plane 0.30 misses it while lo + 0.04 = 0.24 hits it.
+    let thin_box = MeshIR {
+        schema_version: sv(1, 0, 0),
+        objects: vec![ObjectMesh {
+            id: "thin".to_string(),
+            mesh: IndexedTriangleSet {
+                vertices: vec![
+                    p3(0.0, 0.0, 0.0),
+                    p3(10.0, 0.0, 0.0),
+                    p3(10.0, 10.0, 0.0),
+                    p3(0.0, 10.0, 0.0),
+                    p3(0.0, 0.0, 0.245),
+                    p3(10.0, 0.0, 0.245),
+                    p3(10.0, 10.0, 0.245),
+                    p3(0.0, 10.0, 0.245),
+                ],
+                indices: vec![
+                    0, 1, 2, 0, 2, 3, // bottom
+                    4, 6, 5, 4, 7, 6, // top
+                    0, 4, 5, 0, 5, 1, // front
+                    1, 5, 6, 1, 6, 2, // right
+                    2, 6, 7, 2, 7, 3, // back
+                    3, 7, 4, 3, 4, 0, // left
+                ],
+            },
+            transform: identity_transform(),
+            ..Default::default()
+        }],
+        build_volume: build_volume(),
+    };
+
+    let mut region_map = RegionMapIR::default();
+    let mut region = |region_id: u64, enabled: bool, min_z: f32| {
+        let key = RegionKey {
+            global_layer_index: 1,
+            object_id: "thin".to_string(),
+            region_id,
+            variant_chain: Vec::new(),
+        };
+        let mut config = ResolvedConfig::default();
+        config
+            .extensions
+            .insert("zaa_enabled".to_string(), ConfigValue::Bool(enabled));
+        config.extensions.insert(
+            "zaa_min_z".to_string(),
+            ConfigValue::Float(f64::from(min_z)),
+        );
+        let config_id = region_map.intern_config(config);
+        region_map.entries.insert(
+            key,
+            RegionPlan {
+                config: config_id,
+                ..Default::default()
+            },
+        );
+    };
+    // Two enabled regions (0.08 and 0.04) and one disabled (0.01): min = 0.04.
+    region(0, true, 0.08);
+    region(1, true, 0.04);
+    region(2, false, 0.01);
+
+    let active_region = |region_id: u64| ActiveRegion {
+        object_id: "thin".to_string(),
+        region_id,
+        resolved_config: ResolvedConfig::default(),
+        effective_layer_height: 0.2,
+        ..Default::default()
+    };
+    let layers = vec![
+        GlobalLayer {
+            index: 0,
+            z: 0.2,
+            active_regions: vec![active_region(0)],
+            ..Default::default()
+        },
+        GlobalLayer {
+            index: 1,
+            z: 0.4,
+            active_regions: vec![active_region(0), active_region(1), active_region(2)],
+            ..Default::default()
+        },
+    ];
+
+    let raw = batch_slice_objects_by_layer(&thin_box, &layers, Some(&region_map))
+        .expect("ZAA batch slice succeeds");
+    let layer0 = raw
+        .get(&0)
+        .and_then(|m| m.get("thin"))
+        .expect("layer 0 sliced");
+    assert!(!layer0.is_empty(), "layer 0 midpoint 0.10 hits the box");
+    let layer1 = raw
+        .get(&1)
+        .and_then(|m| m.get("thin"))
+        .expect("layer 1 sliced");
+    assert!(
+        !layer1.is_empty(),
+        "layer 1 slices at lo + min(0.08, 0.04) = 0.24 (hits 0.245 top), not midpoint 0.30"
+    );
+
+    // Without the region map, layer 1 falls back to midpoint 0.30 and misses.
+    let raw_disabled = batch_slice_objects_by_layer(&thin_box, &layers, None)
+        .expect("disabled batch slice succeeds");
+    let layer1_disabled = raw_disabled
+        .get(&1)
+        .and_then(|m| m.get("thin"))
+        .expect("layer 1 sliced");
+    assert!(
+        layer1_disabled.is_empty(),
+        "midpoint 0.30 is above the 0.245 box"
+    );
 }

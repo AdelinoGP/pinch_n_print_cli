@@ -619,7 +619,13 @@ fn partition_painted_regions(
                 .iter()
                 .map(|region| region.effective_layer_height)
                 .fold(0.0_f32, f32::max);
-            crate::algos::prepass_slice::layer_sample_plane_z(slice.z, band)
+            crate::algos::prepass_slice::layer_sample_plane_z_for_layer(
+                Some(region_map.as_ref()),
+                slice.global_layer_index,
+                slice.z,
+                band,
+            )
+            .unwrap_or_else(|_| crate::algos::prepass_slice::layer_sample_plane_z(slice.z, band))
         })
         .collect();
     let modifier_vol_per_layer = modifier_volumes::slice_modifier_volumes(&mesh, &layer_zs);

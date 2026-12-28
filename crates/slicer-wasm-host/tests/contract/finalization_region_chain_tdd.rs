@@ -90,6 +90,7 @@ fn dispatch(
     }
     let input = FinalizationStageInput {
         mesh: Arc::new(MeshIR::default()),
+        region_map: None,
         _phantom: std::marker::PhantomData,
     };
     dispatcher.run_stage(

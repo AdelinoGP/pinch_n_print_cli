@@ -918,6 +918,30 @@ pub fn execute_region_mapping_inner(
                     .unwrap_or_else(|| default.clone()),
                 None => region.resolved_config.clone(),
             };
+            // Canonical `compute_slice_z` plane for modifier-volume footprints
+            // (ADR-0081): layer 0 and ZAA-disabled configs keep the midpoint.
+            let region_plane_z =
+                if crate::algos::z_anti_aliasing::resolved_zaa_enabled(&base_config) {
+                    crate::algos::prepass_slice::zaa_slice_plane_z(
+                        layer.index,
+                        layer.z,
+                        region.effective_layer_height,
+                        Some(crate::algos::z_anti_aliasing::resolved_zaa_min_z(
+                            &base_config,
+                        )),
+                    )
+                    .unwrap_or_else(|_| {
+                        crate::algos::prepass_slice::layer_sample_plane_z(
+                            layer.z,
+                            region.effective_layer_height,
+                        )
+                    })
+                } else {
+                    crate::algos::prepass_slice::layer_sample_plane_z(
+                        layer.z,
+                        region.effective_layer_height,
+                    )
+                };
 
             // Ticket 18 — bind each modifier's config delta to its minted
             // sub-region (packet 132's geometric counterpart). The Tier-2
@@ -971,10 +995,7 @@ pub fn execute_region_mapping_inner(
                         // the object cross-section (canonical `compute_slice_z`),
                         // or the Tier-2 ids derived here would not match the
                         // staged footprint.
-                        let plane_z = crate::algos::prepass_slice::layer_sample_plane_z(
-                            layer.z,
-                            region.effective_layer_height,
-                        );
+                        let plane_z = region_plane_z;
                         let polygons = crate::slice_mesh_ex(&mv.mesh, &[plane_z])
                             .into_iter()
                             .next()
@@ -1077,15 +1098,7 @@ pub fn execute_region_mapping_inner(
                 Vec::new()
             } else {
                 object_mesh
-                    .map(|object| {
-                        modifier_footprint_groups(
-                            object,
-                            crate::algos::prepass_slice::layer_sample_plane_z(
-                                layer.z,
-                                region.effective_layer_height,
-                            ),
-                        )
-                    })
+                    .map(|object| modifier_footprint_groups(object, region_plane_z))
                     .unwrap_or_default()
             };
 

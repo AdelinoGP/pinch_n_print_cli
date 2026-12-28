@@ -45,6 +45,7 @@ path-optimization-default = { path = "../../modules/core-modules/path-optimizati
 machine-gcode-emit = { path = "../../modules/core-modules/machine-gcode-emit", optional = true }
 raft-default = { path = "../../modules/core-modules/raft-default", optional = true }
 wave-overhangs = { path = "../../modules/core-modules/wave-overhangs", optional = true }
+z-anti-aliasing = { path = "../../modules/core-modules/z-anti-aliasing", optional = true }
 
 [features] # arachne-perimeters and tree-support-planner are optional pilot integrations
 default = []
@@ -87,6 +88,7 @@ integrated-all = [
     "tree-support-planner",
     "wave-overhangs",
     "wipe-tower",
+    "z-anti-aliasing",
 ]
 classic-perimeters = ["dep:classic-perimeters"]
 arachne-perimeters = ["dep:arachne-perimeters"]
@@ -122,3 +124,4 @@ path-optimization-default = ["dep:path-optimization-default"]
 machine-gcode-emit = ["dep:machine-gcode-emit"]
 raft-default = ["dep:raft-default"]
 wave-overhangs = ["dep:wave-overhangs"]
+z-anti-aliasing = ["dep:z-anti-aliasing"]

@@ -910,7 +910,9 @@ error). Variants grouped by op:
 - `ModifyEntity` arms: `EntityNotFound { layer, entity_id }`,
   `PointCountMismatch { layer, entity_id, expected, actual }` (ADR-0052:
   `factors.len()` MUST equal the point count), `EmptyPathPoints`,
-  `UnclosedLoop`, `LockedEntityGeometry { entity_id }`.
+  `UnclosedLoop`, `LockedEntityGeometry { entity_id }`,
+  `ContouredGeometryChanged { layer, entity_id }` (ADR-0081: a
+  `SetContouredPathPoints` edit left the original XY polyline).
 - `SortLayer`: `LockedEntityBlockViolation { tag }` (ADR-0062: locked blocks
   stay contiguous and ordered).
 - `InsertSynthLayer`: `SyntheticLayerOutOfBounds { index, layer_count }`.
@@ -2331,6 +2333,15 @@ Applies a serialisable `EntityMutation` to the entity identified by
 | `SetFlowFactor(f32)`  | Scale the entity's extrusion flow. |
 | `SetPointSpeedFactors(Vec<f32>)` | Attach a per-point speed profile to the entity (packet 189). `factors.len()` MUST equal the entity's `path.points.len()`; on a length mismatch `apply_to` returns `Err` naming both lengths and the layer is left unmodified. The length rule has a single owner: `EntitySpeedProfile::validate_for` (`crates/slicer-ir/src/slice_ir.rs`), which `apply_to`'s `SetPointSpeedFactors` arm calls while keeping its existing `Err` shape and atomic rejection (rust-audit-remediation_11_layer-and-parallel-vec-invariants). At the WASM boundary, a length-mismatched mutation is logged and ignored by finalization dispatch rather than returned as `Err` (packet 189 error asymmetry); producers must submit a profile whose length exactly matches the entity's current path point count. Each factor REPLACES the whole-entity `speed_factor` for that point. The profile is stored as an `EntitySpeedProfile` row in `LayerCollectionIR::speed_profiles`, keyed by `entity_id`; writes upsert (a second write for the same `entity_id` replaces the row, never appends). An entity with no row keeps its uniform `ExtrusionPath3D::speed_factor` exactly as before. |
 | `SetPathPoints(Vec<Point3WithWidth>)` | Replace the entity's path points wholesale. The replacement MUST preserve a loop's closing repeat. For the same entity, submit `SetPointSpeedFactors` AFTER this mutation so the profile length matches the new point count. |
+| `SetContouredPathPoints(Vec<Point3WithWidth>)` | Z-contouring point replacement (ADR-0081). Unlike `SetPathPoints`, legal on an `order_lock`-bearing entity when the replacement has >= 2 points, preserves loop closure, keeps every new `(x, y)` within 1e-3 mm of an original segment, and matches the original endpoints within 1e-3 mm. Used to encode Z modulation and the `(height + d) / height` volumetric flow ratio via `Point3WithWidth.flow_factor`. |
+
+Finalization modules can resolve per-region configuration through
+`FinalizationOutputBuilder::config_for_region(&RegionKey) -> Option<ConfigView>`
+(WIT `finalization-output-builder.config-for-region`, package
+`finalization-layer-finalization@1.5.0`). The host projects the committed
+`RegionMapIR` entry through the calling module's declared-read whitelist;
+an unknown region or absent region map returns `None` (fall back to the
+stage's whole-print `ConfigView`).
 
 Every variant is serialisable across the WIT boundary. This replaces the
 closure-based draft from packet 40 so that all mutations are fully

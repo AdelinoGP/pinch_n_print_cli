@@ -1151,3 +1151,15 @@ fn native_dispatch_parity_seam_tdd_top_surface_expansion_classic() {
     )
     .expect("P94 structural parity native vs wasm for classic-perimeters");
 }
+
+/// Packet 74 AC-8: `com.core.z-anti-aliasing` native and WASM dispatch
+/// produce identical `LayerCollectionIR` Z coordinates and `flow_factor`s on
+/// a two-object ZAA-enabled/disabled ramp plate.
+#[test]
+fn zaa_parity() {
+    use crate::common::zaa_fixture::{assert_zaa_layers, run_zaa_both_legs, zaa_fixture};
+
+    let fixture = zaa_fixture();
+    let (native, wasm) = run_zaa_both_legs(&fixture);
+    assert_zaa_layers(&native, &wasm);
+}

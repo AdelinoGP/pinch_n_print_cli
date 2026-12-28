@@ -1,7 +1,8 @@
-package slicer:finalization-layer-finalization@1.4.0;
+package slicer:finalization-layer-finalization@1.5.0;
 
 interface layer-finalization-types {
     use slicer:types/geometry.{extrusion-path3d, extrusion-role, point3-with-width};
+    use slicer:config/config-types.{config-view};
 
     // The finalization world uses its own `layer-idx` and `region-key`
     // types rather than importing them from `ir-handles`. The
@@ -123,6 +124,12 @@ interface layer-finalization-types {
         // Packet 191: wholesale path-point replacement. The payload must be
         // non-empty and preserve the explicit closing repeat for loop roles.
         set-path-points(list<point3-with-width>),
+        // 1.5.0 (ADR-0081): Z-contouring point replacement. Unlike
+        // `set-path-points`, this is permitted on order-locked entities when
+        // the replacement only subdivides/modulates the existing XY polyline
+        // (every new point within 1e-3 mm of an original segment and the same
+        // endpoints) and applies Z / flow modulation.
+        set-contoured-path-points(list<point3-with-width>),
         // Packet 189: per-point speed factor carrier. The payload length MUST
         // equal the target entity's point count; the host applier rejects any
         // mismatch atomically (no partial write).
@@ -141,6 +148,10 @@ interface layer-finalization-types {
     }
 
     resource finalization-output-builder {
+        // 1.5.0 (ADR-0081): per-region config projection. Returns the calling
+        // module's declared-read view of the resolved config for `key`, or
+        // `none` when the region is absent (or no region map was supplied).
+        config-for-region: func(key: region-key) -> option<config-view>;
         // Ticket 47: relays the SDK `FinalizationOutputBuilder::push_annotation`
         // stream across the WASM seam. The native leg already applies it via
         // `apply_to`; without this method the WASM drain-back silently

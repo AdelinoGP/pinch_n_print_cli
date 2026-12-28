@@ -269,7 +269,8 @@ fn measure(fixture: &str, closing_radius: Option<f64>) -> CaseResult {
             .collect::<Vec<_>>(),
         "PrePass::Slice emits one SliceIR per plan layer in plan order"
     );
-    let raw = batch_slice_objects_by_layer(ctx.blackboard.mesh(), &plan.global_layers);
+    let raw = batch_slice_objects_by_layer(ctx.blackboard.mesh(), &plan.global_layers, None)
+        .expect("slice batch succeeds");
 
     let mut before = sliced.clone();
     classify_with_raw_inputs(&mut before, &raw, &plan_indices, region_map);
@@ -454,7 +455,8 @@ fn comb_layer_1_bridge_mm2(model: &std::path::Path, closing_radius: f64) -> (f64
     let plan = ctx.blackboard.layer_plan().expect("layer plan");
     let region_map = ctx.blackboard.region_map().expect("region map");
     let plan_indices: Vec<u32> = plan.global_layers.iter().map(|l| l.index).collect();
-    let raw = batch_slice_objects_by_layer(ctx.blackboard.mesh(), &plan.global_layers);
+    let raw = batch_slice_objects_by_layer(ctx.blackboard.mesh(), &plan.global_layers, None)
+        .expect("slice batch succeeds");
     let mut before = execute_prepass_slice_all_layers(&ctx.blackboard).expect("PrePass::Slice");
     classify_with_raw_inputs(&mut before, &raw, &plan_indices, region_map);
     let raw_area = before[1]
