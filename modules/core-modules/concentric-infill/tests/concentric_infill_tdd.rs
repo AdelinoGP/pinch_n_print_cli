@@ -28,6 +28,8 @@ fn config(seam_gap: f64) -> ConfigView {
         .float("top_surface_line_width", 0.0)
         .float("internal_solid_line_width", 0.0)
         .float("internal_solid_infill_line_width", 0.0)
+        .string("top_surface_fill_order", "default")
+        .string("bottom_surface_fill_order", "default")
         .build()
 }
 
@@ -507,6 +509,8 @@ fn ac8_percent_seam_gap_reaching_module_is_fatal_naming_key() {
             .float("initial_layer_line_width", 0.0)
             .float("top_surface_line_width", 0.0)
             .float("internal_solid_infill_line_width", 0.0)
+            .string("top_surface_fill_order", "default")
+            .string("bottom_surface_fill_order", "default")
             .build(),
         config_with_builder(
             ConfigViewBuilder::new()
@@ -515,7 +519,9 @@ fn ac8_percent_seam_gap_reaching_module_is_fatal_naming_key() {
                 .float("nozzle_diameter", 0.4)
                 .float("initial_layer_line_width", 0.0)
                 .float("top_surface_line_width", 0.0)
-                .float("internal_solid_infill_line_width", 0.0),
+                .float("internal_solid_infill_line_width", 0.0)
+                .string("top_surface_fill_order", "default")
+                .string("bottom_surface_fill_order", "default"),
         ),
     ] {
         let error = ConcentricInfill::from_config(&cfg)
@@ -546,4 +552,291 @@ fn ac16_missing_object_is_fatal_before_any_path_push() {
     assert_eq!(error.code, 1);
     assert!(error.message.contains("object_bounds"));
     assert!(output.solid_paths().is_empty());
+}
+
+// ── Packet 21: surface fill order ─────────────────────────────────────────
+
+use slicer_core::polygon_ops::{offset_with_miter_limit, OffsetJoinType};
+use slicer_core::surface_fill_order::SurfaceFillOrder;
+use slicer_ir::{ExtrusionLine, VariableWidthLines};
+
+fn config_orders(seam_gap: f64, top: &str, bottom: &str) -> ConfigView {
+    ConfigViewBuilder::new()
+        .float("seam_gap", seam_gap)
+        .float("line_width", f64::from(LINE_WIDTH))
+        .float("nozzle_diameter", 0.4)
+        .float("initial_layer_line_width", 0.0)
+        .float("top_surface_line_width", 0.0)
+        .float("internal_solid_line_width", 0.0)
+        .float("internal_solid_infill_line_width", 0.0)
+        .string("top_surface_fill_order", top)
+        .string("bottom_surface_fill_order", bottom)
+        .build()
+}
+
+fn make_role_region(role: &str) -> SliceRegionView {
+    let mut region = if role == "top" {
+        make_region()
+    } else {
+        SliceRegionViewBuilder::new()
+            .object_id("object")
+            .region_id(0)
+            .effective_layer_height(LAYER_HEIGHT)
+            .z(1.0)
+            .build()
+    };
+    if role == "bottom" {
+        region.set_bottom_shell_index(Some(0));
+        region.set_bottom_solid_fill(vec![annulus(), island()]);
+    } else if role == "internal" {
+        region.set_top_shell_index(Some(1));
+        region.set_internal_solid_fill(vec![annulus()]);
+    }
+    region.set_held_claims(vec![
+        "claim:top-fill".to_string(),
+        "claim:bottom-fill".to_string(),
+        "claim:internal-solid-fill".to_string(),
+    ]);
+    region
+}
+
+fn run_role(role: &str, top: &str, bottom: &str) -> Vec<ExtrusionPath3D> {
+    install_bounds();
+    let region = make_role_region(role);
+    let cfg = config_orders(0.04, top, bottom);
+    let module = ConcentricInfill::from_config(&cfg).unwrap();
+    let mut output = InfillOutputBuilder::new();
+    let paint = PaintRegionLayerView::new(0);
+    module
+        .run_infill(0, std::slice::from_ref(&region), &paint, &mut output, &cfg)
+        .unwrap();
+    MockHost::uninstall();
+    output.solid_paths().to_vec()
+}
+
+fn path_sequences(paths: &[ExtrusionPath3D]) -> Vec<Vec<(i64, i64)>> {
+    paths
+        .iter()
+        .map(|path| path_points_units(path).iter().map(|p| (p.x, p.y)).collect())
+        .collect()
+}
+
+fn point_to_polyline_distance(p: Point2, pts: &[Point2]) -> f64 {
+    let mut best = f64::MAX;
+    for pair in pts.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let dx = (b.x - a.x) as f64;
+        let dy = (b.y - a.y) as f64;
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 == 0.0 {
+            0.0
+        } else {
+            (((p.x - a.x) as f64 * dx + (p.y - a.y) as f64 * dy) / len2).clamp(0.0, 1.0)
+        };
+        let qx = a.x as f64 + t * dx;
+        let qy = a.y as f64 + t * dy;
+        best = best.min(((p.x as f64 - qx).powi(2) + (p.y as f64 - qy).powi(2)).sqrt());
+    }
+    best
+}
+
+fn ordered_arachne_lines(order: SurfaceFillOrder) -> Vec<(usize, Vec<Point2>)> {
+    let s_mm = line_width_to_spacing(LINE_WIDTH, LAYER_HEIGHT).unwrap();
+    let spacing_units = slicer_ir::mm_to_units(s_mm);
+    let polys = vec![annulus(), island()];
+    let inset = offset_with_miter_limit(&polys, -(0.5 * s_mm), OffsetJoinType::Miter, 3.0, 0.0);
+    let mut lines_out: Vec<(usize, Vec<Point2>)> = Vec::new();
+    for inset_expoly in &inset {
+        let bbox = &inset_expoly.contour.points;
+        let (mut min_x, mut max_x) = (i64::MAX, i64::MIN);
+        let (mut min_y, mut max_y) = (i64::MAX, i64::MIN);
+        for p in bbox {
+            min_x = min_x.min(p.x);
+            max_x = max_x.max(p.x);
+            min_y = min_y.min(p.y);
+            max_y = max_y.max(p.y);
+        }
+        let loops_count = ((max_x - min_x).max(max_y - min_y) / spacing_units + 1).max(1) as u32;
+        let polygons = offset_with_miter_limit(
+            std::slice::from_ref(inset_expoly),
+            0.5 * s_mm,
+            OffsetJoinType::Miter,
+            3.0,
+            0.0,
+        );
+        let params = concentric_arachne_params(f64::from(s_mm), 0.4, 0.2, loops_count, 0.4);
+        let (mut lines, _inner) = slicer_sdk::host::generate_arachne_walls(&polygons, &params)
+            .expect("arachne walls for test mapping");
+        concentric_infill::order_lines_by_inset(&mut lines, order);
+        for line in lines {
+            if line.junctions.is_empty() {
+                continue;
+            }
+            let pts: Vec<Point2> = line
+                .junctions
+                .iter()
+                .map(|j| Point2::from_mm(j.p.x, j.p.y))
+                .collect();
+            lines_out.push((line.inset_idx as usize, pts));
+        }
+    }
+    lines_out
+}
+
+#[test]
+fn fill_order_order_lines_by_inset_is_stable_and_monotonic() {
+    let make = |inset_idx: u32| ExtrusionLine {
+        junctions: Vec::new(),
+        inset_idx,
+        is_odd: false,
+        is_closed: false,
+    };
+    let original: Vec<u32> = vec![2, 0, 1, 2, 0, 1];
+    let mut lines: VariableWidthLines = original.iter().map(|&i| make(i)).collect();
+    concentric_infill::order_lines_by_inset(&mut lines, SurfaceFillOrder::Outward);
+    let outward: Vec<u32> = lines.iter().map(|l| l.inset_idx).collect();
+    assert_eq!(outward, vec![2, 2, 1, 1, 0, 0]);
+    assert!(
+        outward.windows(2).all(|w| w[0] >= w[1]),
+        "outward is non-increasing: {outward:?}"
+    );
+
+    let mut lines: VariableWidthLines = original.iter().map(|&i| make(i)).collect();
+    concentric_infill::order_lines_by_inset(&mut lines, SurfaceFillOrder::Inward);
+    let inward: Vec<u32> = lines.iter().map(|l| l.inset_idx).collect();
+    assert_eq!(inward, vec![0, 0, 1, 1, 2, 2]);
+    assert!(
+        inward.windows(2).all(|w| w[0] <= w[1]),
+        "inward is non-decreasing: {inward:?}"
+    );
+
+    let mut lines: VariableWidthLines = original.iter().map(|&i| make(i)).collect();
+    concentric_infill::order_lines_by_inset(&mut lines, SurfaceFillOrder::Default);
+    let default: Vec<u32> = lines.iter().map(|l| l.inset_idx).collect();
+    assert_eq!(default, original, "default leaves the lines untouched");
+}
+
+#[test]
+fn fill_order_concentric_exposed_top_bottom_and_internal() {
+    let default_paths = run_role("top", "default", "default");
+    let outward_paths = run_role("top", "outward", "default");
+    let inward_paths = run_role("top", "inward", "default");
+    assert!(
+        !default_paths.is_empty() && !outward_paths.is_empty() && !inward_paths.is_empty(),
+        "population guard: concentric emits paths"
+    );
+    let default_seq = path_sequences(&default_paths);
+    let outward_seq = path_sequences(&outward_paths);
+    let inward_seq = path_sequences(&inward_paths);
+    // Default identity: follows `chain_points` (checked by ac8) and differs
+    // from both forced orders on this fixture.
+    assert_ne!(default_seq, outward_seq, "default must differ from outward");
+    assert_ne!(default_seq, inward_seq, "default must differ from inward");
+    assert_ne!(outward_seq, inward_seq, "outward must differ from inward");
+
+    // All paths of each expolygon share one tag, and tags differ per expolygon.
+    for (label, paths) in [
+        ("default", &default_paths),
+        ("outward", &outward_paths),
+        ("inward", &inward_paths),
+    ] {
+        for source in [0usize, 1] {
+            let tags: BTreeSet<u64> = paths
+                .iter()
+                .filter(|p| classify(p) == source)
+                .map(|p| p.order_lock.expect("every path locked"))
+                .collect();
+            assert_eq!(tags.len(), 1, "{label}: source {source} one tag");
+        }
+    }
+
+    // Outward: emitted paths map back to the ordered source lines in
+    // non-decreasing source-line index (Arachne returns duplicate loop
+    // geometry, so a repeated geometry maps to its next source occurrence).
+    let source_lines = ordered_arachne_lines(SurfaceFillOrder::Outward);
+    assert!(!source_lines.is_empty(), "population guard: source lines");
+    let mut last_index = 0usize;
+    for (position, path) in outward_paths.iter().enumerate() {
+        let first = path_points_units(path)[0];
+        let matched = (last_index..source_lines.len())
+            .find(|&index| point_to_polyline_distance(first, &source_lines[index].1) <= 5.0);
+        let Some(index) = matched else {
+            let any = source_lines
+                .iter()
+                .enumerate()
+                .find(|(_, (_, pts))| point_to_polyline_distance(first, pts) <= 5.0);
+            panic!(
+                "outward path {position} first point {first:?} has no source line at or after index {last_index}; any match: {any:?}"
+            );
+        };
+        last_index = index;
+    }
+
+    // Exposed bottom: bottom_surface_fill_order changes bottom order the same
+    // way and leaves top at default.
+    let bottom_default = run_role("bottom", "default", "default");
+    let bottom_outward = run_role("bottom", "default", "outward");
+    assert!(!bottom_default.is_empty(), "population guard: bottom");
+    assert_ne!(
+        path_sequences(&bottom_default),
+        path_sequences(&bottom_outward),
+        "bottom outward changes exposed-bottom order"
+    );
+    assert_eq!(
+        path_sequences(&bottom_outward),
+        outward_seq,
+        "bottom outward mirrors top outward"
+    );
+    assert_eq!(
+        path_sequences(&run_role("top", "default", "outward")),
+        default_seq,
+        "bottom_surface_fill_order leaves top at default"
+    );
+
+    // Internal-solid keeps default order under both keys.
+    let internal_default = run_role("internal", "default", "default");
+    let internal_forced = run_role("internal", "outward", "outward");
+    assert!(
+        internal_default
+            .iter()
+            .all(|p| p.role == ExtrusionRole::InternalSolidInfill),
+        "internal role emitted"
+    );
+    assert!(!internal_default.is_empty(), "population guard: internal");
+    assert_eq!(
+        path_sequences(&internal_default),
+        path_sequences(&internal_forced),
+        "internal-solid keeps default order under both keys"
+    );
+}
+
+#[test]
+fn from_config_rejects_out_of_domain_fill_order_values() {
+    for (key, value) in [
+        ("top_surface_fill_order", "centre-out"),
+        ("bottom_surface_fill_order", ""),
+    ] {
+        let (top, bottom) = if key == "top_surface_fill_order" {
+            (value, "default")
+        } else {
+            ("default", value)
+        };
+        let cfg = config_orders(0.04, top, bottom);
+        let error = ConcentricInfill::from_config(&cfg)
+            .err()
+            .expect("out-of-domain enum value must fail");
+        assert!(error.fatal, "{key}: fatal");
+        assert!(error.message.contains(key), "{key}: {}", error.message);
+        let expected_value = if value.is_empty() {
+            "''".to_string()
+        } else {
+            value.to_string()
+        };
+        assert!(
+            error.message.contains(&expected_value),
+            "{key}: message must name value {expected_value:?}: {}",
+            error.message
+        );
+    }
 }

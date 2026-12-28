@@ -88,6 +88,24 @@ group   = "Infill"
 denied_scopes = ["extruder", "tool"]
 description = "Length clipped from the end of every concentric path (canonical Layer::make_fills loop_clipping; FillConcentric::_fill_surface_single clip_end)."
 
+[config.schema.top_surface_fill_order]
+type    = "enum"
+values  = ["default", "outward", "inward"]
+default = "default"
+display = "Top surface fill order"
+group   = "Infill"
+advanced = true
+description = "Print order of exposed top paths for center-based patterns (canonical Fill::group_fills erTopSolidInfill gate; FillConcentric::_fill_surface_single stable_sort by inset_idx)."
+
+[config.schema.bottom_surface_fill_order]
+type    = "enum"
+values  = ["default", "outward", "inward"]
+default = "default"
+display = "Bottom surface fill order"
+group   = "Infill"
+advanced = true
+description = "Print order of exposed bottom paths for center-based patterns (canonical Fill::group_fills erBottomSurface gate; FillConcentric::_fill_surface_single stable_sort by inset_idx)."
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = true

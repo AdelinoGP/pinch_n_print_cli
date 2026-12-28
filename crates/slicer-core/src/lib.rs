@@ -62,6 +62,10 @@ pub mod stage_io;
 pub mod support_fill;
 pub mod support_loops;
 pub mod support_regularize;
+/// Forced print order of center-based surface fills (canonical `SurfaceFillOrder`).
+///
+/// Deliberately NOT gated behind `host-algos`: guest WASM modules call it.
+pub mod surface_fill_order;
 pub mod top_surface_split;
 pub mod triangle_mesh_slicer;
 /// Per-point-width variable-width path primitives (canonical `VariableWidth`,

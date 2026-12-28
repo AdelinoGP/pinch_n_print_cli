@@ -27,6 +27,7 @@ fn config_with(mode: &str, direction: f64) -> ConfigView {
         .float("internal_solid_infill_line_width", 0.0)
         .string("center_of_surface_pattern", mode)
         .float("resolution", 0.01)
+        .bool("calib_flowrate_topinfill_special_order", false)
         .build()
 }
 
@@ -578,5 +579,197 @@ fn ac_n2_unknown_center_of_surface_pattern_falls_back_to_each_surface() {
     assert_eq!(
         CenterOfSurface::from_key("each_part"),
         CenterOfSurface::EachSurface
+    );
+}
+
+// ── Packet 21: calibration special order ───────────────────────────────────
+
+use slicer_core::plane_path::{fill_plane_path, PlanePathKind, PlanePathOutput, PlanePathParams};
+use slicer_core::polygon_ops::{offset_with_miter_limit, OffsetJoinType};
+
+fn annulus_world() -> ExPolygon {
+    let contour = square_polygon(10.0, 10.0, 20.0);
+    let hole = square_polygon(10.0, 10.0, 6.0);
+    ExPolygon {
+        contour: contour.contour,
+        holes: vec![hole.contour],
+    }
+}
+
+fn annulus_center() -> Point2 {
+    Point2::from_mm(20.0, 10.0)
+}
+
+fn install_annulus_bounds() {
+    MockHost::new()
+        .with_object_bounds(BoundingBox3 {
+            min: Point3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            max: Point3 {
+                x: 40.0,
+                y: 20.0,
+                z: 4.0,
+            },
+        })
+        .install();
+}
+
+fn hilbert_annulus_config(calib: bool) -> ConfigView {
+    ConfigViewBuilder::new()
+        .float("solid_infill_direction", 0.0)
+        .float("line_width", f64::from(LINE_WIDTH))
+        .float("nozzle_diameter", 0.4)
+        .float("initial_layer_line_width", 0.0)
+        .float("top_surface_line_width", 0.0)
+        .float("internal_solid_infill_line_width", 0.0)
+        .string("center_of_surface_pattern", "each_surface")
+        .float("resolution", 0.01)
+        .bool("calib_flowrate_topinfill_special_order", calib)
+        .build()
+}
+
+fn run_hilbert_annulus(calib: bool) -> Vec<ExtrusionPath3D> {
+    install_annulus_bounds();
+    let poly = annulus_world();
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("object")
+        .region_id(0)
+        .effective_layer_height(LAYER_HEIGHT)
+        .z(1.0)
+        .top_shell_index(Some(0))
+        .top_solid_fill(vec![poly])
+        .build();
+    region.set_held_claims(vec![
+        "claim:top-fill".to_string(),
+        "claim:bottom-fill".to_string(),
+        "claim:internal-solid-fill".to_string(),
+    ]);
+    let cfg = hilbert_annulus_config(calib);
+    let module = HilbertCurveInfill::from_config(&cfg).unwrap();
+    let mut output = InfillOutputBuilder::new();
+    let paint = PaintRegionLayerView::new(0);
+    module
+        .run_infill(0, std::slice::from_ref(&region), &paint, &mut output, &cfg)
+        .unwrap();
+    MockHost::uninstall();
+    output.solid_paths().to_vec()
+}
+
+fn translate_points(points: &[Point2], dx: i64, dy: i64) -> Vec<Point2> {
+    points
+        .iter()
+        .map(|p| Point2 {
+            x: p.x + dx,
+            y: p.y + dy,
+        })
+        .collect()
+}
+
+fn kernel_hilbert_annulus(calib: bool) -> PlanePathOutput {
+    let spacing_mm = line_width_to_spacing(LINE_WIDTH, LAYER_HEIGHT).unwrap();
+    let center = annulus_center();
+    let inset = offset_with_miter_limit(
+        &[annulus_world()],
+        -(0.5 * spacing_mm),
+        OffsetJoinType::Miter,
+        3.0,
+        0.0,
+    );
+    assert_eq!(inset.len(), 1, "annulus insets to one expolygon");
+    let local = ExPolygon {
+        contour: slicer_ir::Polygon {
+            points: translate_points(&inset[0].contour.points, -center.x, -center.y),
+        },
+        holes: inset[0]
+            .holes
+            .iter()
+            .map(|hole| slicer_ir::Polygon {
+                points: translate_points(&hole.points, -center.x, -center.y),
+            })
+            .collect(),
+    };
+    let params = PlanePathParams {
+        spacing_mm: f64::from(spacing_mm),
+        density: 1.0,
+        direction_rad: 0.0,
+        resolution_mm: 0.01,
+        object_half_extent_nm: (20_000_000, 10_000_000),
+        fill_order: slicer_core::surface_fill_order::SurfaceFillOrder::Default,
+        flow_calib_special_order: calib,
+        ..PlanePathParams::default()
+    };
+    fill_plane_path(PlanePathKind::HilbertCurve, &local, &params)
+}
+
+fn assert_paths_match_kernel(paths: &[ExtrusionPath3D], expected: &[Vec<Point2>], label: &str) {
+    assert_eq!(paths.len(), expected.len(), "{label}: path count");
+    for (index, (path, expected_points)) in paths.iter().zip(expected.iter()).enumerate() {
+        let got: Vec<Point2> = path
+            .points
+            .iter()
+            .map(|q| Point2::from_mm(q.x, q.y))
+            .collect();
+        assert_eq!(
+            got.len(),
+            expected_points.len(),
+            "{label}: path {index} vertices"
+        );
+        for (point, expected_point) in got.iter().zip(expected_points.iter()) {
+            assert!(
+                (point.x - expected_point.x).abs() <= 4 && (point.y - expected_point.y).abs() <= 4,
+                "{label}: path {index} point {point:?} != {expected_point:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn calib_hilbert_chain_order_under_one_tag() {
+    let default_paths = run_hilbert_annulus(false);
+    let calib_paths = run_hilbert_annulus(true);
+    assert!(
+        default_paths.len() >= 3,
+        "population guard: annulus yields at least 3 fragments, got {}",
+        default_paths.len()
+    );
+    let default_tags: BTreeSet<u64> = default_paths
+        .iter()
+        .map(|p| p.order_lock.expect("paths locked"))
+        .collect();
+    assert_eq!(
+        default_tags.len(),
+        default_paths.len(),
+        "flag off emits distinct per-fragment tags"
+    );
+    let calib_tags: BTreeSet<u64> = calib_paths
+        .iter()
+        .map(|p| p.order_lock.expect("paths locked"))
+        .collect();
+    assert_eq!(calib_tags.len(), 1, "flag on locks one block");
+    assert_eq!(
+        calib_paths.len(),
+        default_paths.len(),
+        "flag preserves the fragment count"
+    );
+    assert_ne!(
+        canonical_points(&calib_paths),
+        canonical_points(&default_paths),
+        "calibration chain changes the default clip-order sequence"
+    );
+
+    let center = annulus_center();
+    let kernel = kernel_hilbert_annulus(true);
+    let expected: Vec<Vec<Point2>> = kernel
+        .fragments
+        .iter()
+        .map(|fragment| translate_points(fragment, center.x, center.y))
+        .collect();
+    assert_paths_match_kernel(&calib_paths, &expected, "hilbert calib");
+    assert!(
+        kernel.single_block,
+        "kernel calibration branch reports one block"
     );
 }

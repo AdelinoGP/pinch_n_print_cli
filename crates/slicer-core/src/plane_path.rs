@@ -16,9 +16,12 @@
 //! Generation and snapping run at canonical 1 nm scale; the generated source
 //! polyline is converted to port units once and clipped there.
 
+use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use slicer_ir::{ConfigView, ExPolygon, Point2, Polygon};
+
+use crate::surface_fill_order::SurfaceFillOrder;
 
 /// Canonical `SCALED_EPSILON` (100 nm) in canonical nanometres.
 const SCALED_EPSILON_NM: f64 = 100.0;
@@ -90,6 +93,11 @@ pub struct PlanePathParams {
     pub object_half_extent_nm: (i64, i64),
     /// Origin selection mode.
     pub center: CenterOfSurface,
+    /// Forced surface fill order (canonical `FillParams::fill_order`).
+    pub fill_order: SurfaceFillOrder,
+    /// Flow-rate calibration special order for exposed top paths (canonical
+    /// `FillPlanePath::_fill_surface_single`'s `is_flow_calib`).
+    pub flow_calib_special_order: bool,
 }
 
 /// Output fragments of [`fill_plane_path`] in the caller's object-local frame,
@@ -98,6 +106,11 @@ pub struct PlanePathParams {
 pub struct PlanePathOutput {
     /// Clipped source fragments.
     pub fragments: Vec<Vec<Point2>>,
+    /// The converted, unclipped generated source polyline in the shifted frame.
+    pub source: Vec<Point2>,
+    /// Whether the ordered fragments form one locked block (one order-lock tag
+    /// per expolygon instead of one per fragment).
+    pub single_block: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -372,6 +385,116 @@ fn generate_octagram_spiral(max_x: i64, max_y: i64) -> Vec<(f64, f64)> {
     out
 }
 
+/// Canonical `restore_source_path_order` (`ClipperUtils.cpp`): sort and orient
+/// open polyline fragments produced by clipping `source` so they run in the
+/// same order and direction as the source polyline.
+pub fn restore_source_path_order(source: &[Point2], fragments: &mut Vec<Vec<Point2>>) {
+    let src = source;
+    if src.len() < 2 || fragments.is_empty() {
+        return;
+    }
+    let mut source_index: HashMap<Point2, usize> = HashMap::with_capacity(src.len());
+    for (i, point) in src.iter().enumerate() {
+        source_index.entry(*point).or_insert(i);
+    }
+    let mut keys: Vec<(usize, f64)> = vec![(0, 0.0); fragments.len()];
+    for (n, pl) in fragments.iter_mut().enumerate() {
+        let npos = usize::MAX;
+        let mut front = npos;
+        let mut back = npos;
+        for point in pl.iter() {
+            if let Some(&index) = source_index.get(point) {
+                front = index;
+                break;
+            }
+        }
+        for point in pl.iter().rev() {
+            if let Some(&index) = source_index.get(point) {
+                back = index;
+                break;
+            }
+        }
+        let source_dir: [f64; 2];
+        if front == npos {
+            // All vertices were created by clipping: find the nearest source
+            // segment to the fragment's first point.
+            let first = pl[0];
+            let mut best = f64::MAX;
+            let mut best_i = 0usize;
+            for i in 0..src.len() - 1 {
+                let d =
+                    crate::geometry::point_to_segment_distance_squared(first, src[i], src[i + 1]);
+                if d < best {
+                    best = d;
+                    best_i = i;
+                }
+            }
+            front = best_i;
+            back = best_i;
+            let a = src[front];
+            let b = src[front + 1];
+            source_dir = [(b.x - a.x) as f64, (b.y - a.y) as f64];
+        } else {
+            let hi = (back + 1).min(src.len() - 1);
+            let lo = if front > 0 { front - 1 } else { 0 };
+            source_dir = [
+                (src[hi].x - src[lo].x) as f64,
+                (src[hi].y - src[lo].y) as f64,
+            ];
+        }
+        if front > back {
+            pl.reverse();
+            std::mem::swap(&mut front, &mut back);
+        } else if front == back {
+            let first = pl[0];
+            let last = *pl.last().expect("fragment has at least two points");
+            let dot = (last.x - first.x) as f64 * source_dir[0]
+                + (last.y - first.y) as f64 * source_dir[1];
+            if dot < 0.0 {
+                pl.reverse();
+            }
+        }
+        let seg_hi = (front + 1).min(src.len() - 1);
+        let seg = [
+            (src[seg_hi].x - src[front].x) as f64,
+            (src[seg_hi].y - src[front].y) as f64,
+        ];
+        let first = pl[0];
+        let offset =
+            (first.x - src[front].x) as f64 * seg[0] + (first.y - src[front].y) as f64 * seg[1];
+        keys[n] = (front, offset);
+    }
+
+    let mut order: Vec<usize> = (0..fragments.len()).collect();
+    order.sort_by(|&a, &b| {
+        keys[a]
+            .0
+            .cmp(&keys[b].0)
+            .then_with(|| keys[a].1.total_cmp(&keys[b].1))
+    });
+    let mut slots: Vec<Option<Vec<Point2>>> = fragments.drain(..).map(Some).collect();
+    let mut sorted = Vec::with_capacity(slots.len());
+    for n in order {
+        sorted.push(slots[n].take().expect("each fragment placed once"));
+    }
+    *fragments = sorted;
+}
+
+fn polyline_length(polyline: &[Point2]) -> f64 {
+    polyline
+        .windows(2)
+        .map(|pair| {
+            let dx = (pair[1].x - pair[0].x) as f64;
+            let dy = (pair[1].y - pair[0].y) as f64;
+            (dx * dx + dy * dy).sqrt()
+        })
+        .sum()
+}
+
+fn squared_norm(point: Point2) -> f64 {
+    (point.x as f64) * (point.x as f64) + (point.y as f64) * (point.y as f64)
+}
+
 /// Generate and clip a plane-path fill for one inset expolygon.
 ///
 /// `inset` is in the object-local frame (origin at the object's XY bbox
@@ -489,32 +612,78 @@ pub fn fill_plane_path(
         })
         .collect();
     let clip_port = to_port_expolygon(&shifted_expoly);
-    let clipped =
-        crate::polygon_ops::clip_polylines(&[source_port], std::slice::from_ref(&clip_port));
+    let clipped = crate::polygon_ops::clip_polylines(
+        std::slice::from_ref(&source_port),
+        std::slice::from_ref(&clip_port),
+    );
+
+    // Ordering branches run in the shifted frame before the back-transform
+    // (canonical `FillPlanePath::_fill_surface_single`).
+    let mut fragments: Vec<Vec<Point2>> = clipped
+        .into_iter()
+        .filter(|fragment| fragment.len() >= 2)
+        .collect();
+    let mut single_block = false;
+    if params.flow_calib_special_order
+        && params.fill_order == SurfaceFillOrder::Default
+        && kind == PlanePathKind::ArchimedeanChords
+    {
+        if !fragments.is_empty() {
+            // Longest fragment is the centre spiral; first of equal maxima as
+            // `std::max_element` does.
+            let mut best_idx = 0usize;
+            let mut best_len = polyline_length(&fragments[0]);
+            for (index, fragment) in fragments.iter().enumerate().skip(1) {
+                let length = polyline_length(fragment);
+                if length > best_len {
+                    best_len = length;
+                    best_idx = index;
+                }
+            }
+            let mut center_spiral = fragments.remove(best_idx);
+            if squared_norm(center_spiral[0]) > squared_norm(*center_spiral.last().unwrap()) {
+                center_spiral.reverse();
+            }
+            let mut chained = crate::shortest_path::chain_polylines(fragments);
+            chained.push(center_spiral);
+            fragments = chained;
+        }
+        single_block = true;
+    } else if params.fill_order != SurfaceFillOrder::Default {
+        restore_source_path_order(&source_port, &mut fragments);
+        if params.fill_order == SurfaceFillOrder::Inward {
+            fragments.reverse();
+            for fragment in &mut fragments {
+                fragment.reverse();
+            }
+        }
+        single_block = true;
+    } else if params.flow_calib_special_order {
+        fragments = crate::shortest_path::chain_polylines(fragments);
+        single_block = true;
+    }
 
     let shift_port_x = (shift.x as f64 / NM_PER_PORT_UNIT).round() as i64;
     let shift_port_y = (shift.y as f64 / NM_PER_PORT_UNIT).round() as i64;
     let cos_a = direction.cos();
     let sin_a = direction.sin();
-    let mut fragments = Vec::with_capacity(clipped.len());
-    for fragment in clipped {
-        if fragment.len() < 2 {
-            continue;
+    let to_output_frame = |p: Point2| -> Point2 {
+        let x = (p.x + shift_port_x) as f64;
+        let y = (p.y + shift_port_y) as f64;
+        Point2 {
+            x: (cos_a * x - sin_a * y).round() as i64,
+            y: (sin_a * x + cos_a * y).round() as i64,
         }
-        let out: Vec<Point2> = fragment
-            .into_iter()
-            .map(|p| {
-                let x = (p.x + shift_port_x) as f64;
-                let y = (p.y + shift_port_y) as f64;
-                Point2 {
-                    x: (cos_a * x - sin_a * y).round() as i64,
-                    y: (sin_a * x + cos_a * y).round() as i64,
-                }
-            })
-            .collect();
-        fragments.push(out);
+    };
+    let mut fragments_out = Vec::with_capacity(fragments.len());
+    for fragment in fragments {
+        fragments_out.push(fragment.into_iter().map(to_output_frame).collect());
     }
-    PlanePathOutput { fragments }
+    PlanePathOutput {
+        fragments: fragments_out,
+        source: source_port.iter().map(|p| to_output_frame(*p)).collect(),
+        single_block,
+    }
 }
 
 #[cfg(test)]
@@ -696,5 +865,120 @@ mod tests {
             off_lattice, 0,
             "{off_lattice} vertices off the hand-derived lattice"
         );
+    }
+
+    /// AC-4: `restore_source_path_order` on source `(0,0) → (100,0) → (100,100)`
+    /// (port units). Hand-derived keys:
+    ///
+    /// - F1 `(100,80)→(100,60)`: no source vertex, nearest segment 1
+    ///   `(100,0)→(100,100)`, runs against the source (`dot = -2000 < 0`), so
+    ///   it reverses to `(100,60)→(100,80)`; key `(1, (100,60)-(100,0) · (0,100)) = (1, 6000)`.
+    /// - F2 `(40,0)→(20,0)`: no source vertex, nearest segment 0
+    ///   `(0,0)→(100,0)`, runs against the source (`dot = -2000 < 0`), so it
+    ///   reverses to `(20,0)→(40,0)`; key `(0, 20*100) = (0, 2000)`.
+    /// - F3 `(90,0)→(100,0)→(100,20)`: contains source vertex 1 `(100,0)` as
+    ///   front and back; `source_dir = (100,100)` and the direction dot is
+    ///   `10*100 + 20*100 = 3000 >= 0`, so it stays forward; key
+    ///   `(1, (90,0)-(100,0) · (0,100)) = (1, 0)`.
+    ///
+    /// Ascending key order: F2, F3, F1.
+    #[test]
+    fn ac4_restore_source_path_order_hand_derived() {
+        let p = |x: i64, y: i64| Point2 { x, y };
+        let source = vec![p(0, 0), p(100, 0), p(100, 100)];
+        let mut fragments = vec![
+            vec![p(100, 80), p(100, 60)],
+            vec![p(40, 0), p(20, 0)],
+            vec![p(90, 0), p(100, 0), p(100, 20)],
+        ];
+        restore_source_path_order(&source, &mut fragments);
+        assert_eq!(
+            fragments,
+            vec![
+                vec![p(20, 0), p(40, 0)],
+                vec![p(90, 0), p(100, 0), p(100, 20)],
+                vec![p(100, 60), p(100, 80)],
+            ]
+        );
+    }
+
+    fn square_params(fill_order: SurfaceFillOrder, calib: bool) -> PlanePathParams {
+        PlanePathParams {
+            spacing_mm: 0.45,
+            density: 1.0,
+            resolution_mm: 0.01,
+            fill_order,
+            flow_calib_special_order: calib,
+            ..PlanePathParams::default()
+        }
+    }
+
+    #[test]
+    fn kernel_ordering_branches_pin_single_block() {
+        let inset = square_mm(0.0, 0.0, 20.0);
+        for kind in [
+            PlanePathKind::ArchimedeanChords,
+            PlanePathKind::HilbertCurve,
+            PlanePathKind::OctagramSpiral,
+        ] {
+            let default_out = fill_plane_path(
+                kind,
+                &inset,
+                &square_params(SurfaceFillOrder::Default, false),
+            );
+            assert!(!default_out.fragments.is_empty(), "population guard");
+            assert!(!default_out.single_block, "default is per-fragment");
+            assert!(!default_out.source.is_empty(), "source is reported");
+            for order in [SurfaceFillOrder::Outward, SurfaceFillOrder::Inward] {
+                let out = fill_plane_path(kind, &inset, &square_params(order, false));
+                assert!(out.single_block, "{kind:?} forced order is one block");
+                assert_eq!(out.fragments.len(), default_out.fragments.len());
+            }
+            let calib = fill_plane_path(
+                kind,
+                &inset,
+                &square_params(SurfaceFillOrder::Default, true),
+            );
+            assert!(
+                calib.single_block,
+                "{kind:?} calibration order is one block"
+            );
+            // Forced order overrides calibration.
+            let both =
+                fill_plane_path(kind, &inset, &square_params(SurfaceFillOrder::Inward, true));
+            let inward = fill_plane_path(
+                kind,
+                &inset,
+                &square_params(SurfaceFillOrder::Inward, false),
+            );
+            assert_eq!(both, inward, "{kind:?} forced order wins over calib");
+        }
+        // Inward is the reverse sequence of Outward, each fragment reversed.
+        for kind in [
+            PlanePathKind::ArchimedeanChords,
+            PlanePathKind::HilbertCurve,
+            PlanePathKind::OctagramSpiral,
+        ] {
+            let outward = fill_plane_path(
+                kind,
+                &inset,
+                &square_params(SurfaceFillOrder::Outward, false),
+            );
+            let inward = fill_plane_path(
+                kind,
+                &inset,
+                &square_params(SurfaceFillOrder::Inward, false),
+            );
+            let expected: Vec<Vec<Point2>> = outward
+                .fragments
+                .iter()
+                .rev()
+                .map(|f| f.iter().rev().copied().collect())
+                .collect();
+            assert_eq!(
+                inward.fragments, expected,
+                "{kind:?} inward reverses outward"
+            );
+        }
     }
 }

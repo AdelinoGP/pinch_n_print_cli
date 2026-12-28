@@ -3600,15 +3600,33 @@ fn remap_infill_order_locks_from(
     mut next: u64,
 ) -> Result<(), slicer_ir::LayerStageError> {
     for region in &mut ir.regions {
+        // Fixed walk order: sparse -> solid -> ironing -> internal bridge,
+        // matching `assemble_ordered_entities_with_support_identities`. One
+        // remap call per vector of one region (the local->global map is per
+        // vector).
         slicer_runtime_order_lock_remap(&mut region.sparse_infill, &mut next)?;
+        slicer_runtime_order_lock_remap(&mut region.solid_infill, &mut next)?;
+        slicer_runtime_order_lock_remap(&mut region.ironing, &mut next)?;
+        slicer_runtime_order_lock_remap(&mut region.internal_bridge_infill, &mut next)?;
     }
     Ok(())
+}
+
+/// The four `InfillRegion` extrusion vectors in canonical walk order.
+fn infill_region_vectors(region: &slicer_ir::InfillRegion) -> [&[slicer_ir::ExtrusionPath3D]; 4] {
+    [
+        &region.sparse_infill,
+        &region.solid_infill,
+        &region.ironing,
+        &region.internal_bridge_infill,
+    ]
 }
 
 fn next_global_infill_tag(ir: &InfillIR) -> u64 {
     ir.regions
         .iter()
-        .flat_map(|region| region.sparse_infill.iter())
+        .flat_map(infill_region_vectors)
+        .flat_map(|paths| paths.iter())
         .filter_map(|path| path.order_lock)
         .filter(|tag| tag & (1 << 63) != 0)
         .map(|tag| tag & !(1 << 63))
@@ -3624,6 +3642,65 @@ fn slicer_runtime_order_lock_remap(
         .map_err(|message| slicer_ir::LayerStageError::OrderLockViolation { message })
 }
 
+/// Validate the locked blocks of one extrusion vector.
+///
+/// Blocks are maximal runs of equal `Some(tag)`. Each old block must survive
+/// as a contiguous run with identical paths (points, order and direction) all
+/// carrying one common tag: the original global tag, or a single local tag
+/// that the following remap maps to one global. The block may move as a unit
+/// relative to unrelated paths (ADR-0062).
+fn validate_vector_order_locks(
+    old_paths: &[slicer_ir::ExtrusionPath3D],
+    new_paths: &[slicer_ir::ExtrusionPath3D],
+) -> Result<(), String> {
+    let mut start = 0usize;
+    while start < old_paths.len() {
+        let Some(tag) = old_paths[start].order_lock else {
+            start += 1;
+            continue;
+        };
+        let mut end = start + 1;
+        while end < old_paths.len() && old_paths[end].order_lock == Some(tag) {
+            end += 1;
+        }
+        let block_len = end - start;
+        let mut found = false;
+        if block_len <= new_paths.len() {
+            for i in 0..=new_paths.len() - block_len {
+                let points_match =
+                    (0..block_len).all(|j| new_paths[i + j].points == old_paths[start + j].points);
+                if !points_match {
+                    continue;
+                }
+                let Some(common) = new_paths[i].order_lock else {
+                    continue;
+                };
+                let all_common =
+                    (0..block_len).all(|j| new_paths[i + j].order_lock == Some(common));
+                if !all_common {
+                    continue;
+                }
+                let tag_ok = if common & (1 << 63) != 0 {
+                    common == tag
+                } else {
+                    common != 0
+                };
+                if tag_ok {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if !found {
+            return Err(format!(
+                "locked infill block {tag} was dropped, reordered, or changed"
+            ));
+        }
+        start = end;
+    }
+    Ok(())
+}
+
 fn validate_infill_order_locks(previous: &InfillIR, replacement: &InfillIR) -> Result<(), String> {
     for old_region in &previous.regions {
         // Full-source join: `(object_id, region_id)` alone collapses chained
@@ -3635,46 +3712,18 @@ fn validate_infill_order_locks(previous: &InfillIR, replacement: &InfillIR) -> R
                 && r.region_id == old_region.region_id
                 && r.variant_chain == old_region.variant_chain
         }) else {
-            if old_region
-                .sparse_infill
+            if infill_region_vectors(old_region)
                 .iter()
-                .any(|p| p.order_lock.is_some())
+                .any(|paths| paths.iter().any(|p| p.order_lock.is_some()))
             {
                 return Err("locked infill region was dropped".into());
             }
             continue;
         };
-        for start in 0..old_region.sparse_infill.len() {
-            let old = &old_region.sparse_infill[start];
-            let Some(tag) = old.order_lock else { continue };
-            if start > 0 && old_region.sparse_infill[start - 1].order_lock.is_some() {
-                continue;
-            }
-            let end = (start + 1..=old_region.sparse_infill.len())
-                .find(|&i| {
-                    i == old_region.sparse_infill.len()
-                        || old_region.sparse_infill[i].order_lock.is_none()
-                })
-                .unwrap_or(old_region.sparse_infill.len());
-            let mut found = None;
-            let block_len = end - start;
-            for i in 0..=new_region.sparse_infill.len().saturating_sub(block_len) {
-                let points_match = (0..block_len).all(|j| {
-                    new_region.sparse_infill[i + j].points
-                        == old_region.sparse_infill[start + j].points
-                });
-                let all_tagged =
-                    (0..block_len).all(|j| new_region.sparse_infill[i + j].order_lock.is_some());
-                if points_match && all_tagged {
-                    found = Some(i);
-                    break;
-                }
-            }
-            if found.is_none() {
-                return Err(format!(
-                    "locked infill block {tag} was dropped, reordered, or changed"
-                ));
-            }
+        let old_vectors = infill_region_vectors(old_region);
+        let new_vectors = infill_region_vectors(new_region);
+        for (old_paths, new_paths) in old_vectors.iter().zip(new_vectors.iter()) {
+            validate_vector_order_locks(old_paths, new_paths)?;
         }
     }
     Ok(())

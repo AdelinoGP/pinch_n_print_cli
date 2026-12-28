@@ -76,3 +76,15 @@ The three plane-path fillers lock one tag **per fragment**: canonical's
 fragment, whereas a single-path lock forbids reversal. This per-fragment locking
 is therefore the linker bypass for these sortable canonical fills; the no-reversal
 divergence is recorded in [ticket 261](../specs/orca-feature-gap/issues/261-reversible-infill-linker-bypass.md).
+
+## Consequences — conformance note: per-tag remap and all-vector enforcement
+
+Packet 21 brings the host into conformance with this ADR without amending it:
+the remap is per local tag (every path in one contiguous local-tag run
+receives the same fresh global tag; a local tag that reappears after its run
+ended is rejected as not contiguous), and validation identifies blocks as
+maximal runs of equal tags over all four `InfillRegion` extrusion vectors
+(`sparse_infill`, `solid_infill`, `ironing`, `internal_bridge_infill`). The
+finalization boundary still calls the remap once per entity, so a multi-path
+block minted there is split per path
+([ticket 263](../specs/orca-feature-gap/issues/263-finalization-boundary-splits-order-lock-blocks.md)).

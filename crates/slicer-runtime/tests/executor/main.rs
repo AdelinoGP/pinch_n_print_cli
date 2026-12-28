@@ -120,6 +120,7 @@ mod support_base_fill_holder_switches_body_angle_schedule;
 mod support_config_surface_tdd;
 mod support_geometry_slice_consumption_tdd;
 mod support_interface_fill_holder_dispatch;
+mod surface_filler_carve_tdd;
 mod top_surface_expansion_tdd;
 mod tree_support_top_gap_variable_height_tdd;
 mod uncompensated_footprint_readers_tdd;

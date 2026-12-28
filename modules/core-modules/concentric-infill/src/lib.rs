@@ -31,12 +31,13 @@
 use slicer_core::flow::{line_width_to_spacing, resolve_role_width, RoleWidthContext};
 use slicer_core::polygon_ops::{offset_with_miter_limit, OffsetJoinType};
 use slicer_core::shortest_path::chain_points;
+use slicer_core::surface_fill_order::SurfaceFillOrder;
 use slicer_core::variable_width::{
     clip_end, thick_polyline_to_extrusion_paths_2, to_thick_polyline,
 };
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Point3WithWidth,
-    ThickPolyline,
+    ThickPolyline, VariableWidthLines,
 };
 use slicer_sdk::builders::InfillOutputBuilder;
 use slicer_sdk::concentric_internal::concentric_arachne_params;
@@ -56,6 +57,8 @@ const ERR_NEGATIVE_SPACING: u32 = 3;
 const ERR_SEAM_GAP_PERCENT: u32 = 4;
 /// Module-local fatal error code: the Arachne wall generator failed.
 const ERR_ARACHNE_FAILED: u32 = 5;
+/// Module-local fatal error code: an out-of-domain fill-order enum value.
+const ERR_INVALID_FILL_ORDER: u32 = 6;
 /// Fallback layer height (mm) when the region carries none.
 const DEFAULT_LAYER_HEIGHT_MM: f32 = 0.2;
 
@@ -63,6 +66,20 @@ const DEFAULT_LAYER_HEIGHT_MM: f32 = 0.2;
 pub struct ConcentricInfill {
     seam_gap: f64,
     width_context: RoleWidthContext,
+    top_surface_fill_order: SurfaceFillOrder,
+    bottom_surface_fill_order: SurfaceFillOrder,
+}
+
+fn read_fill_order(config: &ConfigView, key: &str) -> Result<SurfaceFillOrder, ModuleError> {
+    let raw = config.require_string(key)?;
+    SurfaceFillOrder::from_key(raw).ok_or_else(|| {
+        ModuleError::fatal(
+            ERR_INVALID_FILL_ORDER,
+            format!(
+                "concentric-infill: invalid {key} value '{raw}'; expected default, outward or inward"
+            ),
+        )
+    })
 }
 
 fn solid_fill_role(shell_index: Option<u8>, exposed: ExtrusionRole) -> ExtrusionRole {
@@ -128,6 +145,22 @@ fn nearest_point_index(thick: &ThickPolyline, target: (f64, f64)) -> usize {
     best_index
 }
 
+/// Order Arachne lines by `inset_idx` for a forced surface fill order
+/// (canonical `FillConcentric::_fill_surface_single` Arachne overload:
+/// `stable_sort` descending for `Outward`, ascending for `Inward`; `Default`
+/// leaves the lines untouched). `0` is the outermost inset.
+pub fn order_lines_by_inset(lines: &mut VariableWidthLines, order: SurfaceFillOrder) {
+    match order {
+        SurfaceFillOrder::Default => {}
+        SurfaceFillOrder::Outward => {
+            lines.sort_by_key(|line| std::cmp::Reverse(line.inset_idx));
+        }
+        SurfaceFillOrder::Inward => {
+            lines.sort_by_key(|line| line.inset_idx);
+        }
+    }
+}
+
 /// `ThickPolyline::start_at_index`: rotate a closed line so it starts at
 /// `index`, keeping the closing repeat.
 fn start_at_index(thick: &mut ThickPolyline, index: usize) {
@@ -165,9 +198,13 @@ impl LayerModule for ConcentricInfill {
             ),
             ..RoleWidthContext::default()
         };
+        let top_surface_fill_order = read_fill_order(config, "top_surface_fill_order")?;
+        let bottom_surface_fill_order = read_fill_order(config, "bottom_surface_fill_order")?;
         Ok(Self {
             seam_gap,
             width_context,
+            top_surface_fill_order,
+            bottom_surface_fill_order,
         })
     }
 
@@ -227,6 +264,7 @@ impl LayerModule for ConcentricInfill {
 
             let mut emit_set = |polys: &[ExPolygon],
                                 role: ExtrusionRole,
+                                fill_order: SurfaceFillOrder,
                                 output: &mut InfillOutputBuilder|
              -> Result<(), ModuleError> {
                 if polys.is_empty() || !region.should_emit(role.clone()) {
@@ -285,7 +323,7 @@ impl LayerModule for ConcentricInfill {
                         loops_count,
                         nozzle_mm,
                     );
-                    let (lines, _inner) = slicer_sdk::host::generate_arachne_walls(
+                    let (mut lines, _inner) = slicer_sdk::host::generate_arachne_walls(
                         &polygons, &params,
                     )
                     .map_err(|message| {
@@ -294,6 +332,7 @@ impl LayerModule for ConcentricInfill {
                             format!("concentric-infill: generate_arachne_walls failed: {message}"),
                         )
                     })?;
+                    order_lines_by_inset(&mut lines, fill_order);
 
                     let mut last_pos = seam_origin;
                     let mut thick_paths: Vec<ThickPolyline> = Vec::new();
@@ -322,14 +361,19 @@ impl LayerModule for ConcentricInfill {
                     if clipped.is_empty() {
                         continue;
                     }
-                    let first_points: Vec<Point2> = clipped
-                        .iter()
-                        .map(|thick| {
-                            let p = thick.points[0];
-                            Point2::from_mm(p.x, p.y)
-                        })
-                        .collect();
-                    let order = chain_points(&first_points, None);
+                    let order = if fill_order == SurfaceFillOrder::Default {
+                        let first_points: Vec<Point2> = clipped
+                            .iter()
+                            .map(|thick| {
+                                let p = thick.points[0];
+                                Point2::from_mm(p.x, p.y)
+                            })
+                            .collect();
+                        chain_points(&first_points, None)
+                    } else {
+                        // Forced order skips `reorder_by_shortest_traverse`.
+                        (0..clipped.len()).collect()
+                    };
                     let tag = locks.allocate().ok_or_else(|| {
                         ModuleError::fatal(
                             ERR_ORDER_LOCK_EXHAUSTED,
@@ -371,15 +415,31 @@ impl LayerModule for ConcentricInfill {
             };
 
             let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
-            emit_set(region.top_solid_fill(), top_role, output)?;
+            let top_fill_order = if region.top_shell_index() == Some(0) {
+                self.top_surface_fill_order
+            } else {
+                SurfaceFillOrder::Default
+            };
+            emit_set(region.top_solid_fill(), top_role, top_fill_order, output)?;
             let bottom_role = solid_fill_role(
                 region.bottom_shell_index(),
                 ExtrusionRole::BottomSolidInfill,
             );
-            emit_set(region.bottom_solid_fill(), bottom_role, output)?;
+            let bottom_fill_order = if region.bottom_shell_index() == Some(0) {
+                self.bottom_surface_fill_order
+            } else {
+                SurfaceFillOrder::Default
+            };
+            emit_set(
+                region.bottom_solid_fill(),
+                bottom_role,
+                bottom_fill_order,
+                output,
+            )?;
             emit_set(
                 region.internal_solid_fill(),
                 ExtrusionRole::InternalSolidInfill,
+                SurfaceFillOrder::Default,
                 output,
             )?;
         }
