@@ -13,12 +13,18 @@
 
 use std::sync::Arc;
 
+use alignedrectilinear_infill::AlignedRectilinearInfill;
+use archimedean_chords_infill::ArchimedeanChordsInfill;
+use concentric_infill::ConcentricInfill;
 use crosshatch_infill::CrossHatchInfill;
 use gyroid_infill::GyroidInfill;
+use hilbert_curve_infill::HilbertCurveInfill;
 use lateral_honeycomb_infill::LateralHoneycombInfill;
 use lateral_lattice_infill::LateralLatticeInfill;
 use locked_zag_infill::LockedZagInfill;
 use monotonic_infill::MonotonicInfill;
+use monotonicline_infill::MonotoniclineInfill;
+use octagram_spiral_infill::OctagramSpiralInfill;
 use rectilinear_infill::RectilinearInfill;
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, LayerStageCommit, Point2, Polygon, SliceIR, SlicedRegion,
@@ -106,6 +112,12 @@ fn config() -> Arc<ConfigView> {
             ("symmetric_infill_y_axis".into(), ConfigValue::Bool(false)),
             ("infill_shift_step".into(), ConfigValue::Float(0.4)),
             ("fill_multiline".into(), ConfigValue::Int(1)),
+            (
+                "center_of_surface_pattern".into(),
+                ConfigValue::String("each_surface".to_string()),
+            ),
+            ("resolution".into(), ConfigValue::Float(0.01)),
+            ("seam_gap".into(), ConfigValue::Float(0.04)),
         ]
         .into_iter()
         .collect(),
@@ -313,6 +325,12 @@ fn dispatch_infill(
         "com.core.rectilinear-infill" => RectilinearInfill::__slicer_native_entry(),
         "com.core.crosshatch-infill" => CrossHatchInfill::__slicer_native_entry(),
         "com.core.monotonic-infill" => MonotonicInfill::__slicer_native_entry(),
+        "com.core.monotonicline-infill" => MonotoniclineInfill::__slicer_native_entry(),
+        "com.core.alignedrectilinear-infill" => AlignedRectilinearInfill::__slicer_native_entry(),
+        "com.core.concentric-infill" => ConcentricInfill::__slicer_native_entry(),
+        "com.core.hilbert-curve-infill" => HilbertCurveInfill::__slicer_native_entry(),
+        "com.core.archimedean-chords-infill" => ArchimedeanChordsInfill::__slicer_native_entry(),
+        "com.core.octagram-spiral-infill" => OctagramSpiralInfill::__slicer_native_entry(),
         "com.core.lateral-lattice-infill" => LateralLatticeInfill::__slicer_native_entry(),
         "com.core.lateral-honeycomb-infill" => LateralHoneycombInfill::__slicer_native_entry(),
         "com.core.locked-zag-infill" => LockedZagInfill::__slicer_native_entry(),
@@ -791,5 +809,137 @@ fn ac10_missing_object_fails_with_fatal_object_bounds_error() {
             );
         }
         other => panic!("expected FatalModule, got {other:?}"),
+    }
+}
+
+// ── AC-11: surface filler claim scope ─────────────────────────────────────
+
+const SURFACE_MODULES: [(&str, &str); 6] = [
+    ("com.core.monotonicline-infill", "monotonicline-infill"),
+    (
+        "com.core.alignedrectilinear-infill",
+        "alignedrectilinear-infill",
+    ),
+    ("com.core.concentric-infill", "concentric-infill"),
+    ("com.core.hilbert-curve-infill", "hilbert-curve-infill"),
+    (
+        "com.core.archimedean-chords-infill",
+        "archimedean-chords-infill",
+    ),
+    ("com.core.octagram-spiral-infill", "octagram-spiral-infill"),
+];
+
+fn surface_all_claims_held(holder: &str) -> slicer_ir::ResolvedConfig {
+    let mut resolved = slicer_ir::ResolvedConfig {
+        sparse_fill_holder: "rectilinear-infill".into(),
+        bridge_fill_holder: "rectilinear-infill".into(),
+        top_fill_holder: holder.into(),
+        bottom_fill_holder: holder.into(),
+        ..Default::default()
+    };
+    resolved.extensions.insert(
+        "internal_solid_fill_holder".to_string(),
+        ConfigValue::String(holder.to_string()),
+    );
+    resolved
+}
+
+#[test]
+fn ac11_surface_fillers_emit_exactly_their_claimed_roles() {
+    let all_claims = vec![
+        "claim:top-fill".to_string(),
+        "claim:bottom-fill".to_string(),
+        "claim:internal-solid-fill".to_string(),
+    ];
+    for (module_id, holder) in SURFACE_MODULES {
+        // Depth-0 exposed top and bottom plus the internal bucket: all three
+        // roles emit, none of sparse/bridge/internal-bridge.
+        let depth0 = dispatch_infill(
+            module_id,
+            all_claims.clone(),
+            surface_all_claims_held(holder),
+            cube_mesh(),
+            slice_with_multi_role_buckets(),
+            config(),
+            0.2,
+        )
+        .expect("depth-0 surface dispatch");
+        let counts = count_infill_roles(&depth0);
+        assert!(
+            counts.top > 0,
+            "{module_id}: depth-0 top emits TopSolidInfill"
+        );
+        assert!(
+            counts.bottom > 0,
+            "{module_id}: depth-0 bottom emits BottomSolidInfill"
+        );
+        assert!(
+            counts.internal_solid > 0,
+            "{module_id}: internal bucket emits InternalSolidInfill"
+        );
+        assert_eq!(counts.sparse, 0, "{module_id}: no SparseInfill");
+        assert_eq!(counts.bridge, 0, "{module_id}: no BridgeInfill");
+        assert_eq!(
+            counts.internal_bridge, 0,
+            "{module_id}: no InternalBridgeInfill"
+        );
+
+        // Deep top shell (`top_shell_index = 1`) emits InternalSolidInfill,
+        // not TopSolidInfill.
+        let deep = dispatch_infill(
+            module_id,
+            all_claims.clone(),
+            surface_all_claims_held(holder),
+            cube_mesh(),
+            slice_with_all_fill_buckets(),
+            config(),
+            0.2,
+        )
+        .expect("deep-shell surface dispatch");
+        let deep_counts = count_infill_roles(&deep);
+        assert_eq!(
+            deep_counts.top, 0,
+            "{module_id}: depth>=1 top_solid_fill must not emit TopSolidInfill"
+        );
+        assert!(
+            deep_counts.internal_solid > 0,
+            "{module_id}: depth>=1 top_solid_fill emits InternalSolidInfill"
+        );
+        assert!(
+            deep_counts.bottom > 0,
+            "{module_id}: depth-0 bottom still emits"
+        );
+
+        // Holding only claim:internal-solid-fill emits no top/bottom roles.
+        let mut only_internal = surface_all_claims_held("rectilinear-infill");
+        only_internal.top_fill_holder = "rectilinear-infill".into();
+        only_internal.bottom_fill_holder = "rectilinear-infill".into();
+        only_internal.extensions.insert(
+            "internal_solid_fill_holder".to_string(),
+            ConfigValue::String(holder.to_string()),
+        );
+        let internal_only = dispatch_infill(
+            module_id,
+            all_claims.clone(),
+            only_internal,
+            cube_mesh(),
+            slice_with_multi_role_buckets(),
+            config(),
+            0.2,
+        )
+        .expect("internal-only surface dispatch");
+        let internal_counts = count_infill_roles(&internal_only);
+        assert_eq!(
+            internal_counts.top, 0,
+            "{module_id}: internal-only must emit no TopSolidInfill"
+        );
+        assert_eq!(
+            internal_counts.bottom, 0,
+            "{module_id}: internal-only must emit no BottomSolidInfill"
+        );
+        assert!(
+            internal_counts.internal_solid > 0,
+            "{module_id}: internal-only still emits InternalSolidInfill"
+        );
     }
 }

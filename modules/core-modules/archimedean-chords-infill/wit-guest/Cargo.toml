@@ -1,0 +1,16 @@
+[package]
+name = "archimedean-chords-infill-guest"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+archimedean-chords-infill = { path = "..", default-features = false }
+
+[workspace]
+
+[features]
+default = []
+wasm-guest = ["archimedean-chords-infill/wasm-guest"]

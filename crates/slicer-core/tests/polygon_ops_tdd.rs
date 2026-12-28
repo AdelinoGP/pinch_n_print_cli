@@ -239,6 +239,26 @@ fn clip_polylines_line_fully_inside_returned_whole() {
     );
 }
 
+/// Packet 14 Step 1: partial clip identity. A three-point input whose middle
+/// vertex is strictly inside and both ends are outside returns a fragment
+/// containing that middle vertex bit-for-bit (no rounding, no reordering).
+/// Queue row #6's source-order matching depends on this identity.
+#[test]
+fn clip_polylines_partial_clip_preserves_interior_vertex_bit_for_bit() {
+    let clip = [square(0.0, 0.0, 10.0, 10.0)];
+    let middle = Point2::from_mm(5.0, 5.0);
+    let input = polyline(&[(-5.0, 5.0), (5.0, 5.0), (15.0, 5.0)]);
+
+    let result = clip_polylines(&[input], &clip);
+
+    assert_eq!(result.len(), 1, "one inside span expected");
+    assert!(
+        result[0].contains(&middle),
+        "middle vertex {middle:?} must survive bit-for-bit, got {:?}",
+        result[0]
+    );
+}
+
 /// AC-2: single boundary crossing → one polyline covering only the inside
 /// portion; crossing endpoint on the boundary within ±2 units.
 #[test]

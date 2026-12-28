@@ -931,3 +931,217 @@ fn ac12_crosshatch_alignment_composes_gates_and_negates() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Packet 14 AC-5: sparse_infill_smooth_factor on crosshatch
+// ---------------------------------------------------------------------------
+
+fn smooth_run(
+    expoly: &ExPolygon,
+    print_z: f32,
+    density: f64,
+    smooth: Option<f64>,
+) -> Vec<ExtrusionPath3D> {
+    install_bounds(expoly);
+    let mut builder = ConfigViewBuilder::new()
+        .float("sparse_infill_density", density * 100.0)
+        .float("infill_direction", 0.0)
+        .int("fill_multiline", 1)
+        .float("line_width", f64::from(LINE_WIDTH))
+        .float("nozzle_diameter", 0.4)
+        .float("initial_layer_line_width", 0.0)
+        .float("sparse_infill_line_width", 0.0);
+    if let Some(factor) = smooth {
+        builder = builder
+            .float("sparse_infill_smooth_factor", factor)
+            .float("resolution", 0.01);
+    }
+    let cfg = builder.build();
+    let module = CrossHatchInfill::from_config(&cfg).unwrap();
+    let mut region = SliceRegionViewBuilder::new()
+        .object_id("object")
+        .region_id(0)
+        .effective_layer_height(LAYER_HEIGHT)
+        .z(print_z)
+        .sparse_infill_area(vec![expoly.clone()])
+        .build();
+    region.set_held_claims(vec!["claim:sparse-fill".to_string()]);
+    region.set_config(cfg.clone());
+    let mut output = InfillOutputBuilder::new();
+    let paint = PaintRegionLayerView::new(0);
+    module
+        .run_infill(0, std::slice::from_ref(&region), &paint, &mut output, &cfg)
+        .unwrap();
+    MockHost::uninstall();
+    output.sparse_paths().to_vec()
+}
+
+fn point_segments_distance_units(p: Point2, poly: &[Point2]) -> f64 {
+    let mut best = f64::MAX;
+    for pair in poly.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let dx = (b.x - a.x) as f64;
+        let dy = (b.y - a.y) as f64;
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 == 0.0 {
+            0.0
+        } else {
+            (((p.x - a.x) as f64 * dx + (p.y - a.y) as f64 * dy) / len2).clamp(0.0, 1.0)
+        };
+        let qx = a.x as f64 + t * dx;
+        let qy = a.y as f64 + t * dy;
+        best = best.min(((p.x as f64 - qx).powi(2) + (p.y as f64 - qy).powi(2)).sqrt());
+    }
+    best
+}
+
+#[test]
+fn ac5_smooth_factor_zero_is_identity_and_50_rounds_transition_corners() {
+    let expoly = square_polygon(10.0, 10.0, 20.0);
+    let density = 0.2;
+    let ls = hand_ls_nm(density);
+    let repeat_ratio = hand_repeat_ratio(density);
+    let trans = ls as f64 * 0.4;
+    let repeat = ls as f64 * repeat_ratio;
+    // Transform layer: z_eff = repeat + 0.4 * trans.
+    let z_transform = hand_z_for_effective(repeat + 0.4 * trans, density);
+    let oracle = layer_oracle(z_transform, density);
+    assert!(!oracle.repeat_layer, "hand-derived transform layer");
+
+    // Factor 0 equals the pre-packet output (module config without the key).
+    let pre_packet = smooth_run(&expoly, z_transform, density, None);
+    let zero = smooth_run(&expoly, z_transform, density, Some(0.0));
+    let fifty = smooth_run(&expoly, z_transform, density, Some(50.0));
+    assert!(
+        !zero.is_empty(),
+        "population guard: transform layer emits paths"
+    );
+    assert_eq!(pre_packet.len(), zero.len());
+    for (a, b) in pre_packet.iter().zip(zero.iter()) {
+        assert_eq!(a.points.len(), b.points.len());
+        for (pa, pb) in a.points.iter().zip(b.points.iter()) {
+            assert_eq!((pa.x, pa.y, pa.width, pa.z), (pb.x, pb.y, pb.width, pb.z));
+        }
+    }
+
+    let zero_polys = to_polylines(&zero);
+    let fifty_polys = to_polylines(&fifty);
+    let zero_vertices: usize = zero_polys.iter().map(Vec::len).sum();
+    let fifty_vertices: usize = fifty_polys.iter().map(Vec::len).sum();
+    assert!(
+        fifty_vertices > zero_vertices,
+        "factor 50 must produce strictly more vertices ({fifty_vertices} vs {zero_vertices})"
+    );
+
+    // Factor-0 interior corner vertices must not survive at factor 50.
+    let eps = 1e-4_f64;
+    let mut corners: Vec<Point2> = Vec::new();
+    for poly in &zero_polys {
+        for window in poly.windows(3) {
+            let a = window[0];
+            let b = window[1];
+            let c = window[2];
+            let in_x = (b.x - a.x) as f64;
+            let in_y = (b.y - a.y) as f64;
+            let out_x = (c.x - b.x) as f64;
+            let out_y = (c.y - b.y) as f64;
+            let in_len = (in_x * in_x + in_y * in_y).sqrt();
+            let out_len = (out_x * out_x + out_y * out_y).sqrt();
+            if in_len == 0.0 || out_len == 0.0 {
+                continue;
+            }
+            let dot = (in_x * out_x + in_y * out_y) / (in_len * out_len);
+            let cross = ((in_x * out_y - in_y * out_x) / (in_len * out_len)).abs();
+            if cross >= eps && dot >= -0.9 {
+                corners.push(b);
+            }
+        }
+    }
+    assert!(
+        !corners.is_empty(),
+        "population guard: interior corners exist"
+    );
+    let fifty_set: BTreeSet<(i64, i64)> = fifty_polys
+        .iter()
+        .flat_map(|p| p.iter().map(|q| (q.x, q.y)))
+        .collect();
+    for corner in &corners {
+        assert!(
+            !fifty_set.contains(&(corner.x, corner.y)),
+            "corner vertex {corner:?} must be replaced by a curve at factor 50"
+        );
+    }
+
+    // Every new vertex stays within 0.25 * min(adjacent leg lengths) of the
+    // factor-0 path: compute the nearest factor-0 corner leg bound for each
+    // factor-50 vertex.
+    let mut max_allowed = 0.0_f64;
+    let mut corner_bounds: Vec<(Point2, f64)> = Vec::new();
+    for poly in &zero_polys {
+        for window in poly.windows(3) {
+            let a = window[0];
+            let b = window[1];
+            let c = window[2];
+            let in_len = (((b.x - a.x) as f64).powi(2) + ((b.y - a.y) as f64).powi(2)).sqrt();
+            let out_len = (((c.x - b.x) as f64).powi(2) + ((c.y - b.y) as f64).powi(2)).sqrt();
+            corner_bounds.push((b, 0.25 * in_len.min(out_len)));
+        }
+    }
+    for poly in &fifty_polys {
+        for p in poly {
+            let nearest_dist = zero_polys
+                .iter()
+                .map(|z| point_segments_distance_units(*p, z))
+                .fold(f64::MAX, f64::min);
+            let (_, bound) = corner_bounds
+                .iter()
+                .min_by(|(a, _), (b, _)| {
+                    let da = ((a.x - p.x) as f64).powi(2) + ((a.y - p.y) as f64).powi(2);
+                    let db = ((b.x - p.x) as f64).powi(2) + ((b.y - p.y) as f64).powi(2);
+                    da.partial_cmp(&db).unwrap()
+                })
+                .expect("corner bounds");
+            max_allowed = max_allowed.max(*bound);
+            assert!(
+                nearest_dist <= bound + 2.0,
+                "vertex {p:?} is {nearest_dist} units from the factor-0 path (allowed {bound})"
+            );
+        }
+    }
+    assert!(max_allowed > 0.0);
+
+    // Every vertex lies inside the -0.5*s inset region (+1 unit).
+    let inset = offset_with_miter_limit(
+        std::slice::from_ref(&expoly),
+        -0.5 * s_flow_mm(),
+        OffsetJoinType::Miter,
+        3.0,
+        0.0,
+    );
+    for poly in &fifty_polys {
+        for &p in poly {
+            assert!(
+                point_in_expolygon(p, &inset[0]) || near_expolygon_boundary(p, &inset[0], 1),
+                "vertex {p:?} outside the inset region"
+            );
+        }
+    }
+
+    // Repeat layer: straight lines unchanged at factor 0 and 100.
+    let z_repeat = hand_z_for_effective((trans + repeat) + repeat / 2.0, density);
+    assert!(layer_oracle(z_repeat, density).repeat_layer);
+    let repeat_zero = smooth_run(&expoly, z_repeat, density, Some(0.0));
+    let repeat_100 = smooth_run(&expoly, z_repeat, density, Some(100.0));
+    assert!(
+        !repeat_zero.is_empty(),
+        "population guard: repeat layer emits paths"
+    );
+    assert_eq!(repeat_zero.len(), repeat_100.len());
+    for (a, b) in repeat_zero.iter().zip(repeat_100.iter()) {
+        assert_eq!(a.points.len(), b.points.len());
+        for (pa, pb) in a.points.iter().zip(b.points.iter()) {
+            assert_eq!((pa.x, pa.y), (pb.x, pb.y));
+        }
+    }
+}

@@ -18,6 +18,12 @@ traditional-support-planner = { path = "../../modules/core-modules/traditional-s
 fuzzy-skin = { path = "../../modules/core-modules/fuzzy-skin", optional = true }
 gyroid-infill = { path = "../../modules/core-modules/gyroid-infill", optional = true }
 monotonic-infill = { path = "../../modules/core-modules/monotonic-infill", optional = true }
+monotonicline-infill = { path = "../../modules/core-modules/monotonicline-infill", optional = true }
+alignedrectilinear-infill = { path = "../../modules/core-modules/alignedrectilinear-infill", optional = true }
+concentric-infill = { path = "../../modules/core-modules/concentric-infill", optional = true }
+hilbert-curve-infill = { path = "../../modules/core-modules/hilbert-curve-infill", optional = true }
+archimedean-chords-infill = { path = "../../modules/core-modules/archimedean-chords-infill", optional = true }
+octagram-spiral-infill = { path = "../../modules/core-modules/octagram-spiral-infill", optional = true }
 crosshatch-infill = { path = "../../modules/core-modules/crosshatch-infill", optional = true }
 lateral-lattice-infill = { path = "../../modules/core-modules/lateral-lattice-infill", optional = true }
 lateral-honeycomb-infill = { path = "../../modules/core-modules/lateral-honeycomb-infill", optional = true }
@@ -67,6 +73,12 @@ integrated-all = [
     "locked-zag-infill",
     "machine-gcode-emit",
     "monotonic-infill",
+    "monotonicline-infill",
+    "alignedrectilinear-infill",
+    "concentric-infill",
+    "hilbert-curve-infill",
+    "archimedean-chords-infill",
+    "octagram-spiral-infill",
     "overhang-classifier-default",
     "part-cooling",
     "path-optimization-default",
@@ -95,6 +107,12 @@ traditional-support-planner = ["dep:traditional-support-planner"]
 fuzzy-skin = ["dep:fuzzy-skin"]
 gyroid-infill = ["dep:gyroid-infill"]
 monotonic-infill = ["dep:monotonic-infill"]
+monotonicline-infill = ["dep:monotonicline-infill"]
+alignedrectilinear-infill = ["dep:alignedrectilinear-infill"]
+concentric-infill = ["dep:concentric-infill"]
+hilbert-curve-infill = ["dep:hilbert-curve-infill"]
+archimedean-chords-infill = ["dep:archimedean-chords-infill"]
+octagram-spiral-infill = ["dep:octagram-spiral-infill"]
 crosshatch-infill = ["dep:crosshatch-infill"]
 lateral-lattice-infill = ["dep:lateral-lattice-infill"]
 lateral-honeycomb-infill = ["dep:lateral-honeycomb-infill"]

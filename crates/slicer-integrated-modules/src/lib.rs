@@ -1,6 +1,12 @@
 use slicer_scheduler::IntegratedModuleRegistration;
 use slicer_sdk::native::NativeStageEntry;
 
+#[cfg(feature = "alignedrectilinear-infill")]
+use alignedrectilinear_infill::AlignedRectilinearInfill;
+#[cfg(feature = "archimedean-chords-infill")]
+use archimedean_chords_infill::ArchimedeanChordsInfill;
+#[cfg(feature = "concentric-infill")]
+use concentric_infill::ConcentricInfill;
 #[cfg(feature = "crosshatch-infill")]
 use crosshatch_infill::CrossHatchInfill;
 #[cfg(feature = "fan-mover")]
@@ -9,6 +15,8 @@ use fan_mover::FanMover;
 use fuzzy_skin::FuzzySkinModule;
 #[cfg(feature = "gyroid-infill")]
 use gyroid_infill::GyroidInfill;
+#[cfg(feature = "hilbert-curve-infill")]
+use hilbert_curve_infill::HilbertCurveInfill;
 #[cfg(feature = "infill-linker")]
 use infill_linker::InfillLinker;
 #[cfg(feature = "lateral-honeycomb-infill")]
@@ -25,6 +33,10 @@ use locked_zag_infill::LockedZagInfill;
 use machine_gcode_emit::MachineGcodeEmit;
 #[cfg(feature = "monotonic-infill")]
 use monotonic_infill::MonotonicInfill;
+#[cfg(feature = "monotonicline-infill")]
+use monotonicline_infill::MonotoniclineInfill;
+#[cfg(feature = "octagram-spiral-infill")]
+use octagram_spiral_infill::OctagramSpiralInfill;
 #[cfg(feature = "overhang-classifier-default")]
 use overhang_classifier_default::OverhangClassifierDefault;
 #[cfg(feature = "part-cooling")]
@@ -110,6 +122,36 @@ manifest_const!(
     MONOTONIC_INFILL_MANIFEST,
     "monotonic-infill",
     "../../../modules/core-modules/monotonic-infill/monotonic-infill.toml"
+);
+manifest_const!(
+    MONOTONICLINEINFILL_MANIFEST,
+    "monotonicline-infill",
+    "../../../modules/core-modules/monotonicline-infill/monotonicline-infill.toml"
+);
+manifest_const!(
+    ALIGNEDRECTILINEARINFILL_MANIFEST,
+    "alignedrectilinear-infill",
+    "../../../modules/core-modules/alignedrectilinear-infill/alignedrectilinear-infill.toml"
+);
+manifest_const!(
+    CONCENTRICINFILL_MANIFEST,
+    "concentric-infill",
+    "../../../modules/core-modules/concentric-infill/concentric-infill.toml"
+);
+manifest_const!(
+    HILBERTCURVEINFILL_MANIFEST,
+    "hilbert-curve-infill",
+    "../../../modules/core-modules/hilbert-curve-infill/hilbert-curve-infill.toml"
+);
+manifest_const!(
+    ARCHIMEDEANCHORDSINFILL_MANIFEST,
+    "archimedean-chords-infill",
+    "../../../modules/core-modules/archimedean-chords-infill/archimedean-chords-infill.toml"
+);
+manifest_const!(
+    OCTAGRAMSPIRALINFILL_MANIFEST,
+    "octagram-spiral-infill",
+    "../../../modules/core-modules/octagram-spiral-infill/octagram-spiral-infill.toml"
 );
 manifest_const!(
     LATERAL_LATTICE_INFILL_MANIFEST,
@@ -343,6 +385,48 @@ integrated_registry!(
         MonotonicInfill,
         "com.core.monotonic-infill",
         "integrated://monotonic-infill"
+    ),
+    (
+        "monotonicline-infill",
+        MONOTONICLINEINFILL_MANIFEST,
+        MonotoniclineInfill,
+        "com.core.monotonicline-infill",
+        "integrated://monotonicline-infill"
+    ),
+    (
+        "alignedrectilinear-infill",
+        ALIGNEDRECTILINEARINFILL_MANIFEST,
+        AlignedRectilinearInfill,
+        "com.core.alignedrectilinear-infill",
+        "integrated://alignedrectilinear-infill"
+    ),
+    (
+        "concentric-infill",
+        CONCENTRICINFILL_MANIFEST,
+        ConcentricInfill,
+        "com.core.concentric-infill",
+        "integrated://concentric-infill"
+    ),
+    (
+        "hilbert-curve-infill",
+        HILBERTCURVEINFILL_MANIFEST,
+        HilbertCurveInfill,
+        "com.core.hilbert-curve-infill",
+        "integrated://hilbert-curve-infill"
+    ),
+    (
+        "archimedean-chords-infill",
+        ARCHIMEDEANCHORDSINFILL_MANIFEST,
+        ArchimedeanChordsInfill,
+        "com.core.archimedean-chords-infill",
+        "integrated://archimedean-chords-infill"
+    ),
+    (
+        "octagram-spiral-infill",
+        OCTAGRAMSPIRALINFILL_MANIFEST,
+        OctagramSpiralInfill,
+        "com.core.octagram-spiral-infill",
+        "integrated://octagram-spiral-infill"
     ),
     (
         "lateral-lattice-infill",
@@ -615,6 +699,12 @@ mod classic_perimeters_tests {
     not(feature = "gyroid-infill"),
     not(feature = "crosshatch-infill"),
     not(feature = "monotonic-infill"),
+    not(feature = "monotonicline-infill"),
+    not(feature = "alignedrectilinear-infill"),
+    not(feature = "concentric-infill"),
+    not(feature = "hilbert-curve-infill"),
+    not(feature = "archimedean-chords-infill"),
+    not(feature = "octagram-spiral-infill"),
     not(feature = "lateral-lattice-infill"),
     not(feature = "lateral-honeycomb-infill"),
     not(feature = "locked-zag-infill"),
@@ -657,6 +747,12 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "gyroid-infill"),
     not(feature = "crosshatch-infill"),
     not(feature = "monotonic-infill"),
+    not(feature = "monotonicline-infill"),
+    not(feature = "alignedrectilinear-infill"),
+    not(feature = "concentric-infill"),
+    not(feature = "hilbert-curve-infill"),
+    not(feature = "archimedean-chords-infill"),
+    not(feature = "octagram-spiral-infill"),
     not(feature = "lateral-lattice-infill"),
     not(feature = "lateral-honeycomb-infill"),
     not(feature = "locked-zag-infill"),
@@ -750,6 +846,12 @@ mod hybrid_pilot_tests {
     feature = "gyroid-infill",
     feature = "crosshatch-infill",
     feature = "monotonic-infill",
+    feature = "monotonicline-infill",
+    feature = "alignedrectilinear-infill",
+    feature = "concentric-infill",
+    feature = "hilbert-curve-infill",
+    feature = "archimedean-chords-infill",
+    feature = "octagram-spiral-infill",
     feature = "lateral-lattice-infill",
     feature = "lateral-honeycomb-infill",
     feature = "locked-zag-infill",
@@ -938,8 +1040,8 @@ mod full_coverage_tests {
         let unique: BTreeSet<_> = dependency_features.iter().collect();
         assert_eq!(unique.len(), dependency_features.len());
         // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
-        // + Packet 13 (3) = 34.
-        assert_eq!(dependency_features.len(), 34);
+        // + Packet 13 (3) + Packet 14 (6) = 40.
+        assert_eq!(dependency_features.len(), 40);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

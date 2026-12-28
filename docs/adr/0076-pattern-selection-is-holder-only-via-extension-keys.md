@@ -88,3 +88,27 @@ configuration could express canonical's three independent solid axes. Deep top
 shells and the converted-island bucket now follow
 `internal_solid_fill_holder`; exposed surfaces keep `top_fill_holder` /
 `bottom_fill_holder`.
+
+## Addendum — amendment to Decision 1: pattern axes versus holder parameters
+
+Decision 1's prohibition reads on **pattern-axis** keys — the ones whose
+values name a fill algorithm (`sparse_infill_pattern`,
+`top_surface_pattern`, `bottom_surface_pattern`,
+`internal_solid_infill_pattern`, the support and fuzzy-skin pattern keys).
+Packet 14's surface work stays inside that prohibition: the surface axis ships
+as holders for eight of canonical's nine values (`rectilinear-infill`,
+`monotonic-infill`, and the six packet-14 surface fillers), with
+`spiralinset` on [ticket 258](../specs/orca-feature-gap/issues/258-spiral-inset-surface-holder.md),
+and no surface pattern key is declared, aliased or reject-listed.
+
+`center_of_surface_pattern` is **not** a pattern axis, so declaring it does not
+breach Decision 1. It selects an **origin mode** — which bounding box a
+plane-path generator is centred on — inside one module family, not which
+algorithm runs. Its values name origins (`each_surface` / `each_model` /
+`each_assembly`), not patterns, and it is a parameter of a holder's behaviour
+exactly like the already-declared `resolution` (`classic-perimeters.toml`) or
+packet 12's `solid_infill_direction`, neither of which selects a fill
+algorithm. This is a clarification of Decision 1's scope, not an exception to
+it. The boundary a future reader can apply: a key is a pattern axis iff its
+value selects which fill algorithm a role runs; a key that tunes a single
+algorithm's geometry is not.

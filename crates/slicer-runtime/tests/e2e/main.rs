@@ -40,6 +40,7 @@ mod slice_end_to_end_tdd;
 mod slicer_report_html_tdd;
 mod slicing_precision_integration_tdd;
 mod slicing_promotion_e2e_dispatch_regression_tdd;
+mod surface_filler_holders_tdd;
 mod threemf_fixture_e2e_tdd;
 mod threemf_subtypes_synthetic_e2e_tdd;
 mod typed_modifier_kind_tdd;

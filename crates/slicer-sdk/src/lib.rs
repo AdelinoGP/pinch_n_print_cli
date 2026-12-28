@@ -29,6 +29,7 @@ extern crate self as slicer_sdk;
 
 pub mod belt_floor;
 pub mod builders;
+pub mod concentric_internal;
 pub mod config_predicates;
 pub mod config_resolution;
 pub mod contour_resolution;

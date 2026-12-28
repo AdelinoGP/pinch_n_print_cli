@@ -56,6 +56,10 @@ pub struct CrossHatchInfill {
     align_infill_direction_to_model: bool,
     /// Host-published per-object model rotation in degrees.
     model_rotation_deg: f32,
+    /// Sparse infill corner smoothing fraction (`sparse_infill_smooth_factor` / 100).
+    smooth_factor: f32,
+    /// `resolution` in mm (already clamped to the canonical 0.001 mm floor).
+    resolution_mm: f32,
 }
 
 fn width_value(config: &ConfigView, key: &str) -> f32 {
@@ -263,6 +267,19 @@ impl LayerModule for CrossHatchInfill {
                 .get_float("model_rotation_deg")
                 .map(|value| value as f32)
                 .unwrap_or(0.0),
+            smooth_factor: if config.get("sparse_infill_smooth_factor").is_some() {
+                (config.require_abs_value("sparse_infill_smooth_factor", 100.0)? * 0.01) as f32
+            } else {
+                0.0
+            },
+            resolution_mm: {
+                let resolution = config.get_float("resolution").unwrap_or(0.01) as f32;
+                if resolution.is_finite() {
+                    resolution.max(slicer_sdk::contour_resolution::RESOLUTION_FLOOR_MM)
+                } else {
+                    slicer_sdk::contour_resolution::DEFAULT_RESOLUTION_MM
+                }
+            },
         })
     }
 
@@ -419,13 +436,40 @@ impl LayerModule for CrossHatchInfill {
                 let height = max_y - bb_min_y;
 
                 let local = generate_infill_layers(z_nm, repeat_ratio, ls, width, height);
-                // Shift by bb.min, rotate back about the centre, translate to
-                // world, and convert to port units only at emission.
-                let mut world_polylines: Vec<Vec<Point2>> = Vec::with_capacity(local.len());
-                for poly in &local {
+                // Shift by bb.min at canonical 1 nm scale, then round the
+                // corners of the transition layers (canonical
+                // `FillCrossHatch::_fill_surface_single` calls
+                // `smooth_polylines_corners` here; repeat layers are straight
+                // and stay unchanged).
+                let mut nm_polylines: Vec<Vec<Point2>> = local
+                    .iter()
+                    .map(|poly| {
+                        poly.iter()
+                            .map(|&(x, y)| Point2 {
+                                x: x + bb_min_x,
+                                y: y + bb_min_y,
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let smooth_factor = slicer_sdk::config_resolution::resolve_percent_float(
+                    region,
+                    "sparse_infill_smooth_factor",
+                    self.smooth_factor,
+                );
+                slicer_core::corner_smoothing::smooth_polylines_corners(
+                    &mut nm_polylines,
+                    f64::from(smooth_factor),
+                    f64::from(self.resolution_mm) * NM_PER_MM,
+                    0.0,
+                );
+                // Rotate back about the centre, translate to world, and convert
+                // to port units only at emission.
+                let mut world_polylines: Vec<Vec<Point2>> = Vec::with_capacity(nm_polylines.len());
+                for poly in &nm_polylines {
                     let mut pts = Vec::with_capacity(poly.len());
-                    for &(x, y) in poly.iter() {
-                        let shifted = (x + bb_min_x, y + bb_min_y);
+                    for p in poly {
+                        let shifted = (p.x, p.y);
                         let back = rotate_nm(shifted, cos_a, sin_a);
                         let world = (back.0 + center_nm.0, back.1 + center_nm.1);
                         pts.push(Point2 {

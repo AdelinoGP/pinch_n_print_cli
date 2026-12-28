@@ -1,0 +1,105 @@
+[module]
+id           = "com.core.alignedrectilinear-infill"
+version      = "0.1.0"
+display-name = "Aligned Rectilinear Infill"
+description  = "Aligned rectilinear solid infill holder (canonical FillAlignedRectilinear)"
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "Layer::Infill"
+
+[ir-access]
+reads  = ["SliceIR"]
+writes = ["InfillIR"]
+
+[claims]
+# ADR-0076: this canonical pattern is a legal value for the top, bottom and
+# internal-solid pattern axes, so this holder declares all three.
+holds = [
+    "claim:top-fill",
+    "claim:bottom-fill",
+    "claim:internal-solid-fill",
+]
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema]
+
+[config.schema.line_width]
+type    = "float"
+min     = 0.0
+max     = 2.0
+display = "Line Width"
+group   = "Infill"
+
+[config.schema.nozzle_diameter]
+type    = "float"
+vector_scope = "extruder"
+default = 0.4
+min     = 0.1
+max     = 2.0
+unit    = "mm"
+display = "Nozzle diameter"
+group   = "Infill"
+# ADR-0069: tool-capable — statable at tool scope, denied at every narrower scope.
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.initial_layer_line_width]
+# Host key: omit `default` (the host channel owns it; S9).
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+min     = 0.0
+max     = 2.0
+display = "Initial Layer Line Width"
+group   = "Infill"
+
+[config.schema.internal_solid_infill_line_width]
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+default = 0.0
+min     = 0.0
+max     = 2.0
+display = "Internal Solid Infill Line Width"
+group   = "Infill"
+
+[config.schema.top_surface_line_width]
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+default = 0.0
+min     = 0.0
+max     = 2.0
+display = "Top Surface Line Width"
+group   = "Infill"
+
+[config.schema.solid_infill_direction]
+type    = "float"
+default = 45.0
+min     = 0.0
+max     = 360.0
+display = "Solid Infill Direction"
+group   = "Infill"
+description = "Base angle of solid infill; canonical group_fills passes it to calculate_infill_rotation_angle for every non-sparse surface."
+
+[config.schema.align_infill_direction_to_model]
+type        = "bool"
+display     = "Align directions to model"
+group       = "Infill"
+description = "Rotate this pattern's fill angle by the object's model rotation (canonical Layer::make_fills params.angle += align_offset)."
+
+[config.schema.model_rotation_deg]
+type        = "float"
+unit        = "deg"
+display     = "Model rotation"
+group       = "Infill"
+description = "Host-published per-object model rotation in degrees, added to the fill angle when align_infill_direction_to_model is on (canonical Layer::make_fills params.angle += align_offset)."
+
+[hints]
+estimated-ms-per-layer = 10
+layer-parallel-safe    = true

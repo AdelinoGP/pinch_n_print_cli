@@ -21,6 +21,10 @@ pub mod algos;
 pub mod arachne;
 /// Arachne bead-width distribution strategies (M2 Arachne port, packet 111 step 1).
 pub mod beading;
+/// Corner smoothing for infill paths (canonical `CornerSmoother`).
+///
+/// Deliberately NOT gated behind `host-algos`: guest WASM modules call it.
+pub mod corner_smoothing;
 pub mod fill_honeycomb;
 /// Ungated solid line-placement kernel (canonical `fill_surface_by_lines`).
 pub mod fill_lines;
@@ -31,6 +35,10 @@ pub mod medial_axis;
 pub mod paint_policy;
 pub mod perimeter_spatial;
 pub mod perimeter_utils;
+/// Plane-path infill kernels (Archimedean chords, Hilbert curve, octagram spiral).
+///
+/// Deliberately NOT gated behind `host-algos`: guest WASM modules call it.
+pub mod plane_path;
 pub mod polygon_ops;
 mod polygon_ops_spatial_union;
 pub mod polygon_tree;
@@ -39,6 +47,10 @@ pub mod polygon_tree;
 /// Deliberately NOT gated behind `host-algos` — it must compile for the wasm32
 /// guests, which is where the guest-side sink (installed by `slicer-sdk`) runs.
 pub mod profile;
+/// Shortest-path ordering of point chains (canonical `chain_points`).
+///
+/// Deliberately NOT gated behind `host-algos`: guest WASM modules call it.
+pub mod shortest_path;
 #[cfg(feature = "host-algos")]
 pub mod skeletal_trapezoidation;
 /// Outward-only concave-corner smoothing (canonical `smooth_outward`).
@@ -52,6 +64,11 @@ pub mod support_loops;
 pub mod support_regularize;
 pub mod top_surface_split;
 pub mod triangle_mesh_slicer;
+/// Per-point-width variable-width path primitives (canonical `VariableWidth`,
+/// `Polyline::clip_end`, `Arachne::to_thick_polyline`).
+///
+/// Deliberately NOT gated behind `host-algos`: guest WASM modules call it.
+pub mod variable_width;
 #[cfg(feature = "host-algos")]
 pub mod voronoi;
 

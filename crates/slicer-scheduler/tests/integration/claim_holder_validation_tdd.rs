@@ -185,3 +185,41 @@ fn full_and_short_holder_names_still_match_declared_claims() {
 
     assert!(validate_configured_claim_holders(&modules, &configured).is_empty());
 }
+
+// ── Packet 14 AC-N1 ──────────────────────────────────────────────────────
+
+#[test]
+fn ac_n1_surface_filler_holder_validation() {
+    let modules = vec![
+        module(
+            "com.core.concentric-infill",
+            &[
+                "claim:top-fill",
+                "claim:bottom-fill",
+                "claim:internal-solid-fill",
+            ],
+        ),
+        module("com.core.rectilinear-infill", &["claim:top-fill"]),
+        module("com.core.monotonic-infill", &["claim:top-fill"]),
+    ];
+    let errors =
+        validate_configured_claim_holders(&modules, &[("claim:top-fill", "spiralinset-infill")]);
+    assert!(
+        errors.iter().any(|error| matches!(
+            error,
+            SchedulerError::UnmatchedClaimHolder { claim, holder, .. }
+                if claim == "claim:top-fill" && holder == "spiralinset-infill"
+        )),
+        "top_fill_holder = spiralinset-infill must fail with UnmatchedClaimHolder: {errors:?}"
+    );
+    let errors =
+        validate_configured_claim_holders(&modules, &[("claim:sparse-fill", "concentric-infill")]);
+    assert!(
+        errors.iter().any(|error| matches!(
+            error,
+            SchedulerError::ClaimHolderDoesNotDeclareClaim { claim, holder, .. }
+                if claim == "claim:sparse-fill" && holder == "concentric-infill"
+        )),
+        "sparse_fill_holder = concentric-infill must fail with ClaimHolderDoesNotDeclareClaim: {errors:?}"
+    );
+}

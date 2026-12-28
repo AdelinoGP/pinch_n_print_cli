@@ -183,7 +183,6 @@ pub const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     ("xy_hole_compensation", "0"),
     ("xy_contour_compensation", "0"),
     ("elefant_foot_compensation", "0"),
-    ("seam_gap", "10%"),
     ("wipe_on_loops", "0"),
     ("reduce_infill_retraction", "0"),
     ("interface_shells", "0"),
