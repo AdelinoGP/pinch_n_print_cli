@@ -76,6 +76,7 @@ integrated-wave-overhangs = ["slicer-integrated-modules/wave-overhangs"]
 integrated-raft-default = ["slicer-integrated-modules/raft-default"]
 integrated-z-anti-aliasing = ["slicer-integrated-modules/z-anti-aliasing"]
 integrated-conical-overhang = ["slicer-integrated-modules/conical-overhang"]
+integrated-polyhole = ["slicer-integrated-modules/polyhole"]
 
 [dependencies]
 ctrlc = "3"

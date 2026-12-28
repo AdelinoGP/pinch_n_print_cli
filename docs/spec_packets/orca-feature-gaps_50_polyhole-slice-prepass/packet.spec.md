@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_50_polyhole-slice-prepass
-status: draft
+status: implemented
 legacy_id: 304-polyhole-slice-prepass (P87)
 backlog_source: docs/specs/orca-feature-gap/issues/94-author-packet-p87-quality-precision-new-polyhole.md
 reauthored_by: docs/specs/orca-feature-gap/issues/217-reauthor-shell-prepass-and-slice-compensation.md
@@ -139,3 +139,72 @@ Run every `cargo test` with `mkdir -p target && <cmd>` and assert non-zero passe
 ## Open questions
 
 None blocking authoring. At `/swarm` closure, run the Rule 8 live differential against `orca-slicer.exe` (see `implementation-plan.md`).
+
+## Implementation closure record (2026-12-28)
+
+### Files changed
+
+- Ungated kernel: `crates/slicer-core/src/algos/polyhole.rs` (AGPLv3 porting header; `create_polyholes`, `transform_holes_to_polyholes`, `PolyholeLayer`, `PolyholeRegion`, `PolyholeParams`, `PolyholeThreshold`, `PolyholeUpdate`), exported ungated from `crates/slicer-core/src/algos/mod.rs`; kernel tests `crates/slicer-core/tests/algo_polyhole_tdd.rs`.
+- Core WASM module: `modules/core-modules/polyhole/{Cargo.toml,polyhole.toml,src/lib.rs,wit-guest/Cargo.toml,wit-guest/Cargo.lock,wit-guest/src/lib.rs,tests/slicer_module_binding_tdd.rs}` — `com.core.polyhole`, stage `PrePass::SliceTransform`, `priority = 300`, `compatibility.after = ["com.core.slice-compensation"]`, empty `holds`/`requires`, `reads`/`writes = ["SliceIR"]`; manifest declares the four polyhole keys (`hole_to_polyhole`, `hole_to_polyhole_threshold`, `hole_to_polyhole_twisted`, `hole_to_polyhole_max_edges`) plus the supporting `nozzle_diameter` key; emits `set_polygons` and, when the region carries a changed reference footprint, `set_uncompensated_polygons`.
+- Wiring: root `Cargo.toml`; `crates/slicer-integrated-modules/{Cargo.toml,src/lib.rs}` (43rd integrated module, `integrated-all`, roster-count test updated); `crates/slicer-runtime/Cargo.toml` (feature + dev-dependency); `crates/pnp-cli/Cargo.toml` (`integrated-polyhole`); `crates/pnp-cli/tests/frontend_contract_tdd.rs` catalog count 42 → 43; `crates/slicer-scheduler/tests/integration/manifest_ingestion_tdd.rs` 42 → 43.
+- Dual-footprint transport fix: `crates/slicer-wasm-host/src/marshal/in_.rs` `project_slice_postprocess_view` and `crates/slicer-wasm-host/src/marshal/native.rs` `build_native_prepass_request` now project `SlicedRegion.uncompensated_polygons` instead of the stale `None` placeholder, so both WASM and native `SliceTransform` legs receive the reference footprint.
+- Padding/registry (S4): `crates/slicer-gcode/src/compat/orca.rs` deleted the two Packet-50 padding twins `("hole_to_polyhole", "0")` and `("hole_to_polyhole_twisted", "1")`, and also removed the pre-existing stale `ironing_enabled` row from `ORCA_CONFIG_REJECTED_KEYS` plus the stale `ironing_type` / `ironing_inset` padding shadows of live top-surface-ironing registry keys so the padding/registry disjointness canary passes; `crates/slicer-gcode/src/serialize.rs` fixture `.take(48)` → `.take(52)`.
+- Tests: `crates/slicer-runtime/tests/executor/polyhole_tdd.rs` (+ `mod` in `crates/slicer-runtime/tests/executor/main.rs`) covering AC-5 `polyhole_updates_uncompensated_footprint` and AC-6 `polyhole_per_region_and_ordering`.
+- Docs: `docs/15_config_keys_reference.md` regenerated via `cargo xtask gen-config-docs` (667 module keys, 167 host keys, 33 deviations); `docs/DEVIATION_LOG.md` DEV-241; `docs/specs/orca-feature-gap/issues/{04-asset-tier-assignment,05-asset-packet-list}.md` P87 owner updated to `com.core.polyhole` (`PrePass::SliceTransform`).
+
+### Verification gates
+
+| Gate | Result |
+|---|---|
+| `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` | pass (exit 0; `polyhole.wasm` discovered and fresh) |
+| `cargo xtask gen-config-docs && cargo xtask gen-config-docs --check` | pass (exit 0; 667 module keys, 167 host keys, 33 deviations) |
+| `cargo build --workspace` | pass (exit 0) |
+| `cargo check --workspace --all-targets` | pass (exit 0) |
+| `cargo check --target wasm32-unknown-unknown -p pnp-wasm` | pass (exit 0) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | pass (exit 0) |
+| `cargo xtask check-literals` | pass (0 violations) |
+| `cargo xtask check-test-quality` | pass (0 findings) |
+| `cargo xtask check-fmt` | pass (93 packages clean) |
+| `cargo test -p slicer-core --test algo_polyhole_tdd` | pass (10 passed; bare run proves kernel is ungated) |
+| `cargo test -p polyhole` | pass (5 passed; doc-tests 0) |
+| `cargo test -p slicer-runtime --test executor -- polyhole` | pass (2 passed) |
+| `cargo test -p slicer-scheduler --test scheduler_contract -- soft_ordering` | pass (7 passed) |
+| `cargo test -p slicer-scheduler --test scheduler_integration -- core_modules_directory_is_discoverable_and_all_load` | pass (1 passed; discovers 43 core modules) |
+| `cargo test -p slicer-gcode --lib padding` | pass (4 passed) |
+| `cargo test -p slicer-runtime --test e2e -- wedge_per_region_config_delivery_structural_canary` | pass (1 passed; padding/registry disjointness canary; the literal `padding` filter in AC-1 matches 0 tests in this tree) |
+| `cargo test -p slicer-runtime --test e2e -- slice_end_to_end` | pass (34 passed) |
+| `cargo test -p pnp-cli --test frontend_contract_tdd -- config_schema_reports_1_6_0` | pass (1 passed; 43 integrated modules) |
+
+### Rule 8 live differential
+
+- **Port:** `pnp_cli 0.1.0` (`target/debug/pnp_cli.exe`, built from this branch); `slice --model <model> --config <cfg.json> --module-dir modules/core-modules --no-default-module-paths --no-progress-events --output <out.gcode>`.
+- **Oracle:** installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`, header `; generated by OrcaSlicer 2.5.1 on 2026-12-28`; presets from `D:\slicerProject\pinch_n_print_cli\target\orca-vendor` (machine `BBL/machine/Bambu Lab X1 Carbon 0.4 nozzle.json`, process `BBL/process/0.20mm Standard @BBL X1C.json`, filament `BBL/filament/Bambu PLA Basic @BBL X1C.json`).
+- **Synthetic models (`target/scratch/orca-diff-50/`, transient, not committed):** `block_holes.3mf` (20 × 20 × 2 mm block with a 6 mm-diameter circular through-hole and a 6 mm square through-hole), `block_jitter.3mf` (same with 0.05 mm peak-to-peak radial jitter on the circular hole), `block_pocket.3mf` (20 × 20 × 2 mm block with a 1-layer blind circular pocket at Z = 0..0.2 mm), `plate_circular_holes.3mf` (40 × 40 × 2 mm plate with four 6 mm-diameter circular through-holes, used for the review G-code).
+- **Orca base CLI overrides:** `--slice 0 --arrange 0 --layer-height 0.2 --initial-layer-print-height 0.2 --line-width 0.42 --initial-layer-line-width 0.42 --outer-wall-line-width 0.42 --inner-wall-line-width 0.42 --wall-loops 2 --top-shell-layers 2 --bottom-shell-layers 2 --skirt-loops 0 --brim-width 0 --enable-support=0 --enable-prime-tower=0 --elefant-foot-compensation=0` (C5 overrides to 0.2); per-case flags `--hole-to-polyhole`, `--hole-to-polyhole-twisted`, `--hole-to-polyhole-max-edges`, `--hole-to-polyhole-threshold`. Port JSON mirrors the same base (`hole_to_polyhole*` camel/snake keys as declared; no `elefant_foot_compensation` because packet 49 is not landed on this branch).
+- **Metric extraction:** `target/scratch/orca-diff-50/analyze_gcode.py` parses wall-feature extrusion loops per layer, locates the block center translation-invariantly from the layer bounds, and reports circular-hole corner count / outer-loop max segment / max radius plus the square-hole loop; raw runs under `target/scratch/orca-diff-50/{orca,port}_C*/plate_1.gcode`.
+
+| Case | Override / model | OrcaSlicer 2.5.1 measured | Port measured | Verdict |
+|---|---|---|---|---|
+| C1 default | block holes, `hole_to_polyhole = 0` | circle: 32 corners, max segment 0.713 mm, rmax 3.633 mm; square: 4 corners, max segment 7.26 mm (unchanged) | circle: 32 corners, max segment 0.708 mm, rmax 3.590 mm; square: max segment 6.181 mm constant (seam-split analyzer counts 8 corners; shape unchanged) | Match — circular holes remain circular; constant toolpath-offset difference is pre-existing |
+| C2 enabled, untwisted | block holes, `hole_to_polyhole = 1`, `twisted = 0`, `max_edges = 50` | circle: 12 corners at 0/30°, max segment 1.946 mm, rmax 3.758 mm (ratio 1.035 = 1/cos 15°); square unchanged | circle: 12 corners at 0/30°, max segment 1.923 mm, rmax 3.714 mm (ratio 1.035); square max segment 6.181 mm unchanged | Match — circular hole converts to canonical 12-gon; square hole stays square |
+| C3 enabled, twisted | block holes, `hole_to_polyhole = 1`, `twisted = 1`, `max_edges = 50` | layer 1–5 first-corner phase: 12°, 24°, 6°, 18°, 0° (layer 5 = 0°) | layer 1–5 first-corner phase: 12°, 24°, 6°, 18°, 0° (layer 5 = 0°) | Match — canonical 5-slot interleave rotation per layer |
+| C4 edge cap | block holes, `hole_to_polyhole = 1`, `twisted = 0`, `max_edges = 6` | 6-sided hexagon (analyzer sees 7 corners due seam split), max segment 4.192 mm, rmax 4.192 mm (ratio 1.154 = 1/cos 30°) | 6 corners at 60°, max segment 4.142 mm, rmax 4.142 mm (ratio 1.154) | Match — `max_edges = 6` caps the 3 mm-radius hole to 6 edges (vs 48 at cap 50) |
+| C5 coupled EFC pocket | block pocket, `hole_to_polyhole = 1`, `twisted = 0`, `elefant_foot_compensation = 0.2` | layer 0 pocket converts (13-gon; EFC changes radius -> 13 edges); layers 1–9 solid (no hole) | layer 0 pocket converts (12-gon; no slice-compensation module on branch); layers 1–9 solid (no hole) | Match on lone-layer-0 conversion; vertex-count delta is packet 49 (EFC) not landed; dual `uncompensated_polygons` update is verified by AC-5 |
+| C6 jitter, tight threshold | block jitter, `hole_to_polyhole = 1`, `threshold = 0.01` | stays unconverted: 17 corners, max segment 1.430 mm, rmax 3.666 mm | stays unconverted: 16–17 corners, max segment 1.419–1.420 mm, rmax 3.623 mm | Match — 0.05 mm jitter rejected at 0.01 mm |
+| C7 jitter, loose threshold | block jitter, `hole_to_polyhole = 1`, `threshold = 0.5` | converts: 12 corners at 0/30°, max segment 1.959 mm, rmax 3.784 mm | converts: 12 corners at 0/30°, max segment 1.936 mm, rmax 3.739 mm | Match — same jitter accepted at 0.5 mm |
+
+- **Live convexity/tolerance evidence:** actual slice-plane holes carry sub-unit resampling spikes (measured 1–2 unit edges on a layer-0 144-point circle; max turn ~0.47 sin after raw inspection) and a jittered 132-point circle has small left turns up to 0.0467 sin (~2.7°) that canonical `convex_points(PI)` accepts. The kernel therefore filters vertices closer than 10 units (0.001 mm) and rejects only clockwise left turns sharper than sin 0.25 (~14.5°); the AC-N1 L-shaped reflex vertex (sin 1.0) is still rejected.
+
+### Visual verification artifacts
+
+Sliced with `pnp_cli` from `target/scratch/orca-diff-50/plate_circular_holes.3mf` (four 6 mm circular holes, 2 mm tall) into `D:\slicerProject\review_artifacts\gcode\`:
+
+- `pkt50-polyhole-off.gcode` — `hole_to_polyhole = false`.
+- `pkt50-polyhole-on.gcode` — `hole_to_polyhole = true`, `hole_to_polyhole_twisted = false`, `hole_to_polyhole_max_edges = 50`.
+- `pkt50-polyhole-twisted.gcode` — `hole_to_polyhole = true`, `hole_to_polyhole_twisted = true`, `hole_to_polyhole_max_edges = 50`.
+
+### Rule 9 deferral candidates (returned to coordinator; no new issue files allocated)
+
+1. Multi-extruder grouping (`outer_wall_filament_id`) and per-tool `nozzle_diameter` lookup: deferred to packet 54 / ticket 279 (recorded as DEV-241); current module uses `filament_id = 0` and the single `nozzle_diameter` region-config value.
+2. Live coupled EFC + polyhole uncompensated-footprint verification awaits packet 49 (`com.core.slice-compensation`) landing; the executor AC-5 test verifies the dual `set_polygons` + `set_uncompensated_polygons` contract with a layer-0 EFC-style reference footprint fixture.
+3. `cargo test -p slicer-runtime --test e2e -- padding` (AC-1's literal filter) matches 0 tests in this tree; the real canary is `wedge_per_region_config_delivery_structural_canary`, run explicitly and green.

@@ -1,0 +1,78 @@
+[module]
+id           = "com.core.polyhole"
+version      = "0.1.0"
+display-name = "Hole to Polyhole"
+description  = "Replace near-circular holes with circumscribing regular polyholes (canonical PrintObject::_transform_hole_to_polyholes)"
+author       = "modular-slicer"
+license      = "MIT"
+priority     = 300
+
+[stage]
+id = "PrePass::SliceTransform"
+
+[ir-access]
+reads  = ["SliceIR"]
+writes = ["SliceIR"]
+
+[claims]
+holds    = []
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+after             = ["com.core.slice-compensation"]
+before            = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema.hole_to_polyhole]
+type    = "bool"
+default = false
+display = "Convert Holes to Polyholes"
+description = "Convert near-circular holes into regular polyholes for dimensional accuracy."
+group   = "Quality"
+# PrintObjectConfig key: object scope only, narrower scopes denied.
+denied_scopes = ["layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.hole_to_polyhole_threshold]
+type    = "float_or_percent"
+default = 0.01
+unit    = "mm"
+display = "Polyhole Detection Margin"
+description = "Maximum deviation of a hole vertex (or edge midpoint) from the fitted circle before the hole is converted; a percent is resolved against the hole's mean radius."
+group   = "Quality"
+denied_scopes = ["layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.hole_to_polyhole_twisted]
+type    = "bool"
+default = true
+display = "Polyhole Twist"
+description = "Rotate the polyhole every layer across five interleaved rotations."
+group   = "Quality"
+denied_scopes = ["layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.hole_to_polyhole_max_edges]
+type    = "int"
+default = 50
+display = "Polyhole Maximum Edges"
+description = "Upper bound on the polyhole edge count (canonical kernel floor of 3)."
+group   = "Quality"
+denied_scopes = ["layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.nozzle_diameter]
+type         = "float"
+vector_scope = "extruder"
+default      = 0.4
+min          = 0.01
+max          = 2.0
+unit         = "mm"
+display      = "Nozzle diameter"
+description  = "Nozzle diameter in mm used to size the polyhole edge count (single-nozzle lookup; per-extruder lookup is deferred with packet 54)."
+group        = "Quality"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[hints]
+estimated-ms-per-layer = 5
+layer-parallel-safe    = false

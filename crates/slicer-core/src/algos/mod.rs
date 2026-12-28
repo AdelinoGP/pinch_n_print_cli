@@ -14,6 +14,8 @@ pub mod overhang_annotation;
 /// Paint segmentation algorithms.
 #[cfg(feature = "host-algos")]
 pub mod paint_segmentation;
+/// Hole-to-polyhole slice-transform kernel (ungated for wasm32 guests).
+pub mod polyhole;
 /// Pre-pass slicing routines.
 #[cfg(feature = "host-algos")]
 pub mod prepass_slice;

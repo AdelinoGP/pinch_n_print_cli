@@ -831,6 +831,10 @@ diverge at authoring time. Ticket 139's ooze prevention consumes
 
 ### P87 — Quality / Precision — polyhole (new module, 3 keys, Tier C)
 
+Owner: `com.core.polyhole` (`PrePass::SliceTransform`, ADR-0077; packet
+`orca-feature-gaps_50_polyhole-slice-prepass`). Supporting non-queue key
+`hole_to_polyhole_max_edges` (coInt, default 50) is declared by the same module.
+
 `hole_to_polyhole`, `hole_to_polyhole_threshold`, `hole_to_polyhole_twisted`
 
 ### P88 — Quality / Precision — contour-compensation (new module, 2 keys, Tier C)

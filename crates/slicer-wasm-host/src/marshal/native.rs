@@ -1822,8 +1822,7 @@ pub fn build_native_prepass_request(
                     z: slice.z,
                     polygons: region.polygons.clone(),
                     infill_areas: region.infill_areas.clone(),
-                    // No IR carrier until packet 60 Step 3.
-                    uncompensated_polygons: None,
+                    uncompensated_polygons: region.uncompensated_polygons.clone(),
                 },
             )
             .collect();

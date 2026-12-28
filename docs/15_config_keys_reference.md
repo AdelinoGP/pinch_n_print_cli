@@ -447,6 +447,11 @@ is the authoritative catalog of their defaults and ranges.
 | `retraction_length` | float | `0.8` | — | — | `path-optimization-default` |
 | `retraction_speed` | float | `30.0` | — | — | `path-optimization-default` |
 | `z_hop` | float | `0.4` | [0.0, 5.0] | — | `path-optimization-default` |
+| `hole_to_polyhole` | bool | `false` | — | — | `polyhole` |
+| `hole_to_polyhole_max_edges` | int | `50` | — | — | `polyhole` |
+| `hole_to_polyhole_threshold` | float_or_percent | `0.01` | — | — | `polyhole` |
+| `hole_to_polyhole_twisted` | bool | `true` | — | — | `polyhole` |
+| `nozzle_diameter` | float | `0.4` | [0.01, 2.0] | — | `polyhole` |
 | `raft_contact_distance` | float | `0.1` | >= 0.0 | — | `raft-default` |
 | `raft_expansion` | float | `1.5` | >= 0.0 | — | `raft-default` |
 | `raft_first_layer_expansion` | float | `2.0` | >= 0.0 | — | `raft-default` |
