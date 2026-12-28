@@ -2681,6 +2681,9 @@ impl FinalizationOutputBuilder {
             .map_or(0, |max| max + 1);
         for layer in layers.iter_mut() {
             for entity in &mut layer.ordered_entities {
+                // Per-entity remap: one-element slices keep this behaviour,
+                // but a multi-path block minted by a finalization module is
+                // still split per path here (ticket 263).
                 crate::order_lock::remap_order_locks_to_global(
                     std::slice::from_mut(&mut entity.path),
                     &mut next_global,

@@ -391,3 +391,134 @@ fn ac14_concentric_order_locked_fill_survives_linker_and_optimizer() {
         "population guard: top-layer loop order checked on at least one layer"
     );
 }
+
+fn write_annulus_cube_stl(path: &Path) {
+    let outer = 10.0_f64;
+    let inner = 3.0_f64;
+    let z0 = 0.0_f64;
+    let z1 = 4.0_f64;
+    let corners = |h: f64, z: f64| [[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]];
+    let ob = corners(outer, z0);
+    let ot = corners(outer, z1);
+    let ib = corners(inner, z0);
+    let it = corners(inner, z1);
+    let mut tris: Vec<[[f64; 3]; 3]> = Vec::new();
+    for k in 0..4 {
+        let n = (k + 1) % 4;
+        // Top ring (+z): outer CCW with the hole as the inner boundary.
+        tris.push([ot[k], ot[n], it[n]]);
+        tris.push([ot[k], it[n], it[k]]);
+        // Bottom ring (-z).
+        tris.push([ob[k], ib[n], ob[n]]);
+        tris.push([ob[k], ib[k], ib[n]]);
+        // Outer walls point away from the prism.
+        tris.push([ob[k], ob[n], ot[n]]);
+        tris.push([ob[k], ot[n], ot[k]]);
+        // Inner walls point toward the hole centre.
+        tris.push([ib[k], it[k], it[n]]);
+        tris.push([ib[k], it[n], ib[n]]);
+    }
+    let mut s = String::from("solid annulus_cube\n");
+    for t in tris {
+        s.push_str("facet normal 0 0 0\nouter loop\n");
+        for v in t {
+            s.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+        }
+        s.push_str("endloop\nendfacet\n");
+    }
+    s.push_str("endsolid annulus_cube\n");
+    std::fs::write(path, s).expect("write annulus cube STL");
+}
+
+fn last_layer_segment(gcode: &str) -> String {
+    let lines: Vec<&str> = gcode.lines().collect();
+    let start = lines
+        .iter()
+        .rposition(|line| line.trim_start().starts_with(";LAYER_CHANGE"))
+        .unwrap_or(0);
+    lines[start..].join("\n")
+}
+
+fn top_layer_paths(gcode: &str) -> Vec<Vec<(f64, f64)>> {
+    let layer = last_layer_segment(gcode);
+    let blocks = type_blocks(&layer);
+    let mut paths = Vec::new();
+    for block in blocks_of(&blocks, "Top surface") {
+        for path in decode_loops(block) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+fn assert_paths_reversed_equal(
+    actual: &[Vec<(f64, f64)>],
+    expected: &[Vec<(f64, f64)>],
+    label: &str,
+) {
+    assert_eq!(actual.len(), expected.len(), "{label}: path count");
+    for (index, (got, want)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert_eq!(got.len(), want.len(), "{label}: path {index} length");
+        for (a, b) in got.iter().zip(want.iter()) {
+            assert!(
+                (a.0 - b.0).abs() <= 0.003 && (a.1 - b.1).abs() <= 0.003,
+                "{label}: path {index} point {a:?} != {b:?}"
+            );
+        }
+    }
+}
+
+/// AC-11 (G-code half): on the annulus cube the locked archimedean top
+/// block survives the linker and `path-optimization-default` in module order
+/// and direction. Module `Inward` is the exact reverse of the `Outward`
+/// fragment sequence with every fragment reversed (canonical
+/// `FillPlanePath::_fill_surface_single` restore_source_path_order branch),
+/// so decoding the last-layer `;TYPE:Top surface` extrusions must preserve
+/// that relation with no reorder or reversal introduced downstream.
+#[test]
+fn ac11_archimedean_fill_order_survives_linker_and_optimizer_in_gcode() {
+    let scratch = scratch_dir();
+    let model = scratch.join("annulus_cube_20x20x4_hole6.stl");
+    write_annulus_cube_stl(&model);
+    let outward_cfg = scratch.join("annulus_outward.json");
+    write_config(
+        &outward_cfg,
+        serde_json::json!({
+            "top_fill_holder": "archimedean-chords-infill",
+            "top_surface_fill_order": "outward",
+        }),
+    );
+    let inward_cfg = scratch.join("annulus_inward.json");
+    write_config(
+        &inward_cfg,
+        serde_json::json!({
+            "top_fill_holder": "archimedean-chords-infill",
+            "top_surface_fill_order": "inward",
+        }),
+    );
+    let outward = slice(&model, &outward_cfg, &scratch.join("annulus_outward.gcode"));
+    let inward = slice(&model, &inward_cfg, &scratch.join("annulus_inward.gcode"));
+    let outward_paths = top_layer_paths(&outward);
+    let inward_paths = top_layer_paths(&inward);
+    assert!(
+        outward_paths.len() >= 3,
+        "population guard: annulus top layer has fragments, got {}",
+        outward_paths.len()
+    );
+    assert!(
+        inward_paths.len() == outward_paths.len(),
+        "top-layer fragment count must survive downstream: outward {} vs inward {}",
+        outward_paths.len(),
+        inward_paths.len()
+    );
+    let expected_inward: Vec<Vec<(f64, f64)>> = outward_paths
+        .iter()
+        .rev()
+        .map(|path| path.iter().rev().copied().collect())
+        .collect();
+    assert_paths_reversed_equal(
+        &inward_paths,
+        &expected_inward,
+        "inward vs reversed outward",
+    );
+}

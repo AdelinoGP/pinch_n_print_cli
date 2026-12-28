@@ -30,6 +30,7 @@ use slicer_core::flow::{
 };
 use slicer_core::plane_path::{fill_plane_path, CenterOfSurface, PlanePathKind, PlanePathParams};
 use slicer_core::polygon_ops::{offset_with_miter_limit, OffsetJoinType};
+use slicer_core::surface_fill_order::SurfaceFillOrder;
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Point3WithWidth,
     Polygon,
@@ -60,6 +61,7 @@ pub struct HilbertCurveInfill {
     center_of_surface: CenterOfSurface,
     resolution_mm: f32,
     width_context: RoleWidthContext,
+    calib_flowrate_topinfill_special_order: bool,
 }
 
 fn solid_fill_role(shell_index: Option<u8>, exposed: ExtrusionRole) -> ExtrusionRole {
@@ -132,6 +134,15 @@ fn add_expolygon(expoly: &ExPolygon, dx: i64, dy: i64) -> ExPolygon {
     }
 }
 
+fn allocate_order_lock(locks: &mut OrderLockAllocator) -> Result<u64, ModuleError> {
+    locks.allocate().ok_or_else(|| {
+        ModuleError::fatal(
+            ERR_ORDER_LOCK_EXHAUSTED,
+            "hilbert-curve-infill: order-lock tag space exhausted",
+        )
+    })
+}
+
 #[slicer_module]
 impl LayerModule for HilbertCurveInfill {
     fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {
@@ -156,6 +167,8 @@ impl LayerModule for HilbertCurveInfill {
             ),
             ..RoleWidthContext::default()
         };
+        let calib_flowrate_topinfill_special_order =
+            config.require_bool("calib_flowrate_topinfill_special_order")?;
         Ok(Self {
             solid_infill_direction,
             align_infill_direction_to_model: config
@@ -168,6 +181,7 @@ impl LayerModule for HilbertCurveInfill {
             center_of_surface: CenterOfSurface::from_config(config),
             resolution_mm,
             width_context,
+            calib_flowrate_topinfill_special_order,
         })
     }
 
@@ -250,6 +264,7 @@ impl LayerModule for HilbertCurveInfill {
 
             let mut emit_set = |polys: &[ExPolygon],
                                 role: ExtrusionRole,
+                                flow_calib_special_order: bool,
                                 output: &mut InfillOutputBuilder|
              -> Result<(), ModuleError> {
                 if polys.is_empty() || !region.should_emit(role.clone()) {
@@ -286,18 +301,23 @@ impl LayerModule for HilbertCurveInfill {
                         resolution_mm: f64::from(self.resolution_mm),
                         object_half_extent_nm: half_extent_nm,
                         center: center_mode,
+                        fill_order: SurfaceFillOrder::Default,
+                        flow_calib_special_order,
                     };
                     let result = fill_plane_path(PlanePathKind::HilbertCurve, &local, &params);
+                    let block_tag = if result.single_block && !result.fragments.is_empty() {
+                        Some(allocate_order_lock(&mut locks)?)
+                    } else {
+                        None
+                    };
                     for fragment in result.fragments {
                         if fragment.len() < 2 {
                             continue;
                         }
-                        let tag = locks.allocate().ok_or_else(|| {
-                            ModuleError::fatal(
-                                ERR_ORDER_LOCK_EXHAUSTED,
-                                "hilbert-curve-infill: order-lock tag space exhausted",
-                            )
-                        })?;
+                        let tag = match block_tag {
+                            Some(tag) => tag,
+                            None => allocate_order_lock(&mut locks)?,
+                        };
                         let world = add_expolygon(
                             &ExPolygon {
                                 contour: Polygon { points: fragment },
@@ -337,16 +357,23 @@ impl LayerModule for HilbertCurveInfill {
                 Ok(())
             };
 
+            let exposed_top = region.top_shell_index() == Some(0);
             let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
-            emit_set(region.top_solid_fill(), top_role, output)?;
+            emit_set(
+                region.top_solid_fill(),
+                top_role,
+                exposed_top && self.calib_flowrate_topinfill_special_order,
+                output,
+            )?;
             let bottom_role = solid_fill_role(
                 region.bottom_shell_index(),
                 ExtrusionRole::BottomSolidInfill,
             );
-            emit_set(region.bottom_solid_fill(), bottom_role, output)?;
+            emit_set(region.bottom_solid_fill(), bottom_role, false, output)?;
             emit_set(
                 region.internal_solid_fill(),
                 ExtrusionRole::InternalSolidInfill,
+                false,
                 output,
             )?;
         }

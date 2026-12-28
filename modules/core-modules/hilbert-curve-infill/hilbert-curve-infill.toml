@@ -117,6 +117,15 @@ display = "Resolution"
 description = "Slicing-time contour simplification — Douglas-Peucker tolerance applied to the region contour and to each hole before wall generation (mm). OrcaSlicer `ExPolygon::simplify_p` at `surface_simplify_resolution`, called immediately before the wall pass. Canonical clamps values below 0.001 mm to 0.001 mm (`DynamicPrintConfig::normalize_fdm`), so zero means the 1 um floor, not \"off\"."
 group   = "Quality"
 
+[config.schema.calib_flowrate_topinfill_special_order]
+type    = "bool"
+default = false
+display = "Flow rate calibration top infill special order"
+group   = "Infill"
+advanced = true
+denied_scopes = ["extruder", "tool"]
+description = "Flow-rate calibration special order for exposed top paths: the centered spiral is printed last and inside out, the rest chained (canonical FillPlanePath::_fill_surface_single is_flow_calib and Fill::fill_surface_extrusion is_flow_calib lock)."
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = true

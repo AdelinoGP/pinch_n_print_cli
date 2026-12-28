@@ -115,6 +115,8 @@ is the authoritative catalog of their defaults and ranges.
 | `wall_transition_filter_deviation` | float | `1000` | >= 0.0 | — | `arachne-perimeters` |
 | `wall_transition_length` | percent | `"100%"` | >= 0.0 | — | `arachne-perimeters` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `archimedean-chords-infill` |
+| `bottom_surface_fill_order` | enum | `"default"` | — (values: default|outward|inward) | — | `archimedean-chords-infill` |
+| `calib_flowrate_topinfill_special_order` | bool | `false` | — | — | `archimedean-chords-infill` |
 | `center_of_surface_pattern` | enum | `"each_surface"` | — (values: each_surface|each_model|each_assembly) | — | `archimedean-chords-infill` |
 | `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `archimedean-chords-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `archimedean-chords-infill` |
@@ -123,6 +125,7 @@ is the authoritative catalog of their defaults and ranges.
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `archimedean-chords-infill` |
 | `resolution` | float | `0.01` | >= 0.0 | — | `archimedean-chords-infill` |
 | `solid_infill_direction` | float | `45.0` | [0.0, 360.0] | — | `archimedean-chords-infill` |
+| `top_surface_fill_order` | enum | `"default"` | — (values: default|outward|inward) | — | `archimedean-chords-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `archimedean-chords-infill` |
 | `alternate_extra_wall` | bool | `false` | — | — | `classic-perimeters` |
 | `bridge_flow` | float | `1.0` | >= 0.0 | — | `classic-perimeters` |
@@ -174,11 +177,13 @@ is the authoritative catalog of their defaults and ranges.
 | `top_surface_expansion` | float | `—` | — | — | `classic-perimeters` |
 | `wall_loops` | int | `2` | [1.0, 10.0] | — | `classic-perimeters` |
 | `wall_sequence` | string | `"InnerOuter"` | — | — | `classic-perimeters` |
+| `bottom_surface_fill_order` | enum | `"default"` | — (values: default|outward|inward) | — | `concentric-infill` |
 | `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `concentric-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `concentric-infill` |
 | `line_width` | float | `—` | [0.0, 2.0] | — | `concentric-infill` |
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `concentric-infill` |
 | `seam_gap` | float_or_percent | `"10%"` | >= 0.0 | base `nozzle_diameter` | `concentric-infill` |
+| `top_surface_fill_order` | enum | `"default"` | — (values: default|outward|inward) | — | `concentric-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `concentric-infill` |
 | `make_overhang_printable` | bool | `false` | — | — | `conical-overhang` |
 | `make_overhang_printable_angle` | float | `55.0` | — | — | `conical-overhang` |
@@ -221,6 +226,7 @@ is the authoritative catalog of their defaults and ranges.
 | `thick_internal_bridges` | bool | `true` | — | — | `gyroid-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `hilbert-curve-infill` |
+| `calib_flowrate_topinfill_special_order` | bool | `false` | — | — | `hilbert-curve-infill` |
 | `center_of_surface_pattern` | enum | `"each_surface"` | — (values: each_surface|each_model|each_assembly) | — | `hilbert-curve-infill` |
 | `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `hilbert-curve-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `hilbert-curve-infill` |
@@ -393,6 +399,8 @@ is the authoritative catalog of their defaults and ranges.
 | `solid_infill_direction` | float | `45.0` | [0.0, 360.0] | — | `monotonicline-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonicline-infill` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `octagram-spiral-infill` |
+| `bottom_surface_fill_order` | enum | `"default"` | — (values: default|outward|inward) | — | `octagram-spiral-infill` |
+| `calib_flowrate_topinfill_special_order` | bool | `false` | — | — | `octagram-spiral-infill` |
 | `center_of_surface_pattern` | enum | `"each_surface"` | — (values: each_surface|each_model|each_assembly) | — | `octagram-spiral-infill` |
 | `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `octagram-spiral-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `octagram-spiral-infill` |
@@ -401,6 +409,7 @@ is the authoritative catalog of their defaults and ranges.
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `octagram-spiral-infill` |
 | `resolution` | float | `0.01` | >= 0.0 | — | `octagram-spiral-infill` |
 | `solid_infill_direction` | float | `45.0` | [0.0, 360.0] | — | `octagram-spiral-infill` |
+| `top_surface_fill_order` | enum | `"default"` | — (values: default|outward|inward) | — | `octagram-spiral-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `octagram-spiral-infill` |
 | `bridge_speed` | float | `25.0` | — | — | `overhang-classifier-default` |
 | `enable_overhang_speed` | bool | `true` | — | — | `overhang-classifier-default` |

@@ -30,6 +30,7 @@ use slicer_core::flow::{
 };
 use slicer_core::plane_path::{fill_plane_path, CenterOfSurface, PlanePathKind, PlanePathParams};
 use slicer_core::polygon_ops::{offset_with_miter_limit, OffsetJoinType};
+use slicer_core::surface_fill_order::SurfaceFillOrder;
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Point3WithWidth,
     Polygon,
@@ -47,6 +48,8 @@ const ERR_OBJECT_BOUNDS_UNAVAILABLE: u32 = 1;
 const ERR_ORDER_LOCK_EXHAUSTED: u32 = 2;
 /// Module-local fatal error code: the resolved width produced non-positive spacing.
 const ERR_NEGATIVE_SPACING: u32 = 3;
+/// Module-local fatal error code: an out-of-domain fill-order enum value.
+const ERR_INVALID_FILL_ORDER: u32 = 4;
 /// Fallback layer height (mm) when the region carries none.
 const DEFAULT_LAYER_HEIGHT_MM: f32 = 0.2;
 /// Canonical nanometres per millimetre.
@@ -60,6 +63,21 @@ pub struct ArchimedeanChordsInfill {
     center_of_surface: CenterOfSurface,
     resolution_mm: f32,
     width_context: RoleWidthContext,
+    top_surface_fill_order: SurfaceFillOrder,
+    bottom_surface_fill_order: SurfaceFillOrder,
+    calib_flowrate_topinfill_special_order: bool,
+}
+
+fn read_fill_order(config: &ConfigView, key: &str) -> Result<SurfaceFillOrder, ModuleError> {
+    let raw = config.require_string(key)?;
+    SurfaceFillOrder::from_key(raw).ok_or_else(|| {
+        ModuleError::fatal(
+            ERR_INVALID_FILL_ORDER,
+            format!(
+                "archimedean-chords-infill: invalid {key} value '{raw}'; expected default, outward or inward"
+            ),
+        )
+    })
 }
 
 fn solid_fill_role(shell_index: Option<u8>, exposed: ExtrusionRole) -> ExtrusionRole {
@@ -132,6 +150,15 @@ fn add_expolygon(expoly: &ExPolygon, dx: i64, dy: i64) -> ExPolygon {
     }
 }
 
+fn allocate_order_lock(locks: &mut OrderLockAllocator) -> Result<u64, ModuleError> {
+    locks.allocate().ok_or_else(|| {
+        ModuleError::fatal(
+            ERR_ORDER_LOCK_EXHAUSTED,
+            "archimedean-chords-infill: order-lock tag space exhausted",
+        )
+    })
+}
+
 #[slicer_module]
 impl LayerModule for ArchimedeanChordsInfill {
     fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {
@@ -156,6 +183,10 @@ impl LayerModule for ArchimedeanChordsInfill {
             ),
             ..RoleWidthContext::default()
         };
+        let top_surface_fill_order = read_fill_order(config, "top_surface_fill_order")?;
+        let bottom_surface_fill_order = read_fill_order(config, "bottom_surface_fill_order")?;
+        let calib_flowrate_topinfill_special_order =
+            config.require_bool("calib_flowrate_topinfill_special_order")?;
         Ok(Self {
             solid_infill_direction,
             align_infill_direction_to_model: config
@@ -168,6 +199,9 @@ impl LayerModule for ArchimedeanChordsInfill {
             center_of_surface: CenterOfSurface::from_config(config),
             resolution_mm,
             width_context,
+            top_surface_fill_order,
+            bottom_surface_fill_order,
+            calib_flowrate_topinfill_special_order,
         })
     }
 
@@ -250,6 +284,8 @@ impl LayerModule for ArchimedeanChordsInfill {
 
             let mut emit_set = |polys: &[ExPolygon],
                                 role: ExtrusionRole,
+                                fill_order: SurfaceFillOrder,
+                                flow_calib_special_order: bool,
                                 output: &mut InfillOutputBuilder|
              -> Result<(), ModuleError> {
                 if polys.is_empty() || !region.should_emit(role.clone()) {
@@ -289,18 +325,23 @@ impl LayerModule for ArchimedeanChordsInfill {
                         resolution_mm: f64::from(self.resolution_mm),
                         object_half_extent_nm: half_extent_nm,
                         center: center_mode,
+                        fill_order,
+                        flow_calib_special_order,
                     };
                     let result = fill_plane_path(PlanePathKind::ArchimedeanChords, &local, &params);
+                    let block_tag = if result.single_block && !result.fragments.is_empty() {
+                        Some(allocate_order_lock(&mut locks)?)
+                    } else {
+                        None
+                    };
                     for fragment in result.fragments {
                         if fragment.len() < 2 {
                             continue;
                         }
-                        let tag = locks.allocate().ok_or_else(|| {
-                            ModuleError::fatal(
-                                ERR_ORDER_LOCK_EXHAUSTED,
-                                "archimedean-chords-infill: order-lock tag space exhausted",
-                            )
-                        })?;
+                        let tag = match block_tag {
+                            Some(tag) => tag,
+                            None => allocate_order_lock(&mut locks)?,
+                        };
                         let world = add_expolygon(
                             &ExPolygon {
                                 contour: Polygon { points: fragment },
@@ -340,16 +381,42 @@ impl LayerModule for ArchimedeanChordsInfill {
                 Ok(())
             };
 
+            let exposed_top = region.top_shell_index() == Some(0);
+            let exposed_bottom = region.bottom_shell_index() == Some(0);
             let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
-            emit_set(region.top_solid_fill(), top_role, output)?;
+            let top_fill_order = if exposed_top {
+                self.top_surface_fill_order
+            } else {
+                SurfaceFillOrder::Default
+            };
+            emit_set(
+                region.top_solid_fill(),
+                top_role,
+                top_fill_order,
+                exposed_top && self.calib_flowrate_topinfill_special_order,
+                output,
+            )?;
             let bottom_role = solid_fill_role(
                 region.bottom_shell_index(),
                 ExtrusionRole::BottomSolidInfill,
             );
-            emit_set(region.bottom_solid_fill(), bottom_role, output)?;
+            let bottom_fill_order = if exposed_bottom {
+                self.bottom_surface_fill_order
+            } else {
+                SurfaceFillOrder::Default
+            };
+            emit_set(
+                region.bottom_solid_fill(),
+                bottom_role,
+                bottom_fill_order,
+                false,
+                output,
+            )?;
             emit_set(
                 region.internal_solid_fill(),
                 ExtrusionRole::InternalSolidInfill,
+                SurfaceFillOrder::Default,
+                false,
                 output,
             )?;
         }

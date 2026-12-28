@@ -144,8 +144,8 @@ fn two_region_slice() -> SliceIR {
     }
 }
 
-fn module_config() -> Arc<ConfigView> {
-    Arc::new(ConfigView::from_map(HashMap::from([
+fn module_config(overrides: &[(&str, ConfigValue)]) -> Arc<ConfigView> {
+    let mut fields = HashMap::from([
         (
             "solid_infill_direction".to_string(),
             ConfigValue::Float(30.0),
@@ -175,7 +175,23 @@ fn module_config() -> Arc<ConfigView> {
             ConfigValue::Bool(false),
         ),
         ("model_rotation_deg".to_string(), ConfigValue::Float(0.0)),
-    ])))
+        (
+            "top_surface_fill_order".to_string(),
+            ConfigValue::String("default".to_string()),
+        ),
+        (
+            "bottom_surface_fill_order".to_string(),
+            ConfigValue::String("default".to_string()),
+        ),
+        (
+            "calib_flowrate_topinfill_special_order".to_string(),
+            ConfigValue::Bool(false),
+        ),
+    ]);
+    for (key, value) in overrides {
+        fields.insert((*key).to_string(), value.clone());
+    }
+    Arc::new(ConfigView::from_map(fields))
 }
 
 fn native_entry_for(module_id: &str) -> NativeStageEntry {
@@ -216,13 +232,18 @@ fn normalized_lock_partition(commit: &LayerStageCommit) -> Vec<(usize, u64, Vec<
     out
 }
 
-fn run_module(module_id: &str, slug: &str, native_entry: NativeStageEntry) {
+fn run_module(
+    module_id: &str,
+    slug: &str,
+    native_entry: NativeStageEntry,
+    overrides: &[(&str, ConfigValue)],
+) {
     let claims = vec![
         "claim:top-fill".to_string(),
         "claim:bottom-fill".to_string(),
         "claim:internal-solid-fill".to_string(),
     ];
-    let config = module_config();
+    let config = module_config(overrides);
     let mut bb = Blackboard::new(object_mesh(), 1);
     let mut region_map = RegionMapIR::default();
     let mut resolved = ResolvedConfig {
@@ -371,6 +392,50 @@ fn integrated_parity_surface_fillers() {
         ),
         ("com.core.octagram-spiral-infill", "octagram-spiral-infill"),
     ] {
-        run_module(module_id, slug, native_entry_for(module_id));
+        run_module(module_id, slug, native_entry_for(module_id), &[]);
     }
+}
+
+#[test]
+fn integrated_parity_surface_fillers_order_cases() {
+    // AC-10: inward and calibration cases for the modules that own the keys.
+    // Both native and WASM legs must agree on the lock partition (one block
+    // per island when locked) and on the order within each group.
+    let str_value = |value: &str| ConfigValue::String(value.to_string());
+    run_module(
+        "com.core.concentric-infill",
+        "concentric-infill",
+        native_entry_for("com.core.concentric-infill"),
+        &[
+            ("top_surface_fill_order", str_value("inward")),
+            ("bottom_surface_fill_order", str_value("inward")),
+        ],
+    );
+    run_module(
+        "com.core.archimedean-chords-infill",
+        "archimedean-chords-infill",
+        native_entry_for("com.core.archimedean-chords-infill"),
+        &[
+            ("top_surface_fill_order", str_value("inward")),
+            ("bottom_surface_fill_order", str_value("inward")),
+        ],
+    );
+    run_module(
+        "com.core.archimedean-chords-infill",
+        "archimedean-chords-infill",
+        native_entry_for("com.core.archimedean-chords-infill"),
+        &[(
+            "calib_flowrate_topinfill_special_order",
+            ConfigValue::Bool(true),
+        )],
+    );
+    run_module(
+        "com.core.octagram-spiral-infill",
+        "octagram-spiral-infill",
+        native_entry_for("com.core.octagram-spiral-infill"),
+        &[(
+            "calib_flowrate_topinfill_special_order",
+            ConfigValue::Bool(true),
+        )],
+    );
 }
