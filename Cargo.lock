@@ -4337,6 +4337,7 @@ dependencies = [
  "top-surface-ironing",
  "traditional-support",
  "traditional-support-body",
+ "traditional-support-body-grid",
  "traditional-support-body-honeycomb",
  "traditional-support-interface-grid",
  "traditional-support-planner",
@@ -5020,6 +5021,18 @@ dependencies = [
  "slicer-core",
  "slicer-gcode",
  "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
+name = "traditional-support-body-grid"
+version = "0.1.0"
+dependencies = [
+ "slicer-core",
+ "slicer-ir",
+ "slicer-scheduler",
  "slicer-schema",
  "slicer-sdk",
  "wit-bindgen 0.60.0",

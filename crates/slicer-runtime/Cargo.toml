@@ -67,6 +67,7 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "traditional-support",
     "traditional-support-body",
     "traditional-support-body-honeycomb",
+    "traditional-support-body-grid",
     "traditional-support-planner",
     "traditional-support-interface-grid",
     "tree-support",

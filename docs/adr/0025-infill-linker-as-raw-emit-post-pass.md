@@ -529,7 +529,8 @@ linker's overlap offset itself.
 ### Amendment (packet orca-feature-gaps_61): Support body holders follow the same raw-emit → post-process split
 
 `Layer::Support` body holders (`traditional-support-body`,
-`traditional-support-body-honeycomb`) are shallow raw-geometry emitters: they
+`traditional-support-body-grid`, `traditional-support-body-honeycomb`) are
+shallow raw-geometry emitters: they
 emit unlinked scan-fill / honeycomb walls and never call
 `chain_or_connect_infill`. Boundary linking belongs to `support-linker` at
 `Layer::SupportPostProcess` (claim `claim:support-link`), mirroring the

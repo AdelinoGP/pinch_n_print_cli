@@ -13,6 +13,27 @@ struct ParsedManifest {
     manifest_path: PathBuf,
     field_types: BTreeMap<String, String>,
     field_values: BTreeMap<String, Vec<String>>,
+    claims: Vec<String>,
+}
+
+fn manifest_claims(document: &toml::Value) -> Vec<String> {
+    document
+        .get("claims")
+        .and_then(toml::Value::as_table)
+        .and_then(|claims| claims.get("holds"))
+        .and_then(toml::Value::as_array)
+        .map(|holds| {
+            holds
+                .iter()
+                .map(|claim| {
+                    claim
+                        .as_str()
+                        .expect("manifest [claims].holds entries must be strings")
+                        .to_owned()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn workspace_root() -> PathBuf {
@@ -123,11 +144,13 @@ fn parse_real_manifests() -> Vec<ParsedManifest> {
                     ))
                 })
                 .collect();
+            let claims = manifest_claims(&document);
             ParsedManifest {
                 module_id,
                 manifest_path: path.clone(),
                 field_types,
                 field_values,
+                claims,
             }
         })
         .collect::<Vec<_>>();
@@ -162,6 +185,47 @@ fn no_module_declares_support_interface_pattern() {
     assert!(
         offenders.is_empty(),
         "support_interface_pattern is holder-only (ADR-0076) and must not be declared by any module manifest; offenders: {offenders:?}"
+    );
+}
+
+/// Packet `orca-feature-gaps_53` AC-N2: `support_base_pattern` is undeclared
+/// (ADR-0076) and the retired value-keyed `traditional-base-pattern:` selector
+/// must not return. Asserted over the parsed manifests' config schema keys and
+/// `[claims].holds` entries, never over file text.
+#[test]
+fn no_module_declares_support_base_pattern() {
+    let offenders: Vec<String> = parse_real_manifests()
+        .into_iter()
+        .filter_map(|manifest| {
+            let schema_offender = manifest
+                .field_types
+                .contains_key("support_base_pattern")
+                .then(|| "declares [config.schema.support_base_pattern]".to_string());
+            let legacy_claims: Vec<&str> = manifest
+                .claims
+                .iter()
+                .map(String::as_str)
+                .filter(|claim| claim.starts_with("traditional-base-pattern:"))
+                .collect();
+            let claims_offender = (!legacy_claims.is_empty())
+                .then(|| format!("holds retired selector claims {legacy_claims:?}"));
+            let reasons: Vec<String> = [schema_offender, claims_offender]
+                .into_iter()
+                .flatten()
+                .collect();
+            (!reasons.is_empty()).then(|| {
+                format!(
+                    "{} ({}): {}",
+                    manifest.module_id,
+                    manifest.manifest_path.display(),
+                    reasons.join("; ")
+                )
+            })
+        })
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "support_base_pattern is undeclared and holder-only (ADR-0076); offenders: {offenders:?}"
     );
 }
 

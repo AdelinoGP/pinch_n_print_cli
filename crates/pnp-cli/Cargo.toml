@@ -69,6 +69,7 @@ integrated-top-surface-ironing = ["slicer-integrated-modules/top-surface-ironing
 integrated-traditional-support = ["slicer-integrated-modules/traditional-support"]
 integrated-traditional-support-body = ["slicer-integrated-modules/traditional-support-body"]
 integrated-traditional-support-body-honeycomb = ["slicer-integrated-modules/traditional-support-body-honeycomb"]
+integrated-traditional-support-body-grid = ["slicer-integrated-modules/traditional-support-body-grid"]
 integrated-traditional-support-interface-grid = ["slicer-integrated-modules/traditional-support-interface-grid"]
 integrated-tree-support = ["slicer-integrated-modules/tree-support"]
 integrated-wipe-tower = ["slicer-integrated-modules/wipe-tower"]

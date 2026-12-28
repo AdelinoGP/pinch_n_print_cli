@@ -684,19 +684,24 @@ the resolved holder must remain constant across every layer for a given object.
 
 Within the traditional family, `support_base_fill_holder` selects the
 `claim:support-base-fill` body holder per region (default
-`"traditional-support-body"`; `"traditional-support-body-honeycomb"` selects the
-pure honeycomb holder). The key is a host runtime key carried in
-`ResolvedConfig.extensions`, admitted at print, object, modifier, layer-range
-and paint-semantic scopes. Per-region dispatch checks the holder in both
-`module_matches_active_region` (`crates/slicer-scheduler/src/execution_plan.rs`)
-for sliced regions and `carrier_holder_matches`
-(`crates/slicer-wasm-host/src/selection.rs`) for free-air support carrier
-regions, so an unselected body holder receives neither channel. `support_base_pattern`
-is undeclared: imported configs carrying it warn-drop the key without altering
-holder selection. Startup validation rejects an unknown holder with
-`SchedulerError::UnmatchedClaimHolder` and a loaded module that does not declare
-the claim with `SchedulerError::ClaimHolderDoesNotDeclareClaim`; both fire only
-while support is enabled and the selected family is traditional.
+`"traditional-support-body"`; `"traditional-support-body-grid"` selects the
+canonical `smpRectilinearGrid` alternating-angle holder;
+`"traditional-support-body-honeycomb"` selects the pure honeycomb holder). The
+key is a host runtime key carried in `ResolvedConfig.extensions`, admitted at
+print, object, modifier, layer-range and paint-semantic scopes. Per-region
+dispatch checks the holder in both `module_matches_active_region`
+(`crates/slicer-scheduler/src/execution_plan.rs`) for sliced regions and
+`carrier_holder_matches` (`crates/slicer-wasm-host/src/selection.rs`) for
+free-air support carrier regions, so an unselected body holder receives neither
+channel. `claim:support-base-fill` is dispatched per region by holder name; the
+grid holder's only difference from the default holder is the per-layer angle
+parity (`support_angle` on even global support layers, `support_angle + 90°`
+on odd ones; spacing, line width, inset and planning are identical).
+`support_base_pattern` is undeclared: imported configs carrying it warn-drop
+the key without altering holder selection. Startup validation rejects an
+unknown holder with `SchedulerError::UnmatchedClaimHolder` and a loaded module
+that does not declare the claim with `SchedulerError::ClaimHolderDoesNotDeclareClaim`;
+both fire only while support is enabled and the selected family is traditional.
 
 ### Support-interface-fill holder selection (ADR-0076)
 

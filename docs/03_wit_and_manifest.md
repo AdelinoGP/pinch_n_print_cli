@@ -1368,7 +1368,7 @@ requires = []                     # claim slots that MUST be held by another mod
 | `claim:raft-fill`         | Held by `com.core.raft-default` under the SDK's `RaftInfill` role mapping (packet 240b; ADR-0009). |
 | `claim:ironing`           | Held by the module producing `Ironing` extrusions (`top-surface-ironing`). |
 | `claim:authored-coloring` | Capability claim a module discloses to request per-path tool authorship (`ExtrusionPath3D.tool_index`; ADR-0058). Disclosure alone grants nothing: the grant is two-sided, and also requires the fill-role claim the module holds for the region to be listed in that region's `fill_authored_coloring` config key. Ungranted — or out of range against `tool-count` — the authored value is silently stripped to `None` at the infill commit boundary and the host resolves the region tool as before. |
-| `claim:support-base-fill` | Held by traditional support body holders (`traditional-support-body`, `traditional-support-body-honeycomb`); selected per region by the ADR-0076 `support_base_fill_holder` host runtime key, exempt from global single-winner dedup/conflict (`SUPPORT_FILL_CLAIM_IDS`; packet orca-feature-gaps_61). |
+| `claim:support-base-fill` | Held by traditional support body holders (`traditional-support-body`, `traditional-support-body-grid`, `traditional-support-body-honeycomb`); each also holds `support-family:traditional` (no `support-generator`), selected per region by the ADR-0076 `support_base_fill_holder` host runtime key, exempt from global single-winner dedup/conflict (`SUPPORT_FILL_CLAIM_IDS`; packets orca-feature-gaps_61 and orca-feature-gaps_53). |
 | `claim:support-interface-fill` | Held by traditional support interface holders (`traditional-support`, the default renderer-holder, and `traditional-support-interface-grid`); multiple holders, selection by `support_interface_fill_holder` per region, exempt from global single-winner dedup/conflict (`SUPPORT_FILL_CLAIM_IDS`; packet orca-feature-gaps_16). |
 | `claim:support-link`      | Held by the support body linker (`support-linker`) at `Layer::SupportPostProcess` (ADR-0025 support post-process seam; packet orca-feature-gaps_61). |
 
@@ -1421,11 +1421,20 @@ so a planner must not re-apply either filter to the finished contact set.
 The traditional family pairs `traditional-support-planner` (planner role,
 `support-family:traditional`) with `traditional-support` (generator role,
 `support-family:traditional`, owning interface and raft roles), a
-`claim:support-base-fill` body holder (`traditional-support-body` by default, or
-`traditional-support-body-honeycomb`) selected per region through the ADR-0076
+`claim:support-base-fill` body holder selected per region through the ADR-0076
 `support_base_fill_holder` host runtime key, and a
 `claim:support-interface-fill` interface holder selected per region through the
 ADR-0076 `support_interface_fill_holder` host runtime key.
+
+The traditional family has one body-fill claim with several holders, each
+declaring `["support-family:traditional", "claim:support-base-fill"]` and no
+`support-generator`: `traditional-support-body` (default, constant
+`support_angle` rectilinear scan fill), `traditional-support-body-grid`
+(canonical `smpRectilinearGrid` angle schedule — `support_angle` on even support
+layers and `support_angle + 90°` on odd ones), and
+`traditional-support-body-honeycomb` (pure clipped honeycomb walls). Selection
+is the `support_base_fill_holder` extension key alone; the three holders differ
+in the body fill they emit, never in planning.
 
 The renderer `traditional-support` is itself the default holder of
 `claim:support-interface-fill` (canonical's interface fill lives inside
