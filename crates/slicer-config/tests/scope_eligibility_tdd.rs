@@ -150,6 +150,11 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "accel_to_decel_factor",
     // Packet orca-feature-gaps_25: spiral vase mode selector.
     "spiral_mode",
+    // Packet orca-feature-gaps_24: G-code output modes.
+    "exclude_object",
+    "gcode_label_objects",
+    "gcode_comments",
+    "gcode_skip_config_block",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool

@@ -1162,3 +1162,52 @@ fn packet25_spiral_rows_match_host_runtime_declarations() {
         Some("nozzle_diameter")
     );
 }
+
+/// Packet orca-feature-gaps_24: locks the four G-code output-mode rows in
+/// `docs/config/host-keys.toml` against their `HOST_RUNTIME_KEYS` declarations
+/// (type, canonical default, scope, denied scopes, and unseeded vector scope).
+/// Oracle: `crates/slicer-ir/src/resolved_config.rs::HOST_RUNTIME_KEYS` and
+/// `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`).
+#[test]
+fn gcode_output_modes_match_host_runtime_declarations() {
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    for (key, default) in [
+        ("exclude_object", "false"),
+        ("gcode_label_objects", "true"),
+        ("gcode_comments", "false"),
+        ("gcode_skip_config_block", "false"),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(row.field_type, "bool", "{key} field_type");
+        assert_eq!(row.scope, "print", "{key} scope");
+        assert_eq!(row.default, Some(default), "{key} default");
+        assert_eq!(
+            row.denied_scopes,
+            slicer_ir::resolved_config::WHOLE_PRINT_ONLY_SCOPES,
+            "{key} denied_scopes"
+        );
+        assert_eq!(
+            row.vector_scope,
+            slicer_ir::VectorScope::None,
+            "{key} vector_scope"
+        );
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(row.field_type),
+            "host-keys.toml {key} type != HOST_RUNTIME_KEYS field_type"
+        );
+        assert_eq!(
+            doc["default"].as_bool(),
+            Some(default == "true"),
+            "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+        );
+    }
+}

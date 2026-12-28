@@ -637,14 +637,17 @@ pub(crate) fn build_native_layer_request_from_selection(
     }
     // Without selected model views there is nothing to enrich from a slice;
     // retain the shared assembly's exact, ordered perimeter-only identities.
-    let perimeter_regions =
-        if stage_export == "Layer::InfillPostProcess" && !transport.models.is_empty() {
-            Some(native_transport_infill_postprocess_regions(
-                &transport.models,
-            ))
-        } else {
-            Some(native_transport_perimeter_regions(&transport.perimeters))
-        };
+    let perimeter_regions = if matches!(
+        stage_export,
+        "Layer::InfillPostProcess" | "Layer::PathOptimization"
+    ) && !transport.models.is_empty()
+    {
+        Some(native_transport_infill_postprocess_regions(
+            &transport.models,
+        ))
+    } else {
+        Some(native_transport_perimeter_regions(&transport.perimeters))
+    };
     // The SDK carrier view is identity-only. Its selected provenance remains
     // on the paint plan, while analysis geometry comes from the current plan.
     let support_plan = transport.support_plan.map(|plan| {
@@ -1019,13 +1022,18 @@ fn native_layer_perimeter_regions(
     // wasm leg tolerates a missing perimeter by pushing zero regions, so the
     // native leg must too (native/wasm leg parity, cf. 9685cd03).
     //
-    // `Layer::InfillPostProcess` is the one stage whose perimeter views must be
-    // enriched from the arena's partitioned `SliceIR` (ticket 47; native/wasm
-    // leg parity for `push_infill_postprocess_regions`): the four role
-    // partitions, `raft_fill`, `tool_index` and `wall_source_region_id` live
-    // only on the `SliceIR` regions, and the infill linker's
-    // `RoleBoundaries::is_partitioned` is unreachable without them.
-    let mut regions = if stage_export == "Layer::InfillPostProcess" {
+    // `Layer::InfillPostProcess` and `Layer::PathOptimization` are the stages
+    // whose perimeter views must be enriched from the arena's partitioned
+    // `SliceIR` (ticket 47; native/wasm leg parity for
+    // `push_infill_postprocess_regions`): the four role partitions,
+    // `raft_fill`, `tool_index` and `wall_source_region_id` live only on the
+    // `SliceIR` regions, and the infill linker's `RoleBoundaries::is_partitioned`
+    // / path optimization's `reduce_infill_retraction` sparse-infill check are
+    // unreachable without them.
+    let mut regions = if matches!(
+        stage_export,
+        "Layer::InfillPostProcess" | "Layer::PathOptimization"
+    ) {
         native_infill_postprocess_regions(
             input,
             layer_index,
@@ -1082,7 +1090,11 @@ fn native_layer_perimeter_regions(
         // No geometry or prepared fields are cached in the selection. Missing
         // selected perimeter identities receive an explicitly empty SDK view.
         for (origin, config) in &selection.perimeter_configs {
-            let present = if stage_export == "Layer::InfillPostProcess" && input.slice.is_some() {
+            let present = if matches!(
+                stage_export,
+                "Layer::InfillPostProcess" | "Layer::PathOptimization"
+            ) && input.slice.is_some()
+            {
                 input.slice.is_some_and(|slice| {
                     slice.global_layer_index == layer_index
                         && slice.regions.iter().any(|region| {

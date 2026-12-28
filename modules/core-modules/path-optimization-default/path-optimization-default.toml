@@ -62,6 +62,25 @@ default = "gcode"
 display = "Retraction Mode"
 group   = "Travel Retraction"
 
+# Canonical `PrintConfig.cpp` `PrintConfigDef::init_fff_params` coBool key
+# (`GCode::needs_retraction` in `GCode.cpp`): skip retraction (and paired
+# unretract / Z-hop) when the travel is entirely inside a sparse-infill area.
+[config.schema.reduce_infill_retraction]
+type    = "bool"
+default = false
+display = "Reduce Infill Retraction"
+group   = "Travel Retraction"
+
+# Host-owned typed `ResolvedConfig::sparse_infill_density` percent magnitude
+# (default 20). Declared here so the bound module view carries it; no default
+# is mirrored (S9: ModuleDefaultForHostKey).
+[config.schema.sparse_infill_density]
+type    = "float"
+min     = 0.0
+max     = 100.0
+display = "Sparse Infill Density"
+group   = "Travel Retraction"
+
 [hints]
 estimated-ms-per-layer = 1
 layer-parallel-safe    = true

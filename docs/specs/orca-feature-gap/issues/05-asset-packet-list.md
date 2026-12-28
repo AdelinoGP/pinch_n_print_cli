@@ -497,7 +497,9 @@ standalone packet.** Both canonical reads are riders on the exclude-object
 seam (`m_enable_exclude_object` + `M624` label codes — P44 / ticket 51
 scope, still open); wiring the bool alone would be declaration-only
 (rule 1). Sequences after (or folds into) P44 when ticket 51 lands
-(6→7 keys stays under the B ceiling 12).
+(6→7 keys stays under the B ceiling 12). Packet `orca-feature-gaps_24`
+landed the P44 exclude-object seam; `support_object_skip_flush` stays with
+ticket 203 (`203-by-object-m624-skip-flush-mask.md`).
 
 ### P42 — Multimaterial / Ooze prevention — emitter (5 keys, Tier B)
 
@@ -531,9 +533,19 @@ unimplemented** by ticket 50: all canonical reads are Type2 priming-tower
 flows with no port subject (purge-only tower); sequences after ticket 122
 (prime tower body parity). P43 now covers 1 key.
 
-### P44 — Others / G-code output — emitter (6 keys, Tier B)
+### P44 — Others / G-code output — emitter (5 keys implemented; Tier B)
 
-`exclude_object`, `filename_format`, `gcode_comments`, `gcode_flavor`, `gcode_label_objects`, `reduce_infill_retraction`
+**Implemented by packet `orca-feature-gaps_24_gcode-output-emitter-modes`.**
+`exclude_object`, `gcode_comments`, `gcode_label_objects` — live in
+`DefaultGCodeEmitter` (`HOST_RUNTIME_KEYS` + extension accessors).
+`reduce_infill_retraction` — live in `com.core.path-optimization-default`
+(owner re-derived to the module, padding twin deleted).
+`gcode_skip_config_block` — added (folded from ticket 165) and live in
+`ThumbnailAwareSerializer`.
+
+**Dropped / returned:** `gcode_flavor` is dropped (already live; strict
+unknown-value rejection follow-up in ticket 216). `filename_format` is
+returned to host-export/CLI (follow-up draft in ticket 216).
 
 ### P45 — Others / Special mode — emitter (5 keys, Tier B)
 

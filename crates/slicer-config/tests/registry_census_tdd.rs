@@ -308,8 +308,8 @@ fn host_runtime_rows_are_exact() {
     // twelve packet-35 acceleration keys + nine packet-38 per-role/travel XY
     // jerk and first-layer JD rows + four packet-74 ZAA rows + eight packet-22
     // retraction/restart/lift/cut-placeholder rows + five packet-25 spiral-vase
-    // rows = 162.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 162);
+    // rows + four packet-24 G-code output-mode rows = 166.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 166);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -685,6 +685,11 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "spiral_mode_max_xy_smoothing",
             "spiral_starting_flow_ratio",
             "spiral_finishing_flow_ratio",
+            // Packet orca-feature-gaps_24: G-code output modes.
+            "exclude_object",
+            "gcode_label_objects",
+            "gcode_comments",
+            "gcode_skip_config_block",
         ]
     );
 

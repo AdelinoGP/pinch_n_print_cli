@@ -363,7 +363,7 @@ findings (the one flagged row was a stale-asset artifact).
 | `interlocking_orientation` | C | new interlocking module |
 | `mmu_segmented_region_interlocking_depth` | A | **already live**, re-derived by ticket 98: host built-in `run_phase5_width_limit` (`crates/slicer-core/src/algos/paint_segmentation/`), not a module. This row contradicted this file's own "ResolvedConfig-only keys" special ruling, which was right. Declared in `docs/config/host-keys.toml` `[resolved_config]` by ticket 98; P91 dissolved |
 | `mmu_segmented_region_max_width` | A | **already live**, re-derived by ticket 98: host built-in `run_phase5_width_limit` (`crates/slicer-core/src/algos/paint_segmentation/`), not a module. Declared in `docs/config/host-keys.toml` `[resolved_config]` by ticket 98; P91 dissolved. Parity defect in the shipped pass filed as ticket 150 |
-| `support_object_skip_flush` | B | crates/slicer-gcode (exclude-object emission) — **returned to queue, unimplemented** by ticket 48: both canonical reads (`GCode.cpp` sequential-toolchange + by-layer extrusion loop) are gated on `m_enable_exclude_object` (BBL + non-calib + exclude) and emit `M624` label codes — none of which exists in this tree (P44 / ticket 51 scope); wiring alone would be declaration-only (rule 1). Sequences after (or folds into) P44 when ticket 51 lands |
+| `support_object_skip_flush` | B | crates/slicer-gcode (exclude-object emission) — **returned to queue, unimplemented** by ticket 48: both canonical reads (`GCode.cpp` sequential-toolchange + by-layer extrusion loop) are gated on `m_enable_exclude_object` (BBL + non-calib + exclude) and emit `M624` label codes. Packet `orca-feature-gaps_24` landed the exclude-object seam; the Bambu `M624` skip-flush mask stays with ticket 203 (`203-by-object-m624-skip-flush-mask.md`) |
 
 ### Multimaterial / Ooze prevention
 | `ooze_prevention` | B | crates/slicer-gcode (standby_temperature in serialize.rs) — **blocked, unimplemented** by ticket 49: standby arms need per-filament nozzle-temp vectors (Tier D) the host cannot see (its only temp field is the unrelated `filament_flush_temp`); re-filed as ticket 139, blocked on ticket 125 |
@@ -419,13 +419,14 @@ findings (the one flagged row was a stale-asset artifact).
 | `fuzzy_skin_scale` | A | fuzzy-skin |
 
 ### Others / G-code output
-| `exclude_object` | B | crates/slicer-gcode (flavor.rs) |
-| `filename_format` | B | crates/slicer-gcode (flavor.rs) |
+| `exclude_object` | B | crates/slicer-gcode (`DefaultGCodeEmitter`; `HOST_RUNTIME_KEYS` extension accessor) — **live** (packet `orca-feature-gaps_24`): Klipper `EXCLUDE_OBJECT_DEFINE`/`START`/`END`, Marlin/Marlin2/RepRapFirmware `M486`, none for Repetier |
+| `filename_format` | B | **returned to host-export/CLI** (not the emitter; `DefaultGCodeEmitter` never touches filesystem paths; follow-up draft in ticket 216) |
 | `gcode_add_line_number` | B | host export orchestration (crates/slicer-runtime; GUI post-processor in canonical) — **landed directly, ticket 91** |
-| `gcode_comments` | B | crates/slicer-gcode (flavor.rs) |
-| `gcode_flavor` | B | crates/slicer-gcode (flavor.rs) |
-| `gcode_label_objects` | B | crates/slicer-gcode (flavor.rs) |
-| `reduce_infill_retraction` | B | crates/slicer-gcode (flavor.rs) |
+| `gcode_comments` | B | crates/slicer-gcode (`DefaultGCodeEmitter`; `HOST_RUNTIME_KEYS`) — **live** (packet `orca-feature-gaps_24`): opt-in `; filament: tool=<n> role=<label>` diagnostics |
+| `gcode_flavor` | B | crates/slicer-gcode (`flavor.rs`) — **dropped from packet scope (already live)**; strict unknown-value rejection follow-up in ticket 216 |
+| `gcode_label_objects` | B | crates/slicer-gcode (`DefaultGCodeEmitter`; `HOST_RUNTIME_KEYS`) — **live** (packet `orca-feature-gaps_24`): independent `; OBJECT_START/END id=...` labels |
+| `gcode_skip_config_block` | B | crates/slicer-gcode (`ThumbnailAwareSerializer`; `HOST_RUNTIME_KEYS`) — **live** (packet `orca-feature-gaps_24`, folded from ticket 165) |
+| `reduce_infill_retraction` | B | **owner `path-optimization-default`** (module manifest + `run_path_optimization`) — **live** (packet `orca-feature-gaps_24`); `ORCA_CONFIG_PADDING` twin deleted |
 
 ### Others / Post-processing Scripts
 | `post_process` | B | host export orchestration (crates/slicer-runtime) — **landed directly, ticket 92** |

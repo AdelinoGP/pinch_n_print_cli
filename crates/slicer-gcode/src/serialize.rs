@@ -906,14 +906,26 @@ impl GCodeSerializer for ThumbnailAwareSerializer {
 
         // 3. Append CONFIG_BLOCK at the end of the output, with the per-filament
         // colour list sized to the tools in use (drives the OrcaSlicer preview).
-        let config_block = serialize_config_block_with_profile(
-            &self.raw_config,
-            &colour_csv,
-            self.flavor,
-            self.compat_profile,
-        );
+        // `gcode_skip_config_block` (`GCode::_do_export`'s `!skip_config_block`
+        // guard in `GCode.cpp`) suppresses the entire block; default false
+        // keeps the output byte-identical.
+        let skip_config_block = match self.raw_config.get("gcode_skip_config_block") {
+            Some(value) => {
+                slicer_ir::resolved_config::extract_bool("gcode_skip_config_block", value)
+                    .map_err(|error| GCodeEmitError::Config(error.to_string()))?
+            }
+            None => false,
+        };
         let mut result = base;
-        result.push_str(&config_block);
+        if !skip_config_block {
+            let config_block = serialize_config_block_with_profile(
+                &self.raw_config,
+                &colour_csv,
+                self.flavor,
+                self.compat_profile,
+            );
+            result.push_str(&config_block);
+        }
         Ok(result)
     }
 }
@@ -1951,9 +1963,10 @@ mod tests {
         for key in ORCA_CONFIG_REJECTED_KEYS {
             cfg.insert((*key).to_string(), ConfigValue::Bool(true));
         }
-        // Deleted padding rows (packet 33; packet 25's `spiral_mode` is the
-        // latest removal) shrink the padding table, so the fixture takes 48
-        // real keys to keep the remaining padding rows load-bearing:
+        // Deleted padding rows (packet 33; packets 18, 24, 25 removed
+        // `ironing_type`, `ironing_inset`, `reduce_infill_retraction`, and
+        // `spiral_mode`) shrink the padding table, so the fixture takes 52
+        // real keys to keep every remaining padding row load-bearing:
         // pre-padding accepted stays below 96 and the padding loop must still
         // reach CONFIG_BLOCK_ACCEPTED_TARGET.
         let real_keys: Vec<&str> = reference_keys
@@ -1964,7 +1977,7 @@ mod tests {
                         .iter()
                         .any(|(padding, _)| padding == key)
             })
-            .take(49)
+            .take(52)
             .collect();
         for key in &real_keys {
             cfg.insert((*key).to_string(), ConfigValue::Bool(true));

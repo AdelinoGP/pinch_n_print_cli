@@ -1998,6 +1998,166 @@ impl EmitState {
     }
 }
 
+/// Per-print object-run marker plan (`exclude_object`, `gcode_label_objects`;
+/// packet orca-feature-gaps_24).
+///
+/// Built once per emission from the sorted unique raw object IDs so firmware
+/// tokens, `M486` ordinals, and leading `EXCLUDE_OBJECT_DEFINE` / `M486`
+/// definitions are deterministic across layers and instances, matching
+/// canonical `GCode::set_object_info` / `GCode::process_layer` (`GCode.cpp`).
+struct ObjectMarkerPlan {
+    exclude_object: bool,
+    label_objects: bool,
+    flavor: GcodeFlavor,
+    ids_sorted: Vec<String>,
+}
+
+/// Firmware object token: `pnp_` + lowercase UTF-8 hex of the raw ID (total,
+/// collision-free, injection-safe).
+fn object_firmware_token(id: &str) -> String {
+    let mut token = String::with_capacity(4 + id.len() * 2);
+    token.push_str("pnp_");
+    for byte in id.as_bytes() {
+        use std::fmt::Write as _;
+        let _ = write!(token, "{byte:02x}");
+    }
+    token
+}
+
+/// Human comment object ID: replace `\r` and `\n` with `_` so no ID can
+/// inject a G-code line.
+fn sanitize_object_comment_id(id: &str) -> String {
+    id.chars()
+        .map(|ch| if ch == '\r' || ch == '\n' { '_' } else { ch })
+        .collect()
+}
+
+impl ObjectMarkerPlan {
+    fn new(
+        exclude_object: bool,
+        label_objects: bool,
+        flavor: GcodeFlavor,
+        ids: impl IntoIterator<Item = String>,
+    ) -> Self {
+        let ids_sorted: Vec<String> = ids
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        Self {
+            exclude_object,
+            label_objects,
+            flavor,
+            ids_sorted,
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.label_objects || (self.exclude_object && !matches!(self.flavor, GcodeFlavor::Repetier))
+    }
+
+    /// 0-based ordinal assigned by lexicographically sorted unique raw IDs.
+    fn ordinal(&self, id: &str) -> usize {
+        self.ids_sorted
+            .iter()
+            .position(|candidate| candidate == id)
+            .unwrap_or(0)
+    }
+
+    /// Leading definition block emitted once before the first layer/instance
+    /// (`GCode::set_object_info` in `GCode.cpp`; Klipper emits one
+    /// `EXCLUDE_OBJECT_DEFINE` per object, Marlin/Marlin2/RepRapFirmware the
+    /// optional `M486` definition block, Repetier none).
+    fn definition_commands(&self) -> Vec<GCodeCommand> {
+        let mut commands = Vec::new();
+        if !self.exclude_object {
+            return commands;
+        }
+        match self.flavor {
+            GcodeFlavor::Klipper => {
+                for id in &self.ids_sorted {
+                    commands.push(GCodeCommand::Raw {
+                        text: format!("EXCLUDE_OBJECT_DEFINE NAME={}", object_firmware_token(id)),
+                    });
+                }
+            }
+            GcodeFlavor::Marlin | GcodeFlavor::Marlin2 => {
+                for (ordinal, id) in self.ids_sorted.iter().enumerate() {
+                    let name = object_firmware_token(id);
+                    commands.push(GCodeCommand::Raw {
+                        text: format!("M486 S{ordinal}"),
+                    });
+                    commands.push(GCodeCommand::Raw {
+                        text: format!("M486 A{name}"),
+                    });
+                    commands.push(GCodeCommand::Raw {
+                        text: "M486 S-1".to_string(),
+                    });
+                }
+            }
+            GcodeFlavor::RepRapFirmware => {
+                for (ordinal, id) in self.ids_sorted.iter().enumerate() {
+                    let name = object_firmware_token(id);
+                    commands.push(GCodeCommand::Raw {
+                        text: format!("M486 S{ordinal} A\"{name}\""),
+                    });
+                    commands.push(GCodeCommand::Raw {
+                        text: "M486 S-1".to_string(),
+                    });
+                }
+            }
+            GcodeFlavor::Repetier => {}
+        }
+        commands
+    }
+
+    fn start_commands(&self, id: &str) -> Vec<GCodeCommand> {
+        let mut commands = Vec::new();
+        if self.label_objects {
+            commands.push(GCodeCommand::Raw {
+                text: format!("; OBJECT_START id={}", sanitize_object_comment_id(id)),
+            });
+        }
+        if self.exclude_object {
+            match self.flavor {
+                GcodeFlavor::Klipper => commands.push(GCodeCommand::Raw {
+                    text: format!("EXCLUDE_OBJECT_START NAME={}", object_firmware_token(id)),
+                }),
+                GcodeFlavor::Marlin | GcodeFlavor::Marlin2 | GcodeFlavor::RepRapFirmware => {
+                    commands.push(GCodeCommand::Raw {
+                        text: format!("M486 S{}", self.ordinal(id)),
+                    });
+                }
+                GcodeFlavor::Repetier => {}
+            }
+        }
+        commands
+    }
+
+    fn end_commands(&self, id: &str) -> Vec<GCodeCommand> {
+        let mut commands = Vec::new();
+        if self.label_objects {
+            commands.push(GCodeCommand::Raw {
+                text: format!("; OBJECT_END id={}", sanitize_object_comment_id(id)),
+            });
+        }
+        if self.exclude_object {
+            match self.flavor {
+                GcodeFlavor::Klipper => commands.push(GCodeCommand::Raw {
+                    text: format!("EXCLUDE_OBJECT_END NAME={}", object_firmware_token(id)),
+                }),
+                GcodeFlavor::Marlin | GcodeFlavor::Marlin2 | GcodeFlavor::RepRapFirmware => {
+                    commands.push(GCodeCommand::Raw {
+                        text: "M486 S-1".to_string(),
+                    });
+                }
+                GcodeFlavor::Repetier => {}
+            }
+        }
+        commands
+    }
+}
+
 /// What one [`DefaultGCodeEmitter::emit_instance`] pass emitted.
 ///
 /// The driver accumulates these across instances (a by-object print's
@@ -2192,6 +2352,40 @@ impl DefaultGCodeEmitter {
         // entity, not the whole print's first row, whose leading entity may
         // belong to a later instance (objects starting on different tools).
         let by_object_driver = print_sequence == PrintSequence::ByObject && objects.len() > 1;
+
+        // Object-run labels / firmware exclusion markers (packet
+        // orca-feature-gaps_24). Resolved once so a malformed value is a typed
+        // config error, never a silent fallback.
+        let exclude_object = self
+            .resolved_config
+            .exclude_object()
+            .map_err(GCodeEmitError::Config)?;
+        let gcode_label_objects = self
+            .resolved_config
+            .gcode_label_objects()
+            .map_err(GCodeEmitError::Config)?;
+        let gcode_comments = self
+            .resolved_config
+            .gcode_comments()
+            .map_err(GCodeEmitError::Config)?;
+        let marker_ids: Vec<String> = if by_object_driver {
+            objects
+                .iter()
+                .map(|object| object.id.clone())
+                .collect::<Vec<_>>()
+        } else {
+            layer_irs
+                .iter()
+                .flat_map(|layer| {
+                    layer
+                        .ordered_entities
+                        .iter()
+                        .map(|entity| entity.region_key.object_id.clone())
+                })
+                .collect()
+        };
+        let object_markers =
+            ObjectMarkerPlan::new(exclude_object, gcode_label_objects, self.flavor, marker_ids);
         log::debug!(
             "gcode_emit: print_sequence={print_sequence:?} objects={} \
              by_object_driver={by_object_driver}",
@@ -2222,6 +2416,11 @@ impl DefaultGCodeEmitter {
         if let Some(pa_cmd) = self.pressure_advance_command_for_tool(initial_tool) {
             commands.push(pa_cmd);
         }
+
+        // Leading object definitions (`GCode::set_object_info` in `GCode.cpp`):
+        // sorted Klipper `EXCLUDE_OBJECT_DEFINE` lines, or the Marlin-family
+        // `M486` definition block, ahead of the first layer / instance.
+        commands.extend(object_markers.definition_commands());
 
         // Driver seam (packet 58). A by-object print with more than one object
         // walks `objects` in order — one `emit_instance` per object, each over
@@ -2322,12 +2521,23 @@ impl DefaultGCodeEmitter {
                 commands.push(GCodeCommand::Raw {
                     text: format!(";OBJECT:{}", object.id),
                 });
+                // By-object marker seam: emit the enabled start label / firmware
+                // marker immediately AFTER `;OBJECT:<id>` so `machine-gcode-emit`'s
+                // `printing_by_object_gcode` splice directly before `;OBJECT:<id>`
+                // stays untouched.
+                if object_markers.active() {
+                    commands.extend(object_markers.start_commands(&object.id));
+                }
 
                 state.prev_layer_z = None;
                 state.last_height_delta = self.resolved_config.initial_layer_print_height as f32;
                 state.prev_role = None;
 
-                let instance = self.emit_instance(&rows, &mut commands, &mut state)?;
+                let instance =
+                    self.emit_instance(&rows, &mut commands, &mut state, None, gcode_comments)?;
+                if object_markers.active() {
+                    commands.extend(object_markers.end_commands(&object.id));
+                }
                 finished_instances += 1;
                 totals.emitted_rows += instance.emitted_rows;
                 if let Some(instance_max_z) = instance.max_printed_z {
@@ -2345,7 +2555,13 @@ impl DefaultGCodeEmitter {
             }
             totals
         } else {
-            self.emit_instance(layer_irs, &mut commands, &mut state)?
+            self.emit_instance(
+                layer_irs,
+                &mut commands,
+                &mut state,
+                Some(&object_markers),
+                gcode_comments,
+            )?
         };
         state.emitted_layer_count += summary.emitted_rows;
         if let Some(instance_max_z) = summary.max_printed_z {
@@ -2699,6 +2915,8 @@ impl DefaultGCodeEmitter {
         rows: &[LayerCollectionIR],
         commands: &mut Vec<GCodeCommand>,
         state: &mut EmitState,
+        object_markers: Option<&ObjectMarkerPlan>,
+        gcode_comments: bool,
     ) -> Result<InstanceSummary, GCodeEmitError> {
         // Filament cross-sectional area (mm²) for volumetric E, per active
         // tool. Extruded volume is width × layer-height × path-length (mm³);
@@ -3114,6 +3332,11 @@ impl DefaultGCodeEmitter {
             // Process each entity
             let mut seen_entity_ids: std::collections::HashSet<u64> =
                 std::collections::HashSet::new();
+            // By-layer object-run tracking (packet orca-feature-gaps_24): runs
+            // key on contiguous `PrintEntity.region_key.object_id` runs and
+            // never cross layer boundaries. By-object emission passes `None`
+            // here and brackets each instance at the `;OBJECT:<id>` seam.
+            let mut active_object_id: Option<String> = None;
             for (entity_idx, entity) in layer.ordered_entities.iter().enumerate() {
                 let entity_idx = entity_idx as u32;
                 let points = &entity.path.points;
@@ -3136,6 +3359,22 @@ impl DefaultGCodeEmitter {
                         layer_index: layer.global_layer_index,
                         entity_id: entity.entity_id,
                     });
+                }
+
+                // By-layer object-run boundary: close the previous run and open
+                // the next before this entity's `;TYPE:` / moves. Labels and
+                // firmware markers are independent.
+                if let Some(plan) = object_markers {
+                    if plan.active() {
+                        let object_id = entity.region_key.object_id.as_str();
+                        if active_object_id.as_deref() != Some(object_id) {
+                            if let Some(previous) = active_object_id.take() {
+                                commands.extend(plan.end_commands(&previous));
+                            }
+                            commands.extend(plan.start_commands(object_id));
+                            active_object_id = Some(object_id.to_string());
+                        }
+                    }
                 }
 
                 // Defensive: wall loops are emitted with an explicit closing
@@ -3231,6 +3470,7 @@ impl DefaultGCodeEmitter {
 
                 // Emit Move commands for each point in the path
                 let mut prev_point: Option<&slicer_ir::Point3WithWidth> = None;
+                let mut verbose_comment_emitted = false;
                 for &original_index in &kept_indices_buf {
                     for point_annotation in point_annotations {
                         let point_index = i64::from(point_annotation.point_index);
@@ -3313,6 +3553,22 @@ impl DefaultGCodeEmitter {
 
                     state.e_position += e_delta;
                     *state.filament_per_tool.entry(active_tool).or_insert(0.0) += e_delta;
+
+                    // Verbose diagnostic (`gcode_comments`): one
+                    // `; filament: tool=<current_tool> role=<label>` line before
+                    // this extrusion entity's first nonzero-E move. Travel-only
+                    // and zero-extrusion entities never reach this branch.
+                    if gcode_comments && !verbose_comment_emitted && e_delta != 0.0 && !is_travel {
+                        let full_label = compat::type_label(self.compat_profile, role);
+                        let role_label = full_label.strip_prefix(";TYPE:").unwrap_or(&full_label);
+                        commands.push(GCodeCommand::Raw {
+                            text: format!(
+                                "; filament: tool={} role={}",
+                                state.current_tool, role_label
+                            ),
+                        });
+                        verbose_comment_emitted = true;
+                    }
 
                     let (offset_x, offset_y) = self.extruder_offset_for_tool(active_tool);
                     commands.push(GCodeCommand::Move {
@@ -3662,6 +3918,12 @@ impl DefaultGCodeEmitter {
                         });
                     }
                 }
+            }
+
+            // Close the final by-layer object run at layer end; runs never cross
+            // a layer boundary.
+            if let (Some(plan), Some(previous)) = (object_markers, active_object_id.take()) {
+                commands.extend(plan.end_commands(&previous));
             }
 
             // Trailing annotations whose anchor lies past the last entity
@@ -4813,7 +5075,7 @@ mod tests {
         let mut state = EmitState::new(&ResolvedConfig::default());
 
         let summary_a = emitter
-            .emit_instance(&rows_a, &mut commands, &mut state)
+            .emit_instance(&rows_a, &mut commands, &mut state, None, false)
             .expect("instance A");
         assert_eq!(
             summary_a.emitted_rows, 2,
@@ -4857,7 +5119,7 @@ mod tests {
         // so the layer-boundary reset on the second call commands one tool
         // change, and both tools land in the same filament map.
         let summary_b = emitter
-            .emit_instance(&rows_b, &mut commands, &mut state)
+            .emit_instance(&rows_b, &mut commands, &mut state, None, false)
             .expect("instance B");
         assert_eq!(summary_b.emitted_rows, 1);
         assert_eq!(summary_b.max_printed_z, Some(0.6));

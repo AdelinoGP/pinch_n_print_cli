@@ -2982,3 +2982,121 @@ fn extruder_offset_shifts_inter_object_travel() {
         "the next_start travel is shifted by the incoming tool's (-10, -5) offset"
     );
 }
+
+// ============================================================================
+// AC-4 (packet orca-feature-gaps_24) — object markers follow the ;OBJECT: sentinel
+// ============================================================================
+
+/// AC-4. In a two-instance by-object emission with `exclude_object = true` and
+/// `gcode_label_objects = true`, each instance's `;OBJECT:<id>` sentinel
+/// precedes its start label / firmware marker, and the inter-object transition
+/// block still sits immediately before the next `;OBJECT:<id>` so
+/// `machine-gcode-emit`'s `printing_by_object_gcode` splice site stays intact.
+#[test]
+fn object_markers_follow_by_object_sentinel() {
+    let mut config = config("by object");
+    config
+        .extensions
+        .insert("exclude_object".to_string(), ConfigValue::Bool(true));
+    config
+        .extensions
+        .insert("gcode_label_objects".to_string(), ConfigValue::Bool(true));
+    let emitter = DefaultGCodeEmitter::new("by-object-object-marker-test".to_string())
+        .with_resolved_config(config)
+        .with_flavor(GcodeFlavor::Klipper);
+
+    let rows = vec![row(
+        0,
+        0.2,
+        vec![
+            entity(OBJECT_A, 101, 10.0, 0.2, 0),
+            entity(OBJECT_B, 201, 20.0, 0.2, 0),
+        ],
+    )];
+    let objects = vec![object(OBJECT_A), object(OBJECT_B)];
+    let gcode = emitter
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-object emission with object markers");
+
+    let raw_at = |index: usize| -> &str {
+        match &gcode.commands[index] {
+            GCodeCommand::Raw { text } => text.as_str(),
+            other => panic!("expected Raw at {index}, got {other:?}"),
+        }
+    };
+
+    let a_marker = index_of_raw(&gcode.commands, ";OBJECT:obj-a");
+    let b_marker = index_of_raw(&gcode.commands, ";OBJECT:obj-b");
+    assert!(
+        raw_at(a_marker + 1).starts_with("; OBJECT_START id=obj-a"),
+        "instance A's start label must immediately follow ;OBJECT:obj-a, got {:?}",
+        raw_at(a_marker + 1)
+    );
+    assert!(
+        raw_at(a_marker + 2).starts_with("EXCLUDE_OBJECT_START NAME=pnp_"),
+        "instance A's firmware start marker must follow ;OBJECT:obj-a, got {:?}",
+        raw_at(a_marker + 2)
+    );
+    assert!(
+        raw_at(b_marker + 1).starts_with("; OBJECT_START id=obj-b"),
+        "instance B's start label must immediately follow ;OBJECT:obj-b, got {:?}",
+        raw_at(b_marker + 1)
+    );
+    assert!(
+        raw_at(b_marker + 2).starts_with("EXCLUDE_OBJECT_START NAME=pnp_"),
+        "instance B's firmware start marker must follow ;OBJECT:obj-b, got {:?}",
+        raw_at(b_marker + 2)
+    );
+
+    // Each instance's end markers precede the next instance's transition block
+    // (or end the stream for the last instance).
+    let a_end_label = index_of_raw(&gcode.commands, "; OBJECT_END id=obj-a");
+    let a_end_marker = gcode
+        .commands
+        .iter()
+        .position(|command| {
+            matches!(command, GCodeCommand::Raw { text }
+                if text.starts_with("EXCLUDE_OBJECT_END NAME=pnp_"))
+        })
+        .expect("instance A must emit EXCLUDE_OBJECT_END");
+    assert!(
+        a_end_label < a_end_marker && a_end_marker < b_marker,
+        "instance A's end markers must close before the transition into B \
+         (label {a_end_label}, marker {a_end_marker}, b marker {b_marker})"
+    );
+    let b_end_label = index_of_raw(&gcode.commands, "; OBJECT_END id=obj-b");
+    assert!(
+        b_end_label > b_marker,
+        "instance B's end label must follow its start"
+    );
+
+    // The `printing_by_object_gcode` splice seam immediately before
+    // `;OBJECT:obj-b` is untouched: the three transition commands (retract,
+    // lift, XY travel) remain directly ahead of the sentinel.
+    assert!(
+        b_marker >= 3,
+        "transition block must exist before ;OBJECT:obj-b"
+    );
+    match &gcode.commands[b_marker - 3] {
+        GCodeCommand::Retract { .. } => {}
+        other => panic!("expected boundary Retract three commands before marker, got {other:?}"),
+    }
+    match &gcode.commands[b_marker - 2] {
+        GCodeCommand::Move {
+            x: None,
+            y: None,
+            z: Some(_),
+            ..
+        } => {}
+        other => panic!("expected lift Z move two commands before marker, got {other:?}"),
+    }
+    match &gcode.commands[b_marker - 1] {
+        GCodeCommand::Move {
+            x: Some(_),
+            y: Some(_),
+            z: None,
+            ..
+        } => {}
+        other => panic!("expected XY travel move immediately before marker, got {other:?}"),
+    }
+}

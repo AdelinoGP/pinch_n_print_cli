@@ -1233,9 +1233,18 @@ impl WasmRuntimeDispatcher {
                 )
                 .map_err(mk_inst_err)?;
                 let mem_initial_bytes = store.data().mem_tracker.current_bytes;
-                let region_handles =
+                // `reduce_infill_retraction` reads the destination region's
+                // partitioned `sparse_infill_area` (packet orca-feature-gaps_24),
+                // which lives only on the `SliceIR` region; enrich the path
+                // optimization views from the current slice exactly like
+                // `Layer::InfillPostProcess` (falling back to perimeter-only
+                // identities when the slice has no model views).
+                let region_handles = if transport.models.is_empty() {
                     push_perimeter_regions(&mut store, transport, None, layer_index)
-                        .map_err(mk_ctx_err)?;
+                } else {
+                    push_infill_postprocess_regions(&mut store, transport)
+                }
+                .map_err(mk_ctx_err)?;
                 let output = store
                     .data_mut()
                     .push_gcode_output_builder()
