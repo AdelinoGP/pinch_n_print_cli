@@ -41,6 +41,11 @@ pub struct EstimatorLimits {
     pub jerk_z: f32,
     /// E jerk (mm/s).
     pub jerk_e: f32,
+    /// Minimum extruding move speed (mm/s), from `machine_min_extruding_rate`.
+    /// A floor: when positive it raises slower extruding moves to this speed.
+    pub min_extruding_rate: f32,
+    /// Minimum travel move speed (mm/s), from `machine_min_travel_rate`.
+    pub min_travel_rate: f32,
 }
 
 impl Default for EstimatorLimits {
@@ -54,6 +59,8 @@ impl Default for EstimatorLimits {
             jerk_xy: 9.0,
             jerk_z: 0.2,
             jerk_e: 2.5,
+            min_extruding_rate: 0.0,
+            min_travel_rate: 0.0,
         }
     }
 }
@@ -115,6 +122,18 @@ impl EstimatorLimits {
                 .machine_max_jerk_e
                 .map(|p| p.select(silent))
                 .unwrap_or(d.jerk_e),
+            min_extruding_rate: cfg
+                .machine_min_extruding_rate()
+                .ok()
+                .flatten()
+                .map(|p| p.select(silent))
+                .unwrap_or(d.min_extruding_rate),
+            min_travel_rate: cfg
+                .machine_min_travel_rate()
+                .ok()
+                .flatten()
+                .map(|p| p.select(silent))
+                .unwrap_or(d.min_travel_rate),
         }
     }
 }
@@ -293,6 +312,8 @@ fn collect_segments(
     let jerk_xy = limits.jerk_xy as f64;
     let jerk_z = limits.jerk_z as f64;
     let jerk_e = limits.jerk_e as f64;
+    let min_extruding_rate = f64::from(limits.min_extruding_rate);
+    let min_travel_rate = f64::from(limits.min_travel_rate);
 
     for (command_index, command) in gcode_ir.commands.iter().enumerate() {
         match command {
@@ -357,6 +378,16 @@ fn collect_segments(
                         (AxisClass::Z, max_z, jerk_z, (0.0, 0.0))
                     };
                     let v = if feed_mm_s > 0.0 { feed_mm_s } else { cap };
+                    // `machine_min_*_rate` is a speed floor: raise slower moves
+                    // to the configured minimum before applying the axis cap
+                    // (canonical `GCodeProcessor::get_min_extruding_rate` /
+                    // `get_min_travel_rate`). Zero leaves behavior identical.
+                    let min_rate = if is_travel {
+                        min_travel_rate
+                    } else {
+                        min_extruding_rate
+                    };
+                    let v = if min_rate > 0.0 { v.max(min_rate) } else { v };
                     if track_command_indices {
                         command_indices.push(command_index);
                     }

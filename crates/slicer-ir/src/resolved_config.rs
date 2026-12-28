@@ -652,6 +652,216 @@ impl ResolvedConfig {
     ) -> Result<crate::ImexConfig, crate::ImexError> {
         crate::imex::parse_imex_config(|key| source.get(key))
     }
+
+    /// Read a boolean host-runtime key from the `extensions` carrier.
+    fn extension_bool(&self, key: &str, default: bool) -> Result<bool, String> {
+        match self.extensions.get(key) {
+            None => Ok(default),
+            Some(ConfigValue::Bool(value)) => Ok(*value),
+            Some(ConfigValue::Int(0)) => Ok(false),
+            Some(ConfigValue::Int(1)) => Ok(true),
+            Some(ConfigValue::String(text)) => {
+                let trimmed = text.trim();
+                if trimmed.eq_ignore_ascii_case("true") || trimmed == "1" {
+                    Ok(true)
+                } else if trimmed.eq_ignore_ascii_case("false") || trimmed == "0" {
+                    Ok(false)
+                } else {
+                    Err(format!(
+                        "config key '{key}': expected Bool value, got String {text:?}"
+                    ))
+                }
+            }
+            Some(other) => Err(format!(
+                "config key '{key}': expected Bool value, got {}",
+                variant_name(other)
+            )),
+        }
+    }
+
+    /// Read a string host-runtime key from the `extensions` carrier.
+    fn extension_string(&self, key: &str, default: &str) -> Result<String, String> {
+        match self.extensions.get(key) {
+            None => Ok(default.to_string()),
+            Some(ConfigValue::String(value)) => Ok(value.clone()),
+            Some(other) => Err(format!(
+                "config key '{key}': expected String value, got {}",
+                variant_name(other)
+            )),
+        }
+    }
+
+    /// Read a finite float host-runtime key from the `extensions` carrier.
+    fn extension_float(&self, key: &str, default: f32) -> Result<f32, String> {
+        let Some(value) = self.extensions.get(key) else {
+            return Ok(default);
+        };
+        let parsed = extract_float_or_first(key, value).map_err(|error| error.to_string())?;
+        if !parsed.is_finite() {
+            return Err(format!("config key '{key}': value {parsed} must be finite"));
+        }
+        Ok(parsed)
+    }
+
+    /// Read and range-check a float host-runtime key from `extensions`.
+    fn extension_float_bounded(
+        &self,
+        key: &str,
+        default: f32,
+        min: f32,
+        max: f32,
+    ) -> Result<f32, String> {
+        let value = self.extension_float(key, default)?;
+        if value < min || value > max {
+            return Err(format!(
+                "config key '{key}': value {value} outside allowed range [{min}, {max}]"
+            ));
+        }
+        Ok(value)
+    }
+
+    /// Read a `MachineLimitPair` host-runtime key from the `extensions` carrier.
+    fn extension_machine_limit_pair(&self, key: &str) -> Result<Option<MachineLimitPair>, String> {
+        let Some(value) = self.extensions.get(key) else {
+            return Ok(None);
+        };
+        let pair = extract_machine_limit_pair(key, value).map_err(|error| error.to_string())?;
+        if !pair.normal.is_finite() || !pair.stealth.is_finite() {
+            return Err(format!(
+                "config key '{key}': machine limit values must be finite"
+            ));
+        }
+        Ok(Some(pair))
+    }
+
+    /// Read a `MachineLimitPair` host-runtime key and require both entries
+    /// to be non-negative.
+    fn non_negative_machine_limit_pair(
+        &self,
+        key: &str,
+    ) -> Result<Option<MachineLimitPair>, String> {
+        let Some(pair) = self.extension_machine_limit_pair(key)? else {
+            return Ok(None);
+        };
+        for (index, value) in [pair.normal, pair.stealth].into_iter().enumerate() {
+            if value < 0.0 {
+                return Err(format!(
+                    "config key '{key}'[{index}]: value {value} outside allowed range [0, +inf)"
+                ));
+            }
+        }
+        Ok(Some(pair))
+    }
+
+    /// Whether `GCode::print_machine_envelope` should emit the machine
+    /// envelope (`emit_machine_limits_to_gcode`, canonical `coBool` default
+    /// `true`). Host-runtime carrier: read from `extensions`; absent reads as
+    /// the canonical default.
+    pub fn emit_machine_limits_to_gcode(&self) -> Result<bool, String> {
+        self.extension_bool("emit_machine_limits_to_gcode", true)
+    }
+
+    /// Power-loss recovery mode (`enable_power_loss_recovery`, canonical
+    /// `coEnum` default `printer_configuration`). Legacy `"1"`/`"true"`
+    /// normalize to [`PowerLossRecoveryMode::Enable`] and `"0"`/`"false"` to
+    /// [`PowerLossRecoveryMode::Disable`], matching `PrintConfig.cpp`
+    /// `handle_legacy`. Unknown values return an error naming the key.
+    pub fn enable_power_loss_recovery(&self) -> Result<PowerLossRecoveryMode, String> {
+        let key = "enable_power_loss_recovery";
+        let raw = self.extension_string(key, "printer_configuration")?;
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "printer_configuration" => Ok(PowerLossRecoveryMode::PrinterConfiguration),
+            "enable" | "1" | "true" => Ok(PowerLossRecoveryMode::Enable),
+            "disable" | "0" | "false" => Ok(PowerLossRecoveryMode::Disable),
+            _ => Err(format!(
+                "config key '{key}': unknown value '{raw}' (expected one of: {})",
+                POWER_LOSS_RECOVERY_MODE_VALUES.join(", ")
+            )),
+        }
+    }
+
+    /// Input-shaping settings (`input_shaping_*`, ticket 167). Validates the
+    /// shaper-type domain and the canonical frequency `[0, 1000]` and damping
+    /// `[0, 1]` bounds per element; every error names the offending key.
+    pub fn input_shaping_config(&self) -> Result<InputShapingConfig, String> {
+        let emit = self.extension_bool("input_shaping_emit", false)?;
+        let shaper_type = self.extension_string("input_shaping_type", "Default")?;
+        if !INPUT_SHAPER_TYPE_VALUES.contains(&shaper_type.as_str()) {
+            return Err(format!(
+                "config key 'input_shaping_type': unknown value '{shaper_type}' (expected one of: {})",
+                INPUT_SHAPER_TYPE_VALUES.join(", ")
+            ));
+        }
+        let freq_x = self.extension_float_bounded("input_shaping_freq_x", 0.0, 0.0, 1000.0)?;
+        let freq_y = self.extension_float_bounded("input_shaping_freq_y", 0.0, 0.0, 1000.0)?;
+        let damp_x = self.extension_float_bounded("input_shaping_damp_x", 0.1, 0.0, 1.0)?;
+        let damp_y = self.extension_float_bounded("input_shaping_damp_y", 0.1, 0.0, 1.0)?;
+        Ok(InputShapingConfig {
+            emit,
+            shaper_type,
+            freq_x,
+            freq_y,
+            damp_x,
+            damp_y,
+        })
+    }
+
+    /// Maximum X-axis acceleration in mm/s² (`machine_max_acceleration_x`,
+    /// canonical `coFloats` pair). `None` when absent; errors name the key.
+    pub fn machine_max_acceleration_x(&self) -> Result<Option<MachineLimitPair>, String> {
+        self.non_negative_machine_limit_pair("machine_max_acceleration_x")
+    }
+
+    /// Maximum Y-axis acceleration in mm/s² (`machine_max_acceleration_y`).
+    pub fn machine_max_acceleration_y(&self) -> Result<Option<MachineLimitPair>, String> {
+        self.non_negative_machine_limit_pair("machine_max_acceleration_y")
+    }
+
+    /// Maximum Z-axis acceleration in mm/s² (`machine_max_acceleration_z`).
+    pub fn machine_max_acceleration_z(&self) -> Result<Option<MachineLimitPair>, String> {
+        self.non_negative_machine_limit_pair("machine_max_acceleration_z")
+    }
+
+    /// Maximum E-axis acceleration in mm/s² (`machine_max_acceleration_e`).
+    pub fn machine_max_acceleration_e(&self) -> Result<Option<MachineLimitPair>, String> {
+        self.non_negative_machine_limit_pair("machine_max_acceleration_e")
+    }
+
+    /// Maximum retract acceleration in mm/s² (`machine_max_acceleration_retracting`,
+    /// canonical `coFloats`). `None` when absent; elements must be `>= 0`.
+    pub fn machine_max_acceleration_retracting(&self) -> Result<Option<MachineLimitPair>, String> {
+        self.non_negative_machine_limit_pair("machine_max_acceleration_retracting")
+    }
+
+    /// Maximum junction deviation in mm (`machine_max_junction_deviation`,
+    /// canonical `coFloats` min 0 max 0.3). Both pair entries are validated
+    /// against `[0, 0.3]`.
+    pub fn machine_max_junction_deviation(&self) -> Result<Option<MachineLimitPair>, String> {
+        let key = "machine_max_junction_deviation";
+        let Some(pair) = self.extension_machine_limit_pair(key)? else {
+            return Ok(None);
+        };
+        for (index, value) in [pair.normal, pair.stealth].into_iter().enumerate() {
+            if !(0.0..=0.3).contains(&value) {
+                return Err(format!(
+                    "config key '{key}'[{index}]: value {value} outside allowed range [0, 0.3]"
+                ));
+            }
+        }
+        Ok(Some(pair))
+    }
+
+    /// Minimum extruding speed in mm/s (`machine_min_extruding_rate`, canonical
+    /// `coFloats` default `{0, 0}`, min 0).
+    pub fn machine_min_extruding_rate(&self) -> Result<Option<MachineLimitPair>, String> {
+        self.non_negative_machine_limit_pair("machine_min_extruding_rate")
+    }
+
+    /// Minimum travel speed in mm/s (`machine_min_travel_rate`, canonical
+    /// `coFloats` default `{0, 0}`, min 0).
+    pub fn machine_min_travel_rate(&self) -> Result<Option<MachineLimitPair>, String> {
+        self.non_negative_machine_limit_pair("machine_min_travel_rate")
+    }
 }
 
 /// Parse the ten P2.1 belt keys from a key lookup (ticket 10).
@@ -2044,6 +2254,62 @@ pub const BELT_REMAP_VALUES: &[&str] = &[
 /// Accepted `belt_slice_rotation` values (Orca's `BeltRotationAxis` spelling).
 pub const BELT_ROTATION_AXIS_VALUES: &[&str] = &["none", "x", "y", "z"];
 
+/// Accepted `input_shaping_type` values (canonical `PrintConfig.cpp`
+/// `PrintConfigDef::init_fff_params` `coEnum` domain, in declaration order).
+pub const INPUT_SHAPER_TYPE_VALUES: &[&str] = &[
+    "Default", "MZV", "ZV", "ZVD", "ZVDD", "ZVDDD", "EI", "EI2", "2HUMP_EI", "EI3", "3HUMP_EI",
+    "DAA", "Disable",
+];
+
+/// Accepted `enable_power_loss_recovery` values (canonical `PrintConfig.cpp`
+/// `PrintConfigDef::init_fff_params` `coEnum` domain). Legacy `1`/`true` and
+/// `0`/`false` spellings normalize to `enable`/`disable` in the accessor
+/// (`PrintConfig.cpp::handle_legacy`).
+pub const POWER_LOSS_RECOVERY_MODE_VALUES: &[&str] =
+    &["printer_configuration", "enable", "disable"];
+
+/// Canonical `enable_power_loss_recovery` enum (`PrintConfig.hpp`
+/// `PowerLossRecoveryMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PowerLossRecoveryMode {
+    /// Leave the printer's own configuration untouched (emit nothing).
+    PrinterConfiguration,
+    /// Emit `M413 S1` / enable power-loss recovery at layer 2.
+    Enable,
+    /// Emit `M413 S0` / disable power-loss recovery at layer 2.
+    Disable,
+}
+
+impl PowerLossRecoveryMode {
+    /// Canonical config-file spelling of this mode.
+    #[must_use]
+    pub fn as_config_str(&self) -> &'static str {
+        match self {
+            Self::PrinterConfiguration => "printer_configuration",
+            Self::Enable => "enable",
+            Self::Disable => "disable",
+        }
+    }
+}
+
+/// Effective input-shaping settings read by the G-code emitter
+/// (`GCode::print_machine_envelope` / `GCodeWriter::set_input_shaping`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputShapingConfig {
+    /// Whether the emitter should emit input-shaping commands (`input_shaping_emit`).
+    pub emit: bool,
+    /// Shaper type string from [`INPUT_SHAPER_TYPE_VALUES`].
+    pub shaper_type: String,
+    /// X-axis resonant frequency in Hz.
+    pub freq_x: f32,
+    /// Y-axis resonant frequency in Hz.
+    pub freq_y: f32,
+    /// X-axis damping ratio.
+    pub damp_x: f32,
+    /// Y-axis damping ratio.
+    pub damp_y: f32,
+}
+
 /// Static config keys read directly by host runtime code.
 ///
 /// The first three rows predate packet 06; the remaining rows are the
@@ -3203,6 +3469,205 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         selector: false,
         denied_scopes: TOOL_CAPABLE_SCOPES,
         vector_scope: VectorScope::Tool,
+    },
+    // Packet 27: machine envelope, input shaping, and power-loss recovery.
+    // Canonical `PrintConfig.cpp` `init_fff_params` declarations; read through
+    // `ResolvedConfig` typed accessors (zero new typed fields).
+    HostRuntimeKey {
+        key: "emit_machine_limits_to_gcode",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("true"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "enable_power_loss_recovery",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("printer_configuration"),
+        meta: HostKeyMeta {
+            values: POWER_LOSS_RECOVERY_MODE_VALUES,
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "input_shaping_emit",
+        field_type: "bool",
+        scope: SCOPE_PRINTER,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "input_shaping_type",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("Default"),
+        meta: HostKeyMeta {
+            values: INPUT_SHAPER_TYPE_VALUES,
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "input_shaping_freq_x",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(1000.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "input_shaping_freq_y",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(1000.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "input_shaping_damp_x",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0.1"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(1.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "input_shaping_damp_y",
+        field_type: "float",
+        scope: SCOPE_PRINTER,
+        default: Some("0.1"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(1.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "machine_max_acceleration_x",
+        field_type: "float-list",
+        scope: SCOPE_PRINTER,
+        default: None,
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "machine_max_acceleration_y",
+        field_type: "float-list",
+        scope: SCOPE_PRINTER,
+        default: None,
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "machine_max_acceleration_z",
+        field_type: "float-list",
+        scope: SCOPE_PRINTER,
+        default: None,
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "machine_max_acceleration_e",
+        field_type: "float-list",
+        scope: SCOPE_PRINTER,
+        default: None,
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "machine_max_junction_deviation",
+        field_type: "float-list",
+        scope: SCOPE_PRINTER,
+        default: None,
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(0.3),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "machine_min_extruding_rate",
+        field_type: "float-list",
+        scope: SCOPE_PRINTER,
+        default: None,
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "machine_min_travel_rate",
+        field_type: "float-list",
+        scope: SCOPE_PRINTER,
+        default: None,
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
 ];
 
@@ -6051,6 +6516,22 @@ mod scope_eligibility_tests {
         "machine_max_speed_x",
         "machine_max_speed_y",
         "machine_max_speed_z",
+        // Packet 27: machine envelope, input shaping, and power-loss recovery.
+        "emit_machine_limits_to_gcode",
+        "enable_power_loss_recovery",
+        "input_shaping_emit",
+        "input_shaping_type",
+        "input_shaping_freq_x",
+        "input_shaping_freq_y",
+        "input_shaping_damp_x",
+        "input_shaping_damp_y",
+        "machine_max_acceleration_x",
+        "machine_max_acceleration_y",
+        "machine_max_acceleration_z",
+        "machine_max_acceleration_e",
+        "machine_max_junction_deviation",
+        "machine_min_extruding_rate",
+        "machine_min_travel_rate",
         "use_relative_e_distances",
         "thumbnail_path",
         "wall_generator",

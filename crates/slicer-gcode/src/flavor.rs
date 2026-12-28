@@ -109,10 +109,142 @@ impl GcodeFlavor {
         }
     }
 
-    /// Mirrors `GCodeWriter.cpp::set_junction_deviation`.
-    pub fn set_junction_deviation(&self, jd: f32) -> Option<String> {
+    /// Mirrors `GCodeWriter.cpp::set_junction_deviation`: Marlin2 only, only
+    /// when both the junction deviation and the writer's configured maximum
+    /// are positive, clamped to the maximum and formatted with three decimals.
+    pub fn set_junction_deviation(&self, jd: f32, max_jd: f32) -> Option<String> {
+        if matches!(self, Self::Marlin2) && max_jd > 0.0 && jd > 0.0 {
+            let clamped = if jd <= max_jd { jd } else { max_jd };
+            Some(format!("M205 J{:.3}\n", clamped))
+        } else {
+            None
+        }
+    }
+
+    /// Mirrors `GCodeWriter.cpp::set_input_shaping`.
+    ///
+    /// `type == "Disable"` normalizes to `axis = 'A'`, `freq = 0`,
+    /// `damp = 0`, `type = "Default"` before validation, matching canonical.
+    /// Invalid `freq < 0`, `damp < 0 || damp > 1`, or an axis outside
+    /// `X`/`Y`/`Z`/`A` returns a named error; unsupported flavors (Marlin
+    /// legacy, Repetier) return the canonical runtime error text.
+    pub fn set_input_shaping(
+        &self,
+        axis: char,
+        mut damp: f32,
+        mut freq: f32,
+        shaper_type: &str,
+    ) -> Result<Option<String>, String> {
+        let mut axis = axis;
+        let mut shaper = shaper_type;
+        let disable = shaper == "Disable";
+        if disable {
+            freq = 0.0;
+            damp = 0.0;
+            axis = 'A';
+            shaper = "Default";
+        } else if freq < 0.0
+            || !(0.0..=1.0).contains(&damp)
+            || !matches!(axis, 'X' | 'Y' | 'Z' | 'A')
+        {
+            return Err(format!(
+                "Invalid input shaping parameters: axis={axis}, freq={freq}, damp={damp}"
+            ));
+        }
+
+        let mut gcode = String::new();
         match self {
-            Self::Marlin2 => Some(format!("M205 J{}\n", jd)),
+            Self::Klipper => {
+                let mut params = String::new();
+                if !shaper.is_empty() && shaper != "Default" {
+                    params.push_str(&format!(" SHAPER_TYPE={shaper}"));
+                }
+                if axis != 'A' {
+                    if freq > 0.0 {
+                        params.push_str(&format!(" SHAPER_FREQ_{axis}={freq:.2}"));
+                    }
+                    if damp > 0.0 {
+                        params.push_str(&format!(" DAMPING_RATIO_{axis}={damp:.3}"));
+                    }
+                } else {
+                    if freq > 0.0 || disable {
+                        params
+                            .push_str(&format!(" SHAPER_FREQ_X={freq:.2} SHAPER_FREQ_Y={freq:.2}"));
+                    }
+                    if damp > 0.0 || disable {
+                        params.push_str(&format!(
+                            " DAMPING_RATIO_X={damp:.3} DAMPING_RATIO_Y={damp:.3}"
+                        ));
+                    }
+                }
+                if !params.is_empty() {
+                    gcode = format!("SET_INPUT_SHAPER{params}");
+                }
+            }
+            Self::RepRapFirmware => {
+                let mut params = String::new();
+                if !shaper.is_empty() && shaper != "Default" && shaper != "DAA" {
+                    params.push_str(&format!(" P\"{shaper}\""));
+                }
+                if freq > 0.0 || disable {
+                    params.push_str(&format!(" F{freq:.2}"));
+                }
+                if damp > 0.0 || disable {
+                    params.push_str(&format!(" S{damp:.3}"));
+                }
+                if !params.is_empty() {
+                    gcode = format!("M593{params}");
+                }
+            }
+            Self::Marlin2 => {
+                let mut params = String::new();
+                if axis != 'A' {
+                    params.push_str(&format!(" {axis}"));
+                }
+                if freq > 0.0 || disable {
+                    params.push_str(&format!(" F{freq:.2}"));
+                }
+                if damp > 0.0 || disable {
+                    params.push_str(&format!(" D{damp:.3}"));
+                }
+                if !params.is_empty() {
+                    gcode = format!("M593{params}");
+                }
+            }
+            Self::Marlin => {
+                return Err(
+                    "Input shaping is not supported by Marlin < 2.1.2.\nCheck your firmware \
+                     version and update your G-code flavor to ´Marlin 2´."
+                        .to_string(),
+                )
+            }
+            Self::Repetier => {
+                return Err(
+                    "Input shaping is only supported by Klipper, RepRapFirmware and Marlin 2."
+                        .to_string(),
+                )
+            }
+        }
+        if gcode.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(format!("{gcode}\n")))
+        }
+    }
+
+    /// Mirrors `GCodeWriter.cpp::enable_power_loss_recovery`: Marlin2 only
+    /// (`M413 S1` / `M413 S0`); `PrinterConfiguration` emits nothing.
+    pub fn enable_power_loss_recovery(
+        &self,
+        mode: slicer_ir::resolved_config::PowerLossRecoveryMode,
+    ) -> Option<String> {
+        let enable = match mode {
+            slicer_ir::resolved_config::PowerLossRecoveryMode::PrinterConfiguration => return None,
+            slicer_ir::resolved_config::PowerLossRecoveryMode::Enable => true,
+            slicer_ir::resolved_config::PowerLossRecoveryMode::Disable => false,
+        };
+        match self {
+            Self::Marlin2 => Some(format!("M413 S{}\n", if enable { 1 } else { 0 })),
             Self::Marlin | Self::Klipper | Self::RepRapFirmware | Self::Repetier => None,
         }
     }

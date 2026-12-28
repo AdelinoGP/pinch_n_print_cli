@@ -369,3 +369,128 @@ fn silent_mode_changes_estimated_time_at_non_default_values() {
         "stealth limits must estimate slower: stealth={t_stealth} normal={t_normal}"
     );
 }
+
+// ============================================================================
+// Packet 27 AC-7: minimum-rate floors
+// ============================================================================
+
+fn limits_with_min_rates(min_extruding: f32, min_travel: f32) -> EstimatorLimits {
+    use slicer_ir::ConfigValue;
+    let mut cfg = ResolvedConfig::default();
+    if min_extruding > 0.0 {
+        cfg.extensions.insert(
+            "machine_min_extruding_rate".to_owned(),
+            ConfigValue::List(vec![
+                ConfigValue::Float(f64::from(min_extruding)),
+                ConfigValue::Float(f64::from(min_extruding)),
+            ]),
+        );
+    }
+    if min_travel > 0.0 {
+        cfg.extensions.insert(
+            "machine_min_travel_rate".to_owned(),
+            ConfigValue::List(vec![
+                ConfigValue::Float(f64::from(min_travel)),
+                ConfigValue::Float(f64::from(min_travel)),
+            ]),
+        );
+    }
+    EstimatorLimits::from_config(&cfg)
+}
+
+fn one_hundred_mm_move(role: ExtrusionRole, e: Option<f32>) -> GCodeIR {
+    ir_with(vec![
+        GCodeCommand::Move {
+            x: Some(0.0),
+            y: Some(0.0),
+            z: Some(0.2),
+            e: None,
+            f: Some(1200.0),
+            role: ExtrusionRole::Custom("Travel".to_string()),
+        },
+        GCodeCommand::Move {
+            x: Some(100.0),
+            y: Some(0.0),
+            z: Some(0.2),
+            e,
+            f: None,
+            role,
+        },
+    ])
+}
+
+#[test]
+fn min_extruding_rate_raises_slow_move_to_floor_with_strictly_smaller_time() {
+    let ir = one_hundred_mm_move(ExtrusionRole::OuterWall, Some(1.0));
+    let diameters = BTreeMap::new();
+
+    // Programmed feedrate 1200 mm/min = 20 mm/s. Floor 50 mm/s raises it.
+    let without_floor = estimate_print(&ir, &limits_with_min_rates(0.0, 0.0), &diameters);
+    let with_floor = estimate_print(&ir, &limits_with_min_rates(50.0, 0.0), &diameters);
+    assert_eq!(
+        limits_with_min_rates(50.0, 0.0).min_extruding_rate,
+        50.0,
+        "from_config must read machine_min_extruding_rate"
+    );
+    assert!(
+        with_floor.total_time_s < without_floor.total_time_s,
+        "minimum rate is a floor: 20 mm/s raised to 50 mm/s must take less time \
+         (with={}, without={})",
+        with_floor.total_time_s,
+        without_floor.total_time_s
+    );
+
+    // Exact analytic trapezoid at v = 50 mm/s, a = 1500 mm/s², jerk = 9 mm/s.
+    let v = 50.0_f64;
+    let a = 1500.0_f64;
+    let vj = 9.0_f64;
+    let d = 100.0_f64;
+    let analytic = 2.0 * (v - vj) / a + (d - (v * v - vj * vj) / a) / v;
+    assert!(
+        (with_floor.total_time_s - analytic).abs() < 1e-9,
+        "floored extruding time {} != analytic {}",
+        with_floor.total_time_s,
+        analytic
+    );
+}
+
+#[test]
+fn min_travel_rate_raises_slow_travel_to_floor_with_strictly_smaller_time() {
+    let ir = one_hundred_mm_move(ExtrusionRole::Custom("Travel".to_string()), None);
+    let diameters = BTreeMap::new();
+
+    let without_floor = estimate_print(&ir, &limits_with_min_rates(0.0, 0.0), &diameters);
+    let with_floor = estimate_print(&ir, &limits_with_min_rates(0.0, 50.0), &diameters);
+    assert_eq!(
+        limits_with_min_rates(0.0, 50.0).min_travel_rate,
+        50.0,
+        "from_config must read machine_min_travel_rate"
+    );
+    assert!(
+        with_floor.total_time_s < without_floor.total_time_s,
+        "travel floor must shorten a 20 mm/s travel move (with={}, without={})",
+        with_floor.total_time_s,
+        without_floor.total_time_s
+    );
+
+    // Travel acceleration is the default 1500 mm/s²; same trapezoid formula.
+    let v = 50.0_f64;
+    let a = 1500.0_f64;
+    let vj = 9.0_f64;
+    let d = 100.0_f64;
+    let analytic = 2.0 * (v - vj) / a + (d - (v * v - vj * vj) / a) / v;
+    assert!(
+        (with_floor.total_time_s - analytic).abs() < 1e-9,
+        "floored travel time {} != analytic {}",
+        with_floor.total_time_s,
+        analytic
+    );
+}
+
+#[test]
+fn zero_min_rates_leave_estimator_limits_unchanged() {
+    let from_default = EstimatorLimits::from_config(&ResolvedConfig::default());
+    assert_eq!(from_default.min_extruding_rate, 0.0);
+    assert_eq!(from_default.min_travel_rate, 0.0);
+    assert_eq!(from_default, EstimatorLimits::default());
+}

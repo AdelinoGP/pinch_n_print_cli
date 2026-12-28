@@ -458,6 +458,87 @@ fn p38_p78_bed_temperature_keys_match_host_runtime_declarations() {
     }
 }
 
+/// Packet 27: locks the 15 machine-envelope / input-shaping / PLR rows in
+/// `docs/config/host-keys.toml` against their `HOST_RUNTIME_KEYS`
+/// declarations (type, default, and unseeded `VectorScope::None`).
+#[test]
+fn packet27_machine_motion_keys_match_host_runtime_declarations() {
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let keys = [
+        "emit_machine_limits_to_gcode",
+        "enable_power_loss_recovery",
+        "input_shaping_emit",
+        "input_shaping_type",
+        "input_shaping_freq_x",
+        "input_shaping_freq_y",
+        "input_shaping_damp_x",
+        "input_shaping_damp_y",
+        "machine_max_acceleration_x",
+        "machine_max_acceleration_y",
+        "machine_max_acceleration_z",
+        "machine_max_acceleration_e",
+        "machine_max_junction_deviation",
+        "machine_min_extruding_rate",
+        "machine_min_travel_rate",
+    ];
+    for key in keys {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(row.field_type),
+            "host-keys.toml {key} type != HOST_RUNTIME_KEYS field_type"
+        );
+        match row.default {
+            Some(expected) => match expected.parse::<f64>() {
+                Ok(expected_number) => {
+                    let documented = doc["default"]
+                        .as_float()
+                        .or_else(|| doc["default"].as_integer().map(|n| n as f64))
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "host-keys.toml {key} default must be numeric, got {:?}",
+                                doc["default"]
+                            )
+                        });
+                    assert!(
+                        (documented - expected_number).abs() < 1e-9,
+                        "host-keys.toml {key} default {documented} != HOST_RUNTIME_KEYS default {expected_number}"
+                    );
+                }
+                Err(_) => match &doc["default"] {
+                    toml::Value::String(value) => assert_eq!(
+                        value, expected,
+                        "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+                    ),
+                    toml::Value::Boolean(value) => assert_eq!(
+                        value.to_string(),
+                        expected,
+                        "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+                    ),
+                    other => panic!("host-keys.toml {key} default has unexpected shape {other:?}"),
+                },
+            },
+            None => assert!(
+                doc["default"].as_array().is_some_and(Vec::is_empty),
+                "host-keys.toml {key} default must render as the empty, unseeded value"
+            ),
+        }
+        assert_eq!(
+            row.vector_scope,
+            slicer_ir::VectorScope::None,
+            "{key} is a scalar/whole-print key, not a vector-scope key"
+        );
+    }
+}
+
 #[test]
 fn resolved_config_keys_match_default() {
     let v = host_keys();
