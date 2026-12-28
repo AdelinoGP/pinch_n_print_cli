@@ -601,8 +601,15 @@ is the authoritative catalog of their defaults and ranges.
 | `timelapse_type` | enum | `"traditional"` | — (values: traditional|smooth) | — | `wipe-tower` |
 | `tool_change_on_wipe_tower` | bool | `false` | — | — | `wipe-tower` |
 | `wipe_tower_bridging` | float | `10.0` | — | — | `wipe-tower` |
+| `wipe_tower_cone_angle` | float | `30.0` | [0.0, 90.0] | — | `wipe-tower` |
+| `wipe_tower_extra_flow` | percent | `"100%"` | [100.0, 300.0] | — | `wipe-tower` |
+| `wipe_tower_extra_rib_length` | float | `0.0` | <= 300.0 | — | `wipe-tower` |
 | `wipe_tower_filament` | int | `0` | >= 0.0 | — | `wipe-tower` |
+| `wipe_tower_fillet_wall` | bool | `true` | — | — | `wipe-tower` |
 | `wipe_tower_no_sparse_layers` | bool | `false` | — | — | `wipe-tower` |
+| `wipe_tower_rib_width` | float | `8.0` | [0.0, 300.0] | — | `wipe-tower` |
+| `wipe_tower_rotation_angle` | float | `0.0` | — | — | `wipe-tower` |
+| `wipe_tower_wall_type` | enum | `"rib"` | — (values: rectangle|cone|rib) | — | `wipe-tower` |
 | `wipe_tower_x` | float | `10.0` | [0.0, 300.0] | — | `wipe-tower` |
 | `wipe_tower_y` | float | `10.0` | [0.0, 300.0] | — | `wipe-tower` |
 <!-- END GENERATED: module-config-keys -->

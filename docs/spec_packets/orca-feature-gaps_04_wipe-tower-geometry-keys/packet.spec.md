@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_04_wipe-tower-geometry-keys
-status: draft
+status: implemented
 legacy_id: 255-wipe-tower-geometry-keys (P03)
 ---
 
@@ -151,3 +151,69 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log` and conf
 
 - `docs/15_config_keys_reference.md`: regenerate via `cargo xtask gen-config-docs` (adds all 7 keys under `wipe-tower`). Verify: `cargo xtask gen-config-docs --check`.
 - `docs/DEVIATION_LOG.md`: append rows for `DIV-1..DIV-5` only if output-affecting (re-derive next `DEV-###` ID via `rg -o '^\| DEV-[0-9]{3}' docs/DEVIATION_LOG.md | sort -u | tail -1`).
+
+## Implementation closure record (2026-12-28)
+
+Implemented on branch `pkt/04-wipe-tower-geometry-keys` (from `pkt/03` commit `3505e6fc`).
+
+### Files changed
+
+- `modules/core-modules/wipe-tower/wipe-tower.toml`: declared the seven keys (`wipe_tower_wall_type`, `wipe_tower_cone_angle`, `wipe_tower_rib_width`, `wipe_tower_extra_rib_length`, `wipe_tower_fillet_wall`, `wipe_tower_rotation_angle`, `wipe_tower_extra_flow`) with canonical types, defaults, bounds, enum domain, `vector_scope = "none"`, `WHOLE_PRINT_ONLY` denied scopes; the three deferred keys are absent.
+- `modules/core-modules/wipe-tower/src/lib.rs`: reads all seven keys in `from_config`; adds `WallType` parsing, analytic `union_polygons` / `rib_bar` / `round_corners` helpers, `wall_loop`, `cone_polygon` (`generate_support_cone_wall`: two 40-segment arcs via `asin(0.5*d/r)` and `get_wipe_tower_cone_base` support scale), `rib_polygon` (`generate_rib_polygon`: clamped width, tapered extra length, rib-only fillet rounded back with the footprint box), `place` rotation about `(tower_x, tower_y)`; replaces `emit_finish_layer`'s outer wall with the placed `wall_loop` (keeping packet-20 skip-points opening on non-cone walls); applies `effective_width` / `effective_flow` to scan rows, pitch, cross-section and `flow_factor`; validates placed wall vertices plus brim-expanded corners against `printable_area` and `bed_exclude_area` (code 3); clips wall paths through `push_body_path` belt-floor clipping.
+- `crates/slicer-gcode/src/compat/orca.rs`: deleted the `("wipe_tower_rotation_angle", "0")` `ORCA_CONFIG_PADDING` twin (the spec's `serialize.rs` reference reconciled to the file that holds the table).
+- Tests: new `modules/core-modules/wipe-tower/tests/wipe_tower_wall_tdd.rs` (AC-2..AC-7, AC-N3); extended `wipe_tower_config_schema_tdd.rs` (AC-1), `bed_bounds_tdd.rs` (AC-8), `wipe_tower_tdd.rs` (AC-9), `finalization_live_tdd.rs` (AC-N2), `wipe_tower_body_tdd.rs` and `packet20_config` in `wipe_tower_tdd.rs` (isolate packet-20 shape/count fixtures with explicit `wipe_tower_wall_type = "rectangle"` against packet 04's new `rib` default), `crates/slicer-scheduler/tests/integration/config_bounds_enforcement_tdd.rs` (AC-10 including `Percent(100.0)` seed), `crates/slicer-runtime/tests/contract/config_view_binding_tdd.rs` (AC-N1).
+- `docs/15_config_keys_reference.md`: regenerated (`513 module keys, 82 host keys, 33 Orca deviation(s)`).
+- `docs/DEVIATION_LOG.md`: appended `DEV-226`..`DEV-228` (IDs re-derived at write time as next free after `DEV-225`) for output-affecting `DIV-1`, `DIV-2`, and `DIV-4`.
+- `Cargo.lock` plus guest lockfiles refreshed by `cargo xtask build-guests --sync-locks`; `wipe-tower` guest WASM rebuilt.
+
+### Implementation notes
+
+- **Wall placement point:** packet 20's `finish_layer` emission order already reserves the outer-wall slot for `_04`; the wall loop is emitted there (after inner perimeter/grid, before first-layer brim), and `push_body_path` provides belt clipping. `prime_tower_skip_points` retains packet-20 open/closed gap-corridor behavior for non-cone walls (`WipeTower2::use_gap_wall` excludes cone).
+- **60° fillet count:** `round_corners` (`rounding_polygon`) replaces each qualifying junction with 20 arc points plus the right tangent point, then unions back with the plain footprint rectangle (`generate_support_rib_wall`); the union trims arc points outside the footprint, so the ring count is strictly larger than the sharp ring (`sharp.len() + qualified < rounded.len()`), not a simple `+20 * qualified` identity.
+
+### Verification results (closing tree)
+
+- `cargo xtask gen-config-docs` and `--check` — exit 0 (`513 module keys, 82 host keys, 33 Orca deviation(s)`).
+- `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` — exit 0 (48 lockfiles synced, 27 root-workspace members skipped; `wipe-tower-guest` rebuilt; final `--check` exit 0; later `--force` refreshed all 75 staged artifacts after formatting and in-tree parity passed).
+- `cargo build --workspace` — exit 0.
+- `cargo check --workspace --all-targets` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (`0 violation(s) in 0 file(s)`).
+- `cargo xtask check-test-quality` — exit 0 (`0 finding(s) in 0 file(s)`).
+- `cargo xtask check-fmt` — exit 0 (`80 package(s) clean`).
+- `cargo test -p wipe-tower --no-fail-fast` — 94 passed across 8 binaries (14 unit + 13 bed_bounds + 11 finalization_live + 1 binding + 15 body + 5 config_schema + 28 wipe_tower_tdd + 7 wipe_tower_wall_tdd), 0 failed.
+- `cargo test -p slicer-scheduler --test scheduler_integration -- config_bounds_enforcement_tdd` — 39 passed (71 filtered), 0 failed.
+- `cargo test -p slicer-runtime --test contract -- config_view_binding_tdd` — 21 passed (303 filtered), 0 failed.
+- `cargo test -p slicer-runtime --test e2e -- slice_end_to_end_tdd` — 34 passed (170 filtered), 0 failed.
+- `cargo test -p slicer-runtime --test contract -- integrated_parity_wipe_tower_tdd` — 1 passed (323 filtered), 0 failed.
+
+### Rule 8 live differential
+
+- OrcaSlicer: installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`; output header `; generated by OrcaSlicer 2.5.1 on 2026-12-28`.
+- Presets: `target/orca-vendor` (`BBL/machine/Custom X1 Carbon 0.4 nozzle.json` + `BBL/process/0.20mm Standard @Custom X1C.json`, `--wipe-tower-type=type2 --layer-change-gcode=G92\ E0 --single-extruder-multi-material=0`; `P92 Filament A/B`). Installed BBL Type1 (`Bambu Lab X1 Carbon 0.4 nozzle.json` + `0.20mm Standard @BBL X1C.json`) was probed first and returned identical geometry/length/moves for rectangle vs cone 60/0 and extra-flow 200% vs 100%, so Type2 is the live oracle where the wall/fillet/rotation/extra-flow keys act (Type1/Type2 selector remains packet-20 Rule 9 / DEV-215).
+- Model: `target/scratch/orca-diff-20/models/two_tool_10.3mf` (two 10 mm synthetic cubes, extruder sidecars 1/2; 50 tower layers). Port config: `layer_height=0.2`, `nozzle_diameter=0.4`, `line_width=0.5`, `prime_tower_width=60`, `prime_volume=45`, `retract_length=2`, tower `(30,50)`, matching start/end/change macros, nozzles `[200,230]`.
+- Driver/evidence: `target/scratch/orca-diff-04/run_diff04_t2.py`, `results_t2.json`, per-case `out/orca_T2_*.gcode` and `out/port_T2_*.gcode` (ignored under `target/`). Metrics: tower-region extruding `G1` moves/length/E and layer bboxes, plus targeted mid-layer scan-row probes.
+- Orca command shape: `orca-slicer.exe --slice 0 --load-settings <machine>;<process> --load-filaments <P92 A;B> --arrange=0 --auxiliary-fan=0 --additional-cooling-fan-speed=0 --machine-start-gcode=START --machine-end-gcode=END --change-filament-gcode=CHANGE --enable-prime-tower=1 --wipe-tower-x=30 --wipe-tower-y=50 --prime-tower-width=60 --wipe-tower-type=type2 --layer-change-gcode=G92\ E0 --single-extruder-multi-material=0 [per-case overrides] --outputdir <dir> <model>`.
+- Port command shape: `target/debug/pnp_cli.exe slice --model <model> --module-dir modules/core-modules --no-default-module-paths --config <per-case JSON> --output <out.gcode> --no-progress-events`.
+
+| Case | CLI overrides | OrcaSlicer 2.5.1 measured (Type2) | Port measured | Verdict |
+|---|---|---|---|---|
+| D1 rectangle fillet 1 vs 0 | `--wipe-tower-wall-type=rectangle --wipe-tower-fillet-wall=1` / `=0` | Both identical: 1228 moves, length `27967.851`, E sum `1240.9744`, bbox `[26.8,44.8,93.2,55.2]` | Both identical: 1376 moves, length `64413.876`, E sum `2856.4275`, bbox `[26.8,46.8,93.2,59.2]` | Match: rectangle wall ring is unaffected by fillet (AC-2) |
+| D2 cone 60 vs 30 vs 0 | `--wipe-tower-wall-type=cone --wipe-tower-cone-angle=60/30/0` | First-layer bbox y `41.141..58.859` (60) -> `44.174..55.826` (30) -> `44.8..55.2` (0, rect); moves `4098` / `2382` / `928`; mid-layer moves `100` / `18` / `18` | First-layer move count `88` (60) -> `54` (30) -> `54` (0); lengths `64751.481` / `64713.876` / `64713.876`; 60° arcs present, 30°/0° degenerate at this depth (port planned depth 6.0 -> `0.5*d+0.01 = 3.01 > r30 = 2.636`) | Both scale arc width with angle and degenerate at 0; 30° live degeneracy follows the port's deeper single body (DEV-215), AC-3 unit fixture (`top=50`, `d=6`) pins both 41-point arcs at 30°/60° |
+| D3 rib width 16 vs 8 vs 200 | `--wipe-tower-wall-type=rib --wipe-tower-rib-width=8/16/200 --wipe-tower-fillet-wall=0` | 8: 4276 moves, length `23096.828`, bbox `[25.486,43.486,53.104,72.448]`; 16: 4076 moves, `21688.425`, bbox `[25.478,43.478,52.962,71.622]`; 200: 3375 moves, `11965.962`, bbox `[25.487,43.487,47.607,66.617]` (canonical square replan) | 8/16/200 all identical: 1826 moves, `66993.892`, bbox `[26.8,46.8,93.2,59.2]`; shallow 60x6 body clamps every value to `min(d,w)/2 = 3` (DIV-1/DEV-226) | Oversized value stays attached/clamped in both; scaling (8 -> 4 mm, 16 -> 8 mm, 200 -> 15 mm half-width) pinned by AC-4 on a 60x60 `wall_loop` fixture; live port width unchanged by DIV-1 |
+| D4 extra rib length 20 vs -50 | `--wipe-tower-wall-type=rib --wipe-tower-extra-rib-length=20/-50 --wipe-tower-fillet-wall=0` | 20: 4278 moves, `25605.546`, bbox `[25.485,43.486,65.977,87.228]`; -50: identical to D3 base (4276, `23096.828`, bbox `[25.486,43.486,53.104,72.448]`) | 20: 1826 moves, `68953.711`, bbox `[20.099,46.8,99.901,59.2]`; -50: 1826 moves, `66993.892`, bbox `[26.8,46.8,93.2,59.2]` (exact base) | Match: 20 extends arms past footprint; -50 re-clamps to diagonal (AC-5) |
+| D5 rib fillet 0 vs 1 | `--wipe-tower-wall-type=rib --wipe-tower-fillet-wall=0/1` | 0: 4276 moves, `23096.828`, E sum `1055.8809`, bbox `[25.486,43.486,53.104,72.448]`; 1: 22430 moves, `22809.871`, E sum `1045.2046`, bbox `[26.798,44.798,51.398,69.398]` | 0: 1826 moves, `66993.892`, bbox `[26.8,46.8,93.2,59.2]`; 1: 2476 moves, `64803.790`, bbox `[29.858,48.576,90.142,57.425]` (mid-layer moves 36 -> 49) | Match: fillet=true replaces sharp junctions with arcs (many more moves, slightly shorter/inset perimeter) (AC-6) |
+| D6 rotation 0 vs 45 | `--wipe-tower-wall-type=rectangle --wipe-tower-rotation-angle=0/45` | 0: 1228 moves, length `27967.851`, bbox `[26.8,44.8,93.2,55.2]`; 45: 1228 moves, `27967.878`, bbox `[22.646,43.475,76.952,97.78]` | 0: 1376 moves, `64413.876`, bbox `[26.8,46.8,93.2,59.2]`; 45: 1376 moves, `64413.839`, bbox `[21.233,45.475,76.951,101.194]` | Match: identical point/move count, invariant length, bbox rotated about `(30,50)`; port exact `origin + R(45)·(p-origin)` and rotated bed check pinned by AC-7/AC-8 |
+| D7 extra flow 200% vs 100% | `--wipe-tower-wall-type=rectangle --wipe-tower-extra-flow=100%/200%` | 100%: 1228 moves, length `27967.851`, E sum `1240.9744`, mid pitch `0.5`, long-row E `2.1284`; 200%: 932 moves, `19182.851`, E sum `1348.4842`, mid pitch `1.0`, long-row E `4.2567` | 100%: 1376 moves, `64413.876`, E sum `2856.4275`; 200%: 976 moves, `40613.876`, E sum `3363.6327`; mid-layer scan rows 8 -> 4, scan pitch `0.75` -> `1.5` mm, row E `2.4945` -> `9.978` | Both double pitch and fatten rows; port also halves scan rows (AC-9) but row E quadruples from width x flow_factor (`DEV-228` / `DIV-4`) vs Orca 2x |
+
+Live observations beyond the recorded rows:
+
+- Installed OrcaSlicer 2.5.1's default BBL Type1 path ignored `wipe_tower_wall_type` cone/rectangle differences, `wipe_tower_fillet_wall`, and `wipe_tower_extra_flow` in the probed runs (identical `1396` moves / `36875.336` length); the non-BBL Type2 run exercises them, matching packet 20's finding that the installed binary selects Type1 for BBL presets.
+- Port's planned depth (`6.0` mm on this fixture) differs from Type2's live depth (`4.0` mm), which shifts the cone arc threshold (`r > 0.5*d + 0.01`) at 30° and accounts for the D2 30° live geometry difference (already covered by packet 20's single-body/Type1-Type2 observations, DEV-215).
+
+### Rule 9 deferral drafts (unnumbered — orchestrator assigns IDs)
+
+1. **Rib-mode square-tower replanning + `limit_depth_by_height` rib extension.** Implement `WipeTower::plan_tower_new`-style square width and re-planning for `wipe_tower_wall_type = rib` (reconciling `DIV-1`/`DEV-226`), paired with the Type1/Type2 selector (`DEV-215`).
+2. **Canonical gap-wall cut (`use_gap_wall` / `construct_gap_for_skip_points`).** Port still approximates `prime_tower_skip_points` by dropping the closing vertex of non-cone wall loops rather than cutting a real skip-point corridor; reconcile with emitter-side travel avoidance (`DEV-217`).
+3. **Extra-flow E/width semantics reconciliation.** Re-examine `WipeTower2::toolchange_Wipe`'s analyzer line width vs extrusion flow vs `get_wipe_depth` against AC-9's `width = 2*line_width` and `flow_factor = 2.0` contract (`DEV-228`/`DIV-4`).
+4. **Top-layer degenerate wall in smooth timelapse / idle layer body schedule.** `tower_top_z` currently reads max z over body-emitting layers (`DEV-227`); if canonical `m_wipe_tower_height` includes non-body top layers, align once a plan-wide height is exposed.

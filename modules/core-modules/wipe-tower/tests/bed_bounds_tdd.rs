@@ -641,3 +641,101 @@ fn degenerate_or_distant_bed_exclude_area_excludes_nothing() {
         run_exclude(&config).expect("degenerate or distant bed_exclude_area must not reject");
     }
 }
+
+// ── Packet 04 AC-8: rotated wall vertices against bed + exclusion ──────────
+
+fn rotation_config(
+    rotation: f64,
+    printable_area: ConfigValue,
+    exclude: Option<ConfigValue>,
+) -> slicer_ir::ConfigView {
+    let mut pairs = vec![
+        ("enable_prime_tower", ConfigValue::Bool(true)),
+        ("wipe_tower_x", ConfigValue::Float(10.0)),
+        ("wipe_tower_y", ConfigValue::Float(10.0)),
+        ("prime_tower_width", ConfigValue::Float(60.0)),
+        ("prime_volume", ConfigValue::Float(45.0)),
+        ("line_width", ConfigValue::Float(0.4)),
+        ("retract_length", ConfigValue::Float(2.0)),
+        ("prime_tower_brim_width", ConfigValue::Float(0.0)),
+        (
+            "wipe_tower_wall_type",
+            ConfigValue::String("rectangle".into()),
+        ),
+        ("wipe_tower_rotation_angle", ConfigValue::Float(rotation)),
+        ("printable_area", printable_area),
+    ];
+    if let Some(exclude) = exclude {
+        pairs.push(("bed_exclude_area", exclude));
+    }
+    config_from_pairs(&pairs)
+}
+
+fn run_rotation(config: &slicer_ir::ConfigView) -> Result<(), slicer_sdk::error::ModuleError> {
+    let tower = WipeTower::from_config(config).expect("config");
+    let layers = vec![LayerCollectionView::new(width_check_layer())];
+    let mut output = FinalizationOutputBuilder::new();
+    tower
+        .run_finalization(&layers, &mut output, config)
+        .map(|_| ())
+}
+
+/// `GCode.cpp::transform_wt_pt` / `Print.cpp::first_layer_wipe_tower_corners`:
+/// rotation about `(tower_x, tower_y)` can push a wall vertex off a bed edge
+/// even when the unrotated rectangle fits. Bed [0,80] x [0,25]: the unrotated
+/// 60 x 6 tower at (10, 10) spans x 10..70, y 10..16 (inside), while rotating
+/// 45° sends corner (70, 10) to (52.426, 52.426), outside y <= 25.
+#[test]
+fn rotated_wall_vertex_outside_printable_area_is_rejected_fatally() {
+    let narrow_bed = ConfigValue::List(vec![
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(80.0),
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(80.0),
+        ConfigValue::Float(25.0),
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(25.0),
+    ]);
+    let unrotated = rotation_config(0.0, narrow_bed.clone(), None);
+    run_rotation(&unrotated).expect("unrotated tower fits the 80x25 bed");
+
+    let rotated = rotation_config(45.0, narrow_bed, None);
+    let err = run_rotation(&rotated)
+        .expect_err("45 deg rotated wall vertex (52.426, 52.426) exits y <= 25");
+    assert!(err.fatal, "rotated bed rejection must be fatal");
+    assert!(
+        err.message.contains("printable_area") && err.message.contains("52.426"),
+        "error must name printable_area and the offending rotated vertex (52.426); got: {}",
+        err.message
+    );
+}
+
+/// Same rotation guard against `bed_exclude_area`: bed 250x250 clears the
+/// unrotated footprint, exclude [40,40]-[60,60] catches rotated corner
+/// (70, 10) -> (52.426, 52.426).
+#[test]
+fn rotated_wall_vertex_inside_bed_exclude_area_is_rejected_fatally() {
+    let exclude = ConfigValue::List(vec![
+        ConfigValue::Float(40.0),
+        ConfigValue::Float(40.0),
+        ConfigValue::Float(60.0),
+        ConfigValue::Float(40.0),
+        ConfigValue::Float(60.0),
+        ConfigValue::Float(60.0),
+        ConfigValue::Float(40.0),
+        ConfigValue::Float(60.0),
+    ]);
+    let unrotated = rotation_config(0.0, bed_250(), Some(exclude.clone()));
+    run_rotation(&unrotated).expect("unrotated tower clears the [40,40]-[60,60] exclusion");
+
+    let rotated = rotation_config(45.0, bed_250(), Some(exclude));
+    let err =
+        run_rotation(&rotated).expect_err("45 deg rotated wall vertex enters the bed exclude area");
+    assert!(err.fatal, "excluded-bed rejection must be fatal");
+    assert!(
+        err.message.contains("bed_exclude_area") && err.message.contains("52.426"),
+        "error must name bed_exclude_area and the offending rotated vertex (52.426); got: {}",
+        err.message
+    );
+}

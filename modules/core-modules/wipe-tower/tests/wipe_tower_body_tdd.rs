@@ -46,6 +46,13 @@ fn base_map() -> HashMap<String, ConfigValue> {
         ("line_width".to_string(), ConfigValue::Float(0.4)),
         ("retract_length".to_string(), ConfigValue::Float(2.0)),
         ("layer_height".to_string(), ConfigValue::Float(0.2)),
+        // Packet 04 owns wall shapes/rotation/extra flow and changed the
+        // canonical default wall to `rib`; these packet-20 body tests pin the
+        // rectangle wall so their shape/count assertions stay isolated.
+        (
+            "wipe_tower_wall_type".to_string(),
+            ConfigValue::String("rectangle".to_string()),
+        ),
         ("printable_area".to_string(), printable_area()),
     ])
 }

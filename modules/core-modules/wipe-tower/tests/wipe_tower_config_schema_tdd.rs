@@ -542,6 +542,119 @@ fn machine_gcode_emit_declares_interface_tower_keys_and_shared_gate() {
     );
 }
 
+/// Packet 04 AC-1: the seven wall-shape / rotation / extra-flow keys carry
+/// canonical types, defaults, bounds, enum domain, vector_scope `"none"` and
+/// whole-print-only denied scopes; the three deferred keys are absent.
+#[test]
+fn wipe_tower_declares_wall_rotation_and_extra_flow_keys() {
+    let m = manifest("wipe-tower.toml");
+
+    // wipe_tower_wall_type
+    assert_enum_key(
+        &m,
+        "wipe_tower_wall_type",
+        &["rectangle", "cone", "rib"],
+        "rib",
+        "none",
+        WHOLE_PRINT_ONLY,
+    );
+
+    // wipe_tower_cone_angle: default 30.0, [0, 90]
+    assert_float_key(
+        &m,
+        "wipe_tower_cone_angle",
+        Some(30.0),
+        Some(0.0),
+        "none",
+        WHOLE_PRINT_ONLY,
+    );
+    assert_eq!(
+        schema_entry(&m, "wipe_tower_cone_angle")
+            .get("max")
+            .and_then(Value::as_float),
+        Some(90.0),
+        "wipe_tower_cone_angle: canonical max"
+    );
+
+    // wipe_tower_rib_width: default 8.0, [0, 300]
+    assert_float_key(
+        &m,
+        "wipe_tower_rib_width",
+        Some(8.0),
+        Some(0.0),
+        "none",
+        WHOLE_PRINT_ONLY,
+    );
+    assert_eq!(
+        schema_entry(&m, "wipe_tower_rib_width")
+            .get("max")
+            .and_then(Value::as_float),
+        Some(300.0),
+        "wipe_tower_rib_width: canonical max"
+    );
+
+    // wipe_tower_extra_rib_length: default 0.0, max 300.0, no min
+    assert_float_key(
+        &m,
+        "wipe_tower_extra_rib_length",
+        Some(0.0),
+        None,
+        "none",
+        WHOLE_PRINT_ONLY,
+    );
+    assert_eq!(
+        schema_entry(&m, "wipe_tower_extra_rib_length")
+            .get("max")
+            .and_then(Value::as_float),
+        Some(300.0),
+        "wipe_tower_extra_rib_length: canonical max"
+    );
+
+    // wipe_tower_fillet_wall: default true
+    assert_bool_key(&m, "wipe_tower_fillet_wall", true, "none", WHOLE_PRINT_ONLY);
+
+    // wipe_tower_rotation_angle: default 0.0, no bounds
+    assert_float_key(
+        &m,
+        "wipe_tower_rotation_angle",
+        Some(0.0),
+        None,
+        "none",
+        WHOLE_PRINT_ONLY,
+    );
+    let rotation = schema_entry(&m, "wipe_tower_rotation_angle");
+    assert!(
+        rotation.get("max").is_none(),
+        "wipe_tower_rotation_angle: no max declared, got {:?}",
+        rotation.get("max")
+    );
+
+    // wipe_tower_extra_flow: percent default "100%", [100, 300]
+    assert_percent_key(&m, "wipe_tower_extra_flow", "100%", 100, WHOLE_PRINT_ONLY);
+    assert_eq!(
+        schema_entry(&m, "wipe_tower_extra_flow")
+            .get("max")
+            .and_then(Value::as_integer),
+        Some(300),
+        "wipe_tower_extra_flow: canonical max"
+    );
+
+    // AC-1 / AC-N3: the three deferred keys must not be declared here.
+    for deferred in [
+        "purge_in_prime_tower",
+        "single_extruder_multi_material",
+        "wipe_tower_extra_spacing",
+    ] {
+        assert!(
+            m.get("config")
+                .and_then(|config| config.get("schema"))
+                .and_then(|schema| schema.get(deferred))
+                .is_none(),
+            "{deferred} is a Rule 9 deferral and must not appear in wipe-tower.toml"
+        );
+    }
+}
+
 fn deny_sets(entry: &Value) -> Vec<String> {
     let mut scopes: Vec<String> = entry
         .get("denied_scopes")

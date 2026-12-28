@@ -186,7 +186,6 @@ pub const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     ("seam_gap", "10%"),
     ("wipe_on_loops", "0"),
     ("reduce_infill_retraction", "0"),
-    ("wipe_tower_rotation_angle", "0"),
     ("interface_shells", "0"),
     ("seam_slope_type", "none"),
     ("fuzzy_skin_mode", "displacement"),

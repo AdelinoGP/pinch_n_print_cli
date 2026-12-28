@@ -135,6 +135,20 @@ pub struct WipeTower {
     tower_interface_purge_volume: BTreeMap<u32, f32>,
     /// Per-incoming-tool `filament_tower_ironing_area` (mm^2).
     tower_ironing_area: BTreeMap<u32, f32>,
+    /// `wipe_tower_wall_type` (canonical default `rib`).
+    wall_type: WallType,
+    /// `wipe_tower_cone_angle` degrees (canonical default 30.0).
+    cone_angle: f32,
+    /// `wipe_tower_rib_width` mm (canonical default 8.0).
+    rib_width: f32,
+    /// `wipe_tower_extra_rib_length` mm (canonical default 0.0).
+    extra_rib_length: f32,
+    /// `wipe_tower_fillet_wall` (canonical default true; rib branch only).
+    fillet_wall: bool,
+    /// `wipe_tower_rotation_angle` degrees (canonical default 0.0).
+    rotation_angle: f32,
+    /// `wipe_tower_extra_flow` percent (canonical default 100.0).
+    extra_flow_percent: f32,
 }
 
 /// Planned tower depths for one print.
@@ -260,6 +274,327 @@ fn parse_printable_area(raw: &[f64]) -> Result<Vec<(f32, f32)>, ModuleError> {
         ));
     }
     Ok(raw.chunks(2).map(|c| (c[0] as f32, c[1] as f32)).collect())
+}
+
+/// Closed wipe-tower wall shape selected by `wipe_tower_wall_type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WallType {
+    Rectangle,
+    Cone,
+    Rib,
+}
+
+/// Canonical `wipe_tower_cone_angle` default (`PrintConfig.cpp`), in degrees.
+const DEFAULT_CONE_ANGLE: f32 = 30.0;
+
+/// Canonical `wipe_tower_rib_width` default (`PrintConfig.cpp`), in mm.
+const DEFAULT_RIB_WIDTH: f32 = 8.0;
+
+/// Canonical `wipe_tower_extra_rib_length` default (`PrintConfig.cpp`), in mm.
+const DEFAULT_EXTRA_RIB_LENGTH: f32 = 0.0;
+
+/// Canonical `wipe_tower_extra_flow` default (`PrintConfig.cpp`), in percent.
+const DEFAULT_EXTRA_FLOW_PERCENT: f32 = 100.0;
+
+/// Parse `wipe_tower_wall_type` (`rectangle` / `cone` / `rib`, default `rib`).
+fn parse_wall_type(config: &ConfigView) -> Result<WallType, ModuleError> {
+    match config.get("wipe_tower_wall_type") {
+        None => Ok(WallType::Rib),
+        Some(ConfigValue::String(text)) => match text.as_str() {
+            "rectangle" => Ok(WallType::Rectangle),
+            "cone" => Ok(WallType::Cone),
+            "rib" => Ok(WallType::Rib),
+            other => Err(ModuleError::fatal(
+                6,
+                format!(
+                    "wipe_tower_wall_type = {other:?} is invalid; expected \"rectangle\", \"cone\", or \"rib\""
+                ),
+            )),
+        },
+        Some(other) => Err(ModuleError::fatal(
+            6,
+            format!(
+                "wipe_tower_wall_type has unsupported value {other:?}; expected \"rectangle\", \"cone\", or \"rib\""
+            ),
+        )),
+    }
+}
+
+/// Signed area of an open polygon ring (positive when counter-clockwise).
+fn signed_area(ring: &[(f32, f32)]) -> f32 {
+    let n = ring.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut area = 0.0_f32;
+    for i in 0..n {
+        let (x0, y0) = ring[i];
+        let (x1, y1) = ring[(i + 1) % n];
+        area += x0 * y1 - x1 * y0;
+    }
+    0.5 * area
+}
+
+fn ensure_ccw(mut ring: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+    if signed_area(&ring) < 0.0 {
+        ring.reverse();
+    }
+    ring
+}
+
+/// Strictly-inside test: boundary points return `false` so a vertex lying on
+/// another polygon's edge stays a union-boundary candidate.
+fn point_strictly_inside(px: f32, py: f32, polygon: &[(f32, f32)]) -> bool {
+    let n = polygon.len();
+    if n < 3 {
+        return false;
+    }
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = polygon[i];
+        let (xj, yj) = polygon[j];
+        let cross = (xj - xi) * (py - yi) - (yj - yi) * (px - xi);
+        let dot = (px - xi) * (xj - xi) + (py - yi) * (yj - yi);
+        let len2 = (xj - xi) * (xj - xi) + (yj - yi) * (yj - yi);
+        if cross.abs() < 1e-4 && dot >= 0.0 && dot <= len2 {
+            return false;
+        }
+        j = i;
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = polygon[i];
+        let (xj, yj) = polygon[j];
+        if (yi > py) != (yj > py) {
+            let x_at_y = (xj - xi) * (py - yi) / (yj - yi) + xi;
+            if px < x_at_y {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
+}
+
+fn segment_intersection(
+    p1: (f32, f32),
+    p2: (f32, f32),
+    p3: (f32, f32),
+    p4: (f32, f32),
+) -> Option<(f32, f32)> {
+    let d1 = (p2.0 - p1.0, p2.1 - p1.1);
+    let d2 = (p4.0 - p3.0, p4.1 - p3.1);
+    let denom = d1.0 * d2.1 - d1.1 * d2.0;
+    if denom.abs() < 1e-8 {
+        return None;
+    }
+    let diff = (p3.0 - p1.0, p3.1 - p1.1);
+    let t = (diff.0 * d2.1 - diff.1 * d2.0) / denom;
+    let u = (diff.0 * d1.1 - diff.1 * d1.0) / denom;
+    if (-1e-5..=1.0 + 1e-5).contains(&t) && (-1e-5..=1.0 + 1e-5).contains(&u) {
+        Some((p1.0 + t * d1.0, p1.1 + t * d1.1))
+    } else {
+        None
+    }
+}
+
+/// Analytic polygon union for polygons sharing a common interior point
+/// (star-shaped union): collect exposed vertices and edge intersections, then
+/// order them angularly around the common centre. Avoids a boolean crate.
+fn union_polygons(polygons: &[Vec<(f32, f32)>]) -> Vec<(f32, f32)> {
+    let polygons: Vec<Vec<(f32, f32)>> = polygons
+        .iter()
+        .filter(|polygon| polygon.len() >= 3)
+        .map(|polygon| ensure_ccw(polygon.clone()))
+        .collect();
+    if polygons.is_empty() {
+        return Vec::new();
+    }
+    if polygons.len() == 1 {
+        return polygons[0].clone();
+    }
+    let mut candidates: Vec<(f32, f32)> = Vec::new();
+    let mut push_candidate = |point: (f32, f32)| {
+        if !candidates.iter().any(|existing: &(f32, f32)| {
+            (existing.0 - point.0).abs() < 1e-4 && (existing.1 - point.1).abs() < 1e-4
+        }) {
+            candidates.push(point);
+        }
+    };
+    for (i, polygon) in polygons.iter().enumerate() {
+        for &vertex in polygon {
+            let covered = polygons
+                .iter()
+                .enumerate()
+                .any(|(j, other)| j != i && point_strictly_inside(vertex.0, vertex.1, other));
+            if !covered {
+                push_candidate(vertex);
+            }
+        }
+    }
+    for (i, first) in polygons.iter().enumerate() {
+        for second in polygons.iter().skip(i + 1) {
+            for a in 0..first.len() {
+                let a0 = first[a];
+                let a1 = first[(a + 1) % first.len()];
+                for b in 0..second.len() {
+                    let b0 = second[b];
+                    let b1 = second[(b + 1) % second.len()];
+                    if let Some(point) = segment_intersection(a0, a1, b0, b1) {
+                        push_candidate(point);
+                    }
+                }
+            }
+        }
+    }
+    if candidates.len() < 3 {
+        return polygons[0].clone();
+    }
+    let center = (
+        candidates.iter().map(|point| point.0).sum::<f32>() / candidates.len() as f32,
+        candidates.iter().map(|point| point.1).sum::<f32>() / candidates.len() as f32,
+    );
+    candidates.sort_by(|a, b| {
+        let angle_a = (a.1 - center.1).atan2(a.0 - center.0);
+        let angle_b = (b.1 - center.1).atan2(b.0 - center.0);
+        angle_a
+            .partial_cmp(&angle_b)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    // Drop consecutive near-duplicates left by the angular sort.
+    let mut ring: Vec<(f32, f32)> = Vec::with_capacity(candidates.len());
+    for point in candidates {
+        if ring
+            .last()
+            .is_none_or(|last| (last.0 - point.0).abs() >= 1e-4 || (last.1 - point.1).abs() >= 1e-4)
+        {
+            ring.push(point);
+        }
+    }
+    if ring.len() > 2 {
+        let first = ring[0];
+        let last = *ring.last().expect("ring non-empty");
+        if (first.0 - last.0).abs() < 1e-4 && (first.1 - last.1).abs() < 1e-4 {
+            ring.pop();
+        }
+    }
+    ring
+}
+
+/// Rectangular bar of half-width `half` along `p1 → p2`, extended by
+/// `extend` past both ends (`WipeTower2::generate_rib_polygon`'s
+/// `generate_rectange` + `Line::extend`).
+fn rib_bar(p1: (f32, f32), p2: (f32, f32), half: f32, extend: f32) -> Vec<(f32, f32)> {
+    let dx = p2.0 - p1.0;
+    let dy = p2.1 - p1.1;
+    let length = (dx * dx + dy * dy).sqrt();
+    if length <= 0.0 || half <= 0.0 {
+        return Vec::new();
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    let start = (p1.0 - ux * extend, p1.1 - uy * extend);
+    let end = (p2.0 + ux * extend, p2.1 + uy * extend);
+    let (nx, ny) = (-uy * half, ux * half);
+    vec![
+        (start.0 + nx, start.1 + ny),
+        (start.0 - nx, start.1 - ny),
+        (end.0 - nx, end.1 - ny),
+        (end.0 + nx, end.1 + ny),
+    ]
+}
+
+/// Canonical `rounding_polygon` (`WipeTower2.cpp`): replace every junction
+/// whose `abs(cosangle) < cos(angle_tol)` with a 20-point tangent arc of radius
+/// `min(rounding, ab_len / 2.1, bc_len / 2.1)`.
+fn round_corners(polygon: &[(f32, f32)], rounding: f32, angle_tol_rad: f32) -> Vec<(f32, f32)> {
+    const ARC_FIT_SIZE: usize = 20;
+    if polygon.len() < 3 {
+        return polygon.to_vec();
+    }
+    let cos_angle_tol = angle_tol_rad.cos().abs();
+    let count = polygon.len();
+    let mut result: Vec<(f32, f32)> = Vec::with_capacity(count * 2);
+    for i in 0..count {
+        let a = polygon[(i + count - 1) % count];
+        let b = polygon[i];
+        let c = polygon[(i + 1) % count];
+        let ab_len = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+        let bc_len = ((b.0 - c.0).powi(2) + (b.1 - c.1).powi(2)).sqrt();
+        if ab_len <= 1e-6 || bc_len <= 1e-6 {
+            result.push(b);
+            continue;
+        }
+        let ab = ((b.0 - a.0) / ab_len, (b.1 - a.1) / ab_len);
+        let bc = ((c.0 - b.0) / bc_len, (c.1 - b.1) / bc_len);
+        let cosangle = (ab.0 * bc.0 + ab.1 * bc.1).clamp(-1.0, 1.0);
+        if cosangle.abs() < cos_angle_tol {
+            let real_rounding_dis = rounding.min(ab_len / 2.1).min(bc_len / 2.1);
+            let left = (
+                b.0 - ab.0 * real_rounding_dis,
+                b.1 - ab.1 * real_rounding_dis,
+            );
+            let right = (
+                b.0 + bc.0 * real_rounding_dis,
+                b.1 + bc.1 * real_rounding_dis,
+            );
+            let is_ccw = ab.0 * bc.1 - ab.1 * bc.0 > 0.0;
+            let half_angle = cosangle.acos() / 2.0;
+            let sin_half = half_angle.sin();
+            let diff = (right.0 - left.0, right.1 - left.1);
+            let diff_len = (diff.0 * diff.0 + diff.1 * diff.1).sqrt();
+            if sin_half.abs() <= 1e-6 || diff_len <= 1e-6 {
+                result.push(b);
+                continue;
+            }
+            let mut dir = (-diff.1 / diff_len, diff.0 / diff_len);
+            if !is_ccw {
+                dir = (-dir.0, -dir.1);
+            }
+            let distance = real_rounding_dis / sin_half;
+            let center = (b.0 + dir.0 * distance, b.1 + dir.1 * distance);
+            let radius = ((left.0 - center.0).powi(2) + (left.1 - center.1).powi(2)).sqrt();
+            let start = (left.1 - center.1).atan2(left.0 - center.0);
+            let end = (right.1 - center.1).atan2(right.0 - center.0);
+            let mut delta = end - start;
+            if is_ccw {
+                while delta <= 0.0 {
+                    delta += 2.0 * std::f32::consts::PI;
+                }
+            } else {
+                while delta >= 0.0 {
+                    delta -= 2.0 * std::f32::consts::PI;
+                }
+            }
+            for j in 0..ARC_FIT_SIZE {
+                let angle = start + (j as f32 / ARC_FIT_SIZE as f32) * delta;
+                result.push((
+                    center.0 + radius * angle.cos(),
+                    center.1 + radius * angle.sin(),
+                ));
+            }
+            result.push(right);
+        } else {
+            result.push(b);
+        }
+    }
+    let mut deduped: Vec<(f32, f32)> = Vec::with_capacity(result.len());
+    for point in result {
+        if deduped
+            .last()
+            .is_none_or(|last| (last.0 - point.0).abs() >= 1e-5 || (last.1 - point.1).abs() >= 1e-5)
+        {
+            deduped.push(point);
+        }
+    }
+    if deduped.len() > 2 {
+        let first = deduped[0];
+        let last = *deduped.last().expect("deduped non-empty");
+        if (first.0 - last.0).abs() < 1e-5 && (first.1 - last.1).abs() < 1e-5 {
+            deduped.pop();
+        }
+    }
+    deduped
 }
 
 /// Read a numeric scalar from a `ConfigValue` (plain or percent spelling).
@@ -498,6 +833,26 @@ impl WipeTower {
         let tower_interface_purge_volume =
             read_tool_float_map(config, "filament_tower_interface_purge_volume");
         let tower_ironing_area = read_tool_float_map(config, "filament_tower_ironing_area");
+        let wall_type = parse_wall_type(config)?;
+        let cone_angle = config
+            .get_float("wipe_tower_cone_angle")
+            .map(|v| v as f32)
+            .unwrap_or(DEFAULT_CONE_ANGLE);
+        let rib_width = config
+            .get_float("wipe_tower_rib_width")
+            .map(|v| v as f32)
+            .unwrap_or(DEFAULT_RIB_WIDTH);
+        let extra_rib_length = config
+            .get_float("wipe_tower_extra_rib_length")
+            .map(|v| v as f32)
+            .unwrap_or(DEFAULT_EXTRA_RIB_LENGTH);
+        let fillet_wall = config.get_bool("wipe_tower_fillet_wall").unwrap_or(true);
+        let rotation_angle = config
+            .get_float("wipe_tower_rotation_angle")
+            .map(|v| v as f32)
+            .unwrap_or(0.0);
+        let extra_flow_percent =
+            read_percent(config, "wipe_tower_extra_flow", DEFAULT_EXTRA_FLOW_PERCENT);
 
         Ok(Self {
             tower_x,
@@ -535,7 +890,177 @@ impl WipeTower {
             tower_interface_pre_extrusion_length,
             tower_interface_purge_volume,
             tower_ironing_area,
+            wall_type,
+            cone_angle,
+            rib_width,
+            extra_rib_length,
+            fillet_wall,
+            rotation_angle,
+            extra_flow_percent,
         })
+    }
+
+    /// `wipe_tower_extra_flow` as a multiplier (`percent / 100.0`).
+    fn effective_flow(&self) -> f32 {
+        self.extra_flow_percent / 100.0
+    }
+
+    /// Effective purge line width in mm:
+    /// `line_width * (wipe_tower_extra_flow / 100.0)`.
+    fn effective_width(&self) -> f32 {
+        self.line_width * self.effective_flow()
+    }
+
+    /// Place a tower-local/world point through the footprint rotation about
+    /// `(tower_x, tower_y)`: `origin + R(θ) · (p - origin)`.
+    /// At `0.0` this is an exact identity (`GCode.cpp::transform_wt_pt`).
+    fn place(&self, p: (f32, f32)) -> (f32, f32) {
+        if self.rotation_angle == 0.0 {
+            return p;
+        }
+        let theta = self.rotation_angle.to_radians();
+        let (sin_theta, cos_theta) = theta.sin_cos();
+        let dx = p.0 - self.tower_x;
+        let dy = p.1 - self.tower_y;
+        (
+            self.tower_x + dx * cos_theta - dy * sin_theta,
+            self.tower_y + dx * sin_theta + dy * cos_theta,
+        )
+    }
+
+    /// `WipeTower2::get_wipe_tower_cone_base` x-scaling factor; `1.0` below the
+    /// diagonal threshold.
+    fn cone_support_scale(width: f32, height: f32, depth: f32, angle_deg: f32) -> f32 {
+        let r = (angle_deg / 2.0).to_radians().tan() * height;
+        let fake_width = 0.66 * width;
+        let diag = (fake_width / 2.0).hypot(depth / 2.0);
+        if r > diag && fake_width > 0.0 && depth > 0.0 && diag > 0.0 {
+            let w = fake_width;
+            let sin = 0.5 * depth / diag;
+            let tan = depth / w;
+            let t = (r - diag) * sin;
+            (w / 2.0 + t / tan + t * tan) / (w / 2.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// Closed cone wall (`WipeTower2::generate_support_cone_wall`): two
+    /// symmetric 40-segment arcs (top `ru → lu`, mirrored bottom `ld → rd`)
+    /// centered on `(x + w/2, y + d/2)` with radius
+    /// `tan(cone_angle / 2) * (tower_top_z - z)`. Degenerates to the rectangle
+    /// corners below `r > 0.5 * d + 0.01`.
+    fn cone_polygon(
+        &self,
+        x0: f32,
+        y0: f32,
+        w: f32,
+        d: f32,
+        z: f32,
+        tower_top_z: f32,
+    ) -> Vec<(f32, f32)> {
+        let rectangle = vec![(x0, y0), (x0 + w, y0), (x0 + w, y0 + d), (x0, y0 + d)];
+        if w <= 0.0 || d <= 0.0 {
+            return rectangle;
+        }
+        let r = (self.cone_angle / 2.0).to_radians().tan() * (tower_top_z - z);
+        if self.cone_angle <= 0.0 || r <= 0.5 * d + 0.01 {
+            return rectangle;
+        }
+        let alpha_start = ((0.5 * d) / r).asin();
+        if !alpha_start.is_finite() {
+            return rectangle;
+        }
+        let support_scale = Self::cone_support_scale(w, tower_top_z, d, self.cone_angle);
+        let center = (x0 + 0.5 * w, y0 + 0.5 * d);
+        let delta = (std::f32::consts::PI - 2.0 * alpha_start) / 40.0;
+        let mut arc_top: Vec<(f32, f32)> = Vec::new();
+        let mut alpha = alpha_start;
+        while alpha < std::f32::consts::PI - alpha_start + 0.001 {
+            arc_top.push((
+                center.0 + r * alpha.cos() / support_scale,
+                center.1 + r * alpha.sin(),
+            ));
+            alpha += delta;
+        }
+        if arc_top.is_empty() {
+            return rectangle;
+        }
+        let mut poly = Vec::with_capacity(arc_top.len() * 2 + 4);
+        poly.push((x0 + w, y0 + d)); // ru
+        poly.extend(arc_top.iter().copied());
+        poly.push((x0, y0 + d)); // lu
+        poly.push((x0, y0)); // ld
+        for &(px, py) in arc_top.iter().rev() {
+            poly.push((px, 2.0 * center.1 - py));
+        }
+        poly.push((x0 + w, y0)); // rd
+        poly
+    }
+
+    /// Closed rib wall (`WipeTower2::generate_rib_polygon` +
+    /// `generate_support_rib_wall`): footprint rectangle unioned with two
+    /// thickened diagonals clamped to `min(d, w) / 2`, extended by the
+    /// height-tapered extra length, optionally corner-rounded (rib-only).
+    fn rib_polygon(
+        &self,
+        x0: f32,
+        y0: f32,
+        w: f32,
+        d: f32,
+        z: f32,
+        tower_top_z: f32,
+    ) -> Vec<(f32, f32)> {
+        let rectangle = vec![(x0, y0), (x0 + w, y0), (x0 + w, y0 + d), (x0, y0 + d)];
+        if w <= 0.0 || d <= 0.0 {
+            return rectangle;
+        }
+        let diagonal = w.hypot(d);
+        let rib_length = (diagonal + self.extra_rib_length).max(diagonal);
+        let effective_rib_width = self.rib_width.min(d.min(w) / 2.0).max(0.0);
+        if effective_rib_width <= 0.0 {
+            return rectangle;
+        }
+        let half_width = 0.5 * effective_rib_width;
+        let taper = if tower_top_z > 0.0 {
+            (tower_top_z - z).abs() / tower_top_z
+        } else {
+            0.0
+        };
+        let extra_extension = ((rib_length - diagonal) / 2.0).max(0.0) * taper;
+        let bar_1 = rib_bar((x0, y0), (x0 + w, y0 + d), half_width, extra_extension);
+        let bar_2 = rib_bar((x0 + w, y0), (x0, y0 + d), half_width, extra_extension);
+        let mut poly = union_polygons(&[rectangle.clone(), bar_1, bar_2]);
+        if poly.len() >= 3 && self.fillet_wall {
+            let rounded = round_corners(&poly, 2.0, 30.0_f32.to_radians());
+            // `generate_support_rib_wall` unions the rounded rib wall back with
+            // the plain footprint so the box is never eaten.
+            poly = union_polygons(&[rectangle, rounded]);
+        }
+        poly
+    }
+
+    /// Closed wall ring for layer `z` with planned `layer_depth` and taper
+    /// reference `tower_top_z` (closed: first vertex repeated at the end).
+    pub fn wall_loop(&self, z: f32, layer_depth: f32, tower_top_z: f32) -> Vec<(f32, f32)> {
+        let w = self.tower_width;
+        let d = layer_depth;
+        let x0 = self.tower_x;
+        let y0 = self.tower_y;
+        let mut ring = match self.wall_type {
+            WallType::Rectangle => vec![(x0, y0), (x0 + w, y0), (x0 + w, y0 + d), (x0, y0 + d)],
+            WallType::Cone => self.cone_polygon(x0, y0, w, d, z, tower_top_z),
+            WallType::Rib => self.rib_polygon(x0, y0, w, d, z, tower_top_z),
+        };
+        if ring.is_empty() {
+            return ring;
+        }
+        let first = ring[0];
+        let last = *ring.last().expect("ring non-empty");
+        if (first.0 - last.0).abs() > 1e-6 || (first.1 - last.1).abs() > 1e-6 {
+            ring.push(first);
+        }
+        ring
     }
 
     /// Per-incoming-tool `filament_tower_interface_pre_extrusion_dist` (mm),
@@ -574,10 +1099,13 @@ impl WipeTower {
             .unwrap_or(DEFAULT_TOWER_IRONING_AREA)
     }
 
-    /// Scan-line pitch in mm: `(prime_tower_infill_gap / 100) * line_width`.
-    /// Canonical default `150%` at `line_width = 0.4` yields `0.6` mm.
+    /// Scan-line pitch in mm:
+    /// `(prime_tower_infill_gap / 100) * effective_width`, where
+    /// `effective_width = line_width * (wipe_tower_extra_flow / 100)`.
+    /// Canonical default `150%` at `line_width = 0.4`, extra flow `100%`
+    /// yields `0.6` mm.
     pub fn scan_pitch(&self) -> f32 {
-        (self.infill_gap_percent / 100.0) * self.line_width
+        (self.infill_gap_percent / 100.0) * self.effective_width()
     }
 
     /// Canonical `WipeTower::get_auto_brim_by_height`.
@@ -647,7 +1175,7 @@ impl WipeTower {
     /// is the scan-line row count and `pitch = scan_pitch()` (canonical
     /// `WipeTower2::get_wipe_depth`).
     fn block_depth_for(&self, layer_height: f32, volume: f32) -> f32 {
-        let cross_section = self.line_width * layer_height * self.tower_width;
+        let cross_section = self.effective_width() * layer_height * self.tower_width;
         let pitch = self.scan_pitch();
         if cross_section <= 0.0 || pitch <= 0.0 {
             return 0.0;
@@ -944,7 +1472,9 @@ impl WipeTower {
         purge_volume: f32,
         block_start_depth: f32,
     ) -> Vec<(ExtrusionPath3D, RegionKey)> {
-        let cross_section = self.line_width * layer_height * self.tower_width;
+        let effective_flow = self.effective_flow();
+        let effective_width = self.effective_width();
+        let cross_section = effective_width * layer_height * self.tower_width;
         let pitch = self.scan_pitch();
         if cross_section <= 0.0 || pitch <= 0.0 {
             return Vec::new();
@@ -967,15 +1497,18 @@ impl WipeTower {
         let block_row_y = y_min + line_width / 2.0;
         let incoming_tool = tc.to_tool;
 
-        let point = |x: f32, y: f32, flow_factor: f32| Point3WithWidth {
-            x,
-            y,
-            z,
-            width: line_width,
-            flow_factor,
-            overhang_quartile: None,
-            dist_to_top_mm: 0.0,
-            overhang_distance_mm: None,
+        let point = |x: f32, y: f32, width: f32, flow_factor: f32| {
+            let (px, py) = self.place((x, y));
+            Point3WithWidth {
+                x: px,
+                y: py,
+                z,
+                width,
+                flow_factor,
+                overhang_quartile: None,
+                dist_to_top_mm: 0.0,
+                overhang_distance_mm: None,
+            }
         };
         let make_path = |points: Vec<Point3WithWidth>, role: ExtrusionRole| ExtrusionPath3D {
             points,
@@ -995,13 +1528,13 @@ impl WipeTower {
         let travel_points = if self.interface_features {
             let dist = self.pre_extrusion_dist_for(incoming_tool).max(0.0);
             vec![
-                point(x_min - dist, block_row_y, 0.0),
-                point(x_min, block_row_y, 0.0),
+                point(x_min - dist, block_row_y, line_width, 0.0),
+                point(x_min, block_row_y, line_width, 0.0),
             ]
         } else {
             vec![
-                point(self.tower_x, self.tower_y, 0.0),
-                point(self.tower_x, self.tower_y, 0.0),
+                point(self.tower_x, self.tower_y, line_width, 0.0),
+                point(self.tower_x, self.tower_y, line_width, 0.0),
             ]
         };
         pairs.push((
@@ -1020,8 +1553,8 @@ impl WipeTower {
                 pairs.push((
                     make_path(
                         vec![
-                            point(x_min, block_row_y, 1.0),
-                            point(x_min + lead_in_len, block_row_y, 1.0),
+                            point(x_min, block_row_y, line_width, 1.0),
+                            point(x_min + lead_in_len, block_row_y, line_width, 1.0),
                         ],
                         ExtrusionRole::WipeTower,
                     ),
@@ -1040,10 +1573,10 @@ impl WipeTower {
                 pairs.push((
                     make_path(
                         vec![
-                            point(x_min, y_min, 1.0),
-                            point(x_max, y_min, 1.0),
-                            point(x_max, y_min + y_step, 1.0),
-                            point(x_min, y_min + y_step, 1.0),
+                            point(x_min, y_min, line_width, 1.0),
+                            point(x_max, y_min, line_width, 1.0),
+                            point(x_max, y_min + y_step, line_width, 1.0),
+                            point(x_min, y_min + y_step, line_width, 1.0),
                         ],
                         ExtrusionRole::WipeTower,
                     ),
@@ -1065,7 +1598,10 @@ impl WipeTower {
 
             pairs.push((
                 make_path(
-                    vec![point(start_x, y, 1.0), point(end_x, y, 1.0)],
+                    vec![
+                        point(start_x, y, effective_width, effective_flow),
+                        point(end_x, y, effective_width, effective_flow),
+                    ],
                     ExtrusionRole::WipeTower,
                 ),
                 region_key.clone(),
@@ -1098,7 +1634,10 @@ impl WipeTower {
                     };
                     pairs.push((
                         make_path(
-                            vec![point(start_x, iron_y, 1.0), point(end_x, iron_y, 1.0)],
+                            vec![
+                                point(start_x, iron_y, line_width, 1.0),
+                                point(end_x, iron_y, line_width, 1.0),
+                            ],
                             ExtrusionRole::Ironing,
                         ),
                         region_key.clone(),
@@ -1258,9 +1797,10 @@ impl WipeTower {
 impl WipeTower {
     /// Build a point for the module's plain-mm tower geometry.
     fn body_point(&self, x: f32, y: f32, z: f32, flow_factor: f32) -> Point3WithWidth {
+        let (px, py) = self.place((x, y));
         Point3WithWidth {
-            x,
-            y,
+            x: px,
+            y: py,
             z,
             width: self.line_width,
             flow_factor,
@@ -1342,6 +1882,7 @@ impl WipeTower {
         wall_only: bool,
         body_tool_index: u32,
         top_z: f32,
+        tower_top_z: f32,
     ) -> Result<(), ModuleError> {
         if depth <= 0.0 || self.line_width <= 0.0 || self.tower_width <= 0.0 {
             return Ok(());
@@ -1392,16 +1933,16 @@ impl WipeTower {
             }
         }
 
-        // 3. Outer wall: open gap corridor when skip points are enabled, else
-        // a closed loop (explicit closing repeat).
-        let outer_open = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
-        let outer_closed = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
-        let outer_points: &[(f32, f32)] = if self.skip_points {
-            &outer_open
-        } else {
-            &outer_closed
-        };
-        let outer_path = self.body_path(outer_points, z, 1.0);
+        // 3. Outer wall: `wipe_tower_wall_type` selects the closed wall ring
+        // (rectangle / cone / rib + optional rib fillet). `prime_tower_skip_points`
+        // opens a gap corridor on non-cone walls by dropping the closing repeat,
+        // matching canonical `WipeTower2::use_gap_wall` (cone has its own
+        // generator with no gap machinery).
+        let mut outer_points = self.wall_loop(z, depth, tower_top_z);
+        if self.skip_points && self.wall_type != WallType::Cone && outer_points.len() > 1 {
+            outer_points.pop();
+        }
+        let outer_path = self.body_path(&outer_points, z, 1.0);
         self.push_body_path(
             output,
             layer_index,
@@ -1475,10 +2016,23 @@ impl FinalizationModule for WipeTower {
 
         let plan = self.plan_tower_depths(layers)?;
         let top_z = layers.last().map(|layer| layer.z()).unwrap_or(0.0);
+        // `tower_top_z` (DIV-2): max z over the layers that receive tower body
+        // entities, used as the cone/rib taper reference height.
+        let tower_top_z = plan
+            .body_layers
+            .iter()
+            .filter_map(|&idx| layers.get(idx).map(|layer| layer.z()))
+            .fold(f32::NEG_INFINITY, f32::max);
+        let tower_top_z = if tower_top_z.is_finite() {
+            tower_top_z
+        } else {
+            0.0
+        };
 
-        // Validate the 4 corners of the tower's real bounding rectangle
-        // (width x deepest planned layer, widened by the first-layer brim)
-        // against `printable_area` and `bed_exclude_area`.
+        // Validate the tower footprint against `printable_area` and
+        // `bed_exclude_area`: the brim-expanded bounding rectangle legs and the
+        // placed wall-loop vertices across all tower layers (so cone arcs,
+        // rib arm tips, and rotated wall corners are checked).
         if !plan.body_layers.is_empty() || plan.max_depth > 0.0 {
             let first_idx = plan.body_layers.first().copied().unwrap_or(0);
             let first_layer_height = plan
@@ -1506,7 +2060,7 @@ impl FinalizationModule for WipeTower {
                     self.tower_y + plan.max_depth + brim_extent,
                 ),
             ];
-            for (cx, cy) in corners {
+            let check_point = |cx: f32, cy: f32| -> Result<(), ModuleError> {
                 if !point_in_polygon(cx, cy, &self.printable_area) {
                     return Err(ModuleError::fatal(
                         3,
@@ -1525,6 +2079,40 @@ impl FinalizationModule for WipeTower {
                         ),
                     ));
                 }
+                Ok(())
+            };
+            let check_walls = || -> Result<(), ModuleError> {
+                let indices: Vec<usize> = if plan.body_layers.is_empty() {
+                    vec![first_idx]
+                } else {
+                    plan.body_layers.clone()
+                };
+                for idx in indices {
+                    let z = layers.get(idx).map(|layer| layer.z()).unwrap_or(0.0);
+                    let layer_depth = plan
+                        .layer_depths
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(plan.max_depth);
+                    for (wx, wy) in self.wall_loop(z, layer_depth, tower_top_z) {
+                        let (cx, cy) = self.place((wx, wy));
+                        check_point(cx, cy)?;
+                    }
+                }
+                Ok(())
+            };
+            if self.rotation_angle != 0.0 {
+                check_walls()?;
+                for (ox, oy) in corners {
+                    let (cx, cy) = self.place((ox, oy));
+                    check_point(cx, cy)?;
+                }
+            } else {
+                for (ox, oy) in corners {
+                    let (cx, cy) = self.place((ox, oy));
+                    check_point(cx, cy)?;
+                }
+                check_walls()?;
             }
         }
 
@@ -1605,6 +2193,7 @@ impl FinalizationModule for WipeTower {
                     plan.smooth,
                     body_tool,
                     top_z,
+                    tower_top_z,
                 )?;
             }
 

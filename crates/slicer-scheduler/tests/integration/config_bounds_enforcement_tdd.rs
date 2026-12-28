@@ -1129,6 +1129,83 @@ fn p03_prime_tower_interface_bounds_and_scopes() {
     .expect("tool_config:1:filament_tower_interface_purge_volume = 35.0 must be accepted");
 }
 
+/// Packet 04 AC-10: the wall-shape / rotation / extra-flow keys enforce their
+/// manifest bounds and enum domain, unbounded-negative keys pass, and
+/// `wipe_tower_extra_flow` default seeds as `ConfigValue::Percent(100.0)`.
+#[test]
+fn p04_wipe_tower_geometry_bounds_and_percent_seed() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/wipe-tower/wipe-tower.toml");
+    let module = load_module_from_paths(&manifest, &manifest.with_extension("wasm"))
+        .expect("real wipe-tower manifest must load");
+    let bounds =
+        ConfigBoundsIndex::try_from_modules([&module]).expect("wipe-tower schema reconciles");
+
+    let rejected = [
+        ("wipe_tower_cone_angle", ConfigValue::Float(91.0)),
+        ("wipe_tower_rib_width", ConfigValue::Float(301.0)),
+        ("wipe_tower_extra_rib_length", ConfigValue::Float(301.0)),
+        (
+            "wipe_tower_extra_flow",
+            ConfigValue::String("99%".to_string()),
+        ),
+        (
+            "wipe_tower_extra_flow",
+            ConfigValue::String("301%".to_string()),
+        ),
+        (
+            "wipe_tower_wall_type",
+            ConfigValue::String("hexagon".to_string()),
+        ),
+    ];
+    for (key, value) in rejected {
+        let source = HashMap::from([(key.to_string(), value)]);
+        let error = resolve_global_config(&source, &bounds)
+            .expect_err("out-of-range/invalid geometry value must reject");
+        match error {
+            ConfigResolutionError::OutOfRange {
+                key: ref rejected_key,
+                ..
+            }
+            | ConfigResolutionError::TypeMismatch {
+                key: ref rejected_key,
+                ..
+            } => assert_eq!(
+                rejected_key, key,
+                "rejection must name the offending key {key}"
+            ),
+            other => panic!("expected OutOfRange/TypeMismatch naming {key}, got {other:?}"),
+        }
+    }
+
+    // No-min keys accept negative values.
+    resolve_global_config(
+        &HashMap::from([(
+            "wipe_tower_extra_rib_length".to_string(),
+            ConfigValue::Float(-50.0),
+        )]),
+        &bounds,
+    )
+    .expect("wipe_tower_extra_rib_length = -50.0 must be accepted");
+    resolve_global_config(
+        &HashMap::from([(
+            "wipe_tower_rotation_angle".to_string(),
+            ConfigValue::Float(-270.0),
+        )]),
+        &bounds,
+    )
+    .expect("wipe_tower_rotation_angle = -270.0 must be accepted");
+
+    // seed_registry_defaults seeds percent defaults into extensions.
+    let resolved = resolve_global_config(&HashMap::new(), &bounds)
+        .expect("empty source must resolve with seeded defaults");
+    assert_eq!(
+        resolved.extensions.get("wipe_tower_extra_flow"),
+        Some(&ConfigValue::Percent(100.0)),
+        "seed_registry_defaults must seed wipe_tower_extra_flow as Percent(100.0)"
+    );
+}
+
 /// AC-4 (packet 09 steps 4-5): a module-schema disagreement must become a typed
 /// `Err` instead of a panic. The step-4 failing-first RED drove the old
 /// panicking constructor (since deleted) and panicked inside

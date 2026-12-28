@@ -673,3 +673,58 @@ fn prime_tower_interface_keys_do_not_leak_to_undeclaring_modules() {
         ]))
     );
 }
+
+/// Packet 04 AC-N1: a module declaring none of the seven wall-shape / rotation
+/// / extra-flow keys sees `None` for all seven through
+/// `bind_module_config_view`, while a declaring module sees its values.
+#[test]
+fn wipe_tower_geometry_keys_do_not_leak_to_undeclaring_modules() {
+    let geometry_keys: [(&str, ConfigValue); 7] = [
+        (
+            "wipe_tower_wall_type",
+            ConfigValue::String("cone".to_string()),
+        ),
+        ("wipe_tower_cone_angle", ConfigValue::Float(45.0)),
+        ("wipe_tower_rib_width", ConfigValue::Float(12.0)),
+        ("wipe_tower_extra_rib_length", ConfigValue::Float(5.0)),
+        ("wipe_tower_fillet_wall", ConfigValue::Bool(false)),
+        ("wipe_tower_rotation_angle", ConfigValue::Float(45.0)),
+        ("wipe_tower_extra_flow", ConfigValue::Percent(200.0)),
+    ];
+    let mut source = HashMap::new();
+    for (key, value) in &geometry_keys {
+        source.insert((*key).to_string(), value.clone());
+    }
+    let resolved = resolved_from(source);
+
+    let undeclaring = module_with_config_keys("com.example.unrelated", &["density"]);
+    let view = bind_module_config_view(&undeclaring, &resolved);
+    for (key, _) in &geometry_keys {
+        assert!(
+            !view.contains_key(key),
+            "undeclaring module must not receive wipe-tower geometry key {key}"
+        );
+        assert!(
+            view.get(key).is_none()
+                && view.get_float(key).is_none()
+                && view.get_bool(key).is_none()
+                && view.get_string(key).is_none(),
+            "typed reads for {key} must be None on an undeclaring module"
+        );
+    }
+
+    // Positive control: a module declaring two of the keys sees their values.
+    let declaring = module_with_config_keys(
+        "com.example.wipe-geometry",
+        &["wipe_tower_wall_type", "wipe_tower_extra_flow"],
+    );
+    let declared_view = bind_module_config_view(&declaring, &resolved);
+    assert_eq!(
+        declared_view.get_string("wipe_tower_wall_type"),
+        Some("cone")
+    );
+    assert_eq!(
+        declared_view.get("wipe_tower_extra_flow"),
+        Some(&ConfigValue::Percent(200.0))
+    );
+}
