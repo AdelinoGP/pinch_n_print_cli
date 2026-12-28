@@ -74,8 +74,8 @@ pub use region_map_contributors::{
 };
 pub use resolved_config::{
     classify_declared_key, is_declared_float_or_percent_key, parse_orca_point_string, BeltConfig,
-    BeltConfigError, ConfigResolutionError, DeclaredKeyKind, ResolvedConfig, DEFAULT_RESOLUTION_MM,
-    RESOLUTION_FLOOR_MM,
+    BeltConfigError, ConfigResolutionError, DeclaredKeyKind, InputShapingConfig,
+    PowerLossRecoveryMode, ResolvedConfig, DEFAULT_RESOLUTION_MM, RESOLUTION_FLOOR_MM,
 };
 pub use sequential_print::{PrintSequence, SequentialPrintConfig, SequentialPrintConfigError};
 pub use slice_ir::{

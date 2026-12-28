@@ -301,8 +301,9 @@ fn host_runtime_rows_are_exact() {
     // five packet-57 sequential-print keys + two ADR-0075 rows + two packet-68
     // extruder-identity rows + three ADR-0076 holder rows + two packet-11
     // alignment rows + two ticket-05 lifecycle rows + fifteen packet-70
-    // bed-temperature/plate rows + three packet-69 nozzle-hardness keys = 84.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 84);
+    // bed-temperature/plate rows + three packet-69 nozzle-hardness keys +
+    // fifteen packet-27 machine-envelope / input-shaping / PLR rows = 99.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 99);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -587,6 +588,22 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "nozzle_hrc",
             "nozzle_type",
             "required_nozzle_HRC",
+            // Packet 27: machine envelope, input shaping, and PLR.
+            "emit_machine_limits_to_gcode",
+            "enable_power_loss_recovery",
+            "input_shaping_emit",
+            "input_shaping_type",
+            "input_shaping_freq_x",
+            "input_shaping_freq_y",
+            "input_shaping_damp_x",
+            "input_shaping_damp_y",
+            "machine_max_acceleration_x",
+            "machine_max_acceleration_y",
+            "machine_max_acceleration_z",
+            "machine_max_acceleration_e",
+            "machine_max_junction_deviation",
+            "machine_min_extruding_rate",
+            "machine_min_travel_rate",
         ]
     );
 
@@ -856,6 +873,122 @@ fn host_runtime_belt_rows_carry_p21_types_scopes_and_defaults() {
             .as_slice(),
             "belt {key} is a machine-frame key and must deny object/layer_range/modifier/paint_semantic/extruder/tool"
         );
+    }
+}
+
+/// Packet 27: the 15 new machine-envelope / input-shaping / PLR rows carry
+/// canonical wire types, defaults, bounds, enum domains, printer scope, and
+/// whole-print-only denials in the assembled registry.
+#[test]
+fn packet27_motion_rows_carry_canonical_registry_shape() {
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .unwrap()
+        .registry;
+    let rows = HOST_RUNTIME_KEYS;
+    let keys = [
+        "emit_machine_limits_to_gcode",
+        "enable_power_loss_recovery",
+        "input_shaping_emit",
+        "input_shaping_type",
+        "input_shaping_freq_x",
+        "input_shaping_freq_y",
+        "input_shaping_damp_x",
+        "input_shaping_damp_y",
+        "machine_max_acceleration_x",
+        "machine_max_acceleration_y",
+        "machine_max_acceleration_z",
+        "machine_max_acceleration_e",
+        "machine_max_junction_deviation",
+        "machine_min_extruding_rate",
+        "machine_min_travel_rate",
+    ];
+    let whole_print_only = [
+        "object",
+        "layer_range",
+        "modifier",
+        "paint_semantic",
+        "extruder",
+        "tool",
+    ];
+    for key in keys {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(row.scope, "printer", "{key} scope");
+        assert!(!row.selector, "{key} is not a selector");
+        assert_eq!(row.denied_scopes, whole_print_only, "{key} denied scopes");
+        assert_eq!(row.vector_scope, VectorScope::None, "{key} vector scope");
+        assert!(
+            !row.meta.omit_from_config_block,
+            "{key} must remain in CONFIG_BLOCK"
+        );
+        assert!(
+            registry.entry(key).is_some(),
+            "assembled registry must include {key}"
+        );
+    }
+
+    let power_loss = registry
+        .entry("enable_power_loss_recovery")
+        .expect("enable_power_loss_recovery entry");
+    assert_eq!(power_loss.field_type, "enum");
+    assert_eq!(power_loss.default.as_deref(), Some("printer_configuration"));
+    assert_eq!(
+        power_loss.values,
+        Some(vec![
+            "printer_configuration".to_owned(),
+            "enable".to_owned(),
+            "disable".to_owned()
+        ])
+    );
+
+    let shaper_type = registry
+        .entry("input_shaping_type")
+        .expect("input_shaping_type entry");
+    assert_eq!(shaper_type.field_type, "enum");
+    assert_eq!(shaper_type.default.as_deref(), Some("Default"));
+    assert_eq!(
+        shaper_type.values.as_ref().map(Vec::len),
+        Some(13),
+        "input_shaping_type enum domain must carry all 13 canonical values"
+    );
+
+    let freq_x = registry
+        .entry("input_shaping_freq_x")
+        .expect("input_shaping_freq_x entry");
+    assert_eq!(freq_x.field_type, "float");
+    assert_eq!((freq_x.min, freq_x.max), (Some(0.0), Some(1000.0)));
+
+    let damp_y = registry
+        .entry("input_shaping_damp_y")
+        .expect("input_shaping_damp_y entry");
+    assert_eq!(damp_y.field_type, "float");
+    assert_eq!((damp_y.min, damp_y.max), (Some(0.0), Some(1.0)));
+
+    let junction_deviation = registry
+        .entry("machine_max_junction_deviation")
+        .expect("machine_max_junction_deviation entry");
+    assert_eq!(junction_deviation.field_type, "float-list");
+    assert_eq!(
+        (junction_deviation.min, junction_deviation.max),
+        (Some(0.0), Some(0.3))
+    );
+
+    for key in [
+        "machine_max_acceleration_x",
+        "machine_max_acceleration_y",
+        "machine_max_acceleration_z",
+        "machine_max_acceleration_e",
+        "machine_min_extruding_rate",
+        "machine_min_travel_rate",
+    ] {
+        let entry = registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("{key} entry must exist"));
+        assert_eq!(entry.field_type, "float-list", "{key} field_type");
+        assert_eq!(entry.min, Some(0.0), "{key} min");
+        assert_eq!(entry.default, None, "{key} must stay unseeded");
     }
 }
 

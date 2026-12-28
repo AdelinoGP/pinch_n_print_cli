@@ -6,6 +6,7 @@
 //! `supports_separate_travel_acceleration`.
 
 use slicer_gcode::GcodeFlavor;
+use slicer_ir::resolved_config::PowerLossRecoveryMode;
 use std::sync::{Mutex, OnceLock};
 
 struct CapturingLogger(Mutex<Vec<(log::Level, String)>>);
@@ -145,19 +146,176 @@ fn jerk_xy_dialect_per_flavor() {
 
 /// Mirrors canonical `GCodeWriter.cpp::set_junction_deviation`; the Rust
 /// dialect uses `None` rather than an empty string for unsupported flavors.
+/// Marlin2 formats three decimals and clamps to `max_jd`; zero on either side
+/// (or any non-Marlin2 flavor) returns `None`.
 #[test]
 fn junction_deviation_marlin2_only() {
     assert_eq!(
-        GcodeFlavor::Marlin2.set_junction_deviation(0.05),
-        Some("M205 J0.05\n".to_string())
+        GcodeFlavor::Marlin2.set_junction_deviation(0.05, 0.05),
+        Some("M205 J0.050\n".to_string())
     );
-    assert_eq!(GcodeFlavor::Marlin.set_junction_deviation(0.05), None);
-    assert_eq!(GcodeFlavor::Klipper.set_junction_deviation(0.05), None);
     assert_eq!(
-        GcodeFlavor::RepRapFirmware.set_junction_deviation(0.05),
+        GcodeFlavor::Marlin2.set_junction_deviation(0.05, 0.03),
+        Some("M205 J0.030\n".to_string()),
+        "values above max_jd must clamp to max_jd"
+    );
+    assert_eq!(
+        GcodeFlavor::Marlin2.set_junction_deviation(0.01, 0.03),
+        Some("M205 J0.010\n".to_string())
+    );
+    assert_eq!(GcodeFlavor::Marlin2.set_junction_deviation(0.0, 0.05), None);
+    assert_eq!(GcodeFlavor::Marlin2.set_junction_deviation(0.05, 0.0), None);
+    for flavor in [
+        GcodeFlavor::Marlin,
+        GcodeFlavor::Klipper,
+        GcodeFlavor::RepRapFirmware,
+        GcodeFlavor::Repetier,
+    ] {
+        assert_eq!(flavor.set_junction_deviation(0.05, 0.05), None);
+    }
+}
+
+/// Mirrors canonical `GCodeWriter.cpp::set_input_shaping` across flavors:
+/// Marlin2 emits `M593 [X|Y] [F..] [D..]`; RRF emits `M593 [P".."] [F..]
+/// [S..]`; Klipper emits `SET_INPUT_SHAPER`; Disable normalizes to axis A with
+/// zero parameters; invalid bounds and unsupported flavors return `Err`.
+#[test]
+fn input_shaping_dialect_per_flavor() {
+    assert_eq!(
+        GcodeFlavor::Marlin2
+            .set_input_shaping('X', 0.1, 45.5, "MZV")
+            .unwrap(),
+        Some("M593 X F45.50 D0.100\n".to_string())
+    );
+    assert_eq!(
+        GcodeFlavor::Marlin2
+            .set_input_shaping('Y', 0.15, 38.2, "")
+            .unwrap(),
+        Some("M593 Y F38.20 D0.150\n".to_string())
+    );
+    assert_eq!(
+        GcodeFlavor::Marlin2
+            .set_input_shaping('A', 0.0, 0.0, "Default")
+            .unwrap(),
+        None,
+        "no params -> no command"
+    );
+    assert_eq!(
+        GcodeFlavor::RepRapFirmware
+            .set_input_shaping('X', 0.1, 40.0, "ZV")
+            .unwrap(),
+        Some("M593 P\"ZV\" F40.00 S0.100\n".to_string())
+    );
+    assert_eq!(
+        GcodeFlavor::RepRapFirmware
+            .set_input_shaping('X', 0.1, 40.0, "Default")
+            .unwrap(),
+        Some("M593 F40.00 S0.100\n".to_string()),
+        "Default and DAA omit the P parameter"
+    );
+    assert_eq!(
+        GcodeFlavor::RepRapFirmware
+            .set_input_shaping('X', 0.1, 40.0, "DAA")
+            .unwrap(),
+        Some("M593 F40.00 S0.100\n".to_string())
+    );
+    assert_eq!(
+        GcodeFlavor::Marlin2
+            .set_input_shaping('X', 0.8, 30.0, "Disable")
+            .unwrap(),
+        Some("M593 F0.00 D0.000\n".to_string()),
+        "Disable drops the axis and forces zero freq/damp (canonical 3-decimal D)"
+    );
+    assert_eq!(
+        GcodeFlavor::RepRapFirmware
+            .set_input_shaping('X', 0.8, 30.0, "Disable")
+            .unwrap(),
+        Some("M593 F0.00 S0.000\n".to_string())
+    );
+    assert_eq!(
+        GcodeFlavor::Klipper
+            .set_input_shaping('X', 0.1, 45.5, "MZV")
+            .unwrap(),
+        Some(
+            "SET_INPUT_SHAPER SHAPER_TYPE=MZV SHAPER_FREQ_X=45.50 DAMPING_RATIO_X=0.100\n"
+                .to_string()
+        )
+    );
+    assert_eq!(
+        GcodeFlavor::Klipper
+            .set_input_shaping('A', 0.1, 45.5, "Default")
+            .unwrap(),
+        Some(
+            "SET_INPUT_SHAPER SHAPER_FREQ_X=45.50 SHAPER_FREQ_Y=45.50 \
+             DAMPING_RATIO_X=0.100 DAMPING_RATIO_Y=0.100\n"
+                .to_string()
+        )
+    );
+    assert_eq!(
+        GcodeFlavor::Klipper
+            .set_input_shaping('X', 0.8, 30.0, "Disable")
+            .unwrap(),
+        Some(
+            "SET_INPUT_SHAPER SHAPER_FREQ_X=0.00 SHAPER_FREQ_Y=0.00 \
+             DAMPING_RATIO_X=0.000 DAMPING_RATIO_Y=0.000\n"
+                .to_string()
+        )
+    );
+
+    for flavor in [GcodeFlavor::Marlin, GcodeFlavor::Repetier] {
+        assert!(
+            flavor.set_input_shaping('X', 0.1, 45.0, "MZV").is_err(),
+            "unsupported flavor {flavor:?} must error"
+        );
+    }
+    for (axis, damp, freq) in [
+        ('X', 0.1, -1.0),
+        ('X', -0.1, 45.0),
+        ('X', 1.5, 45.0),
+        ('W', 0.1, 45.0),
+    ] {
+        assert!(
+            GcodeFlavor::Marlin2
+                .set_input_shaping(axis, damp, freq, "MZV")
+                .is_err(),
+            "invalid input shaping parameters (axis={axis}, damp={damp}, freq={freq}) must error"
+        );
+    }
+}
+
+/// Mirrors canonical `GCodeWriter.cpp::enable_power_loss_recovery`: Marlin2
+/// only, `M413 S1` / `M413 S0`; PrinterConfiguration emits nothing and every
+/// other flavor returns `None` (Bambu `M1003` deferred).
+#[test]
+fn power_loss_recovery_dialect_per_flavor() {
+    assert_eq!(
+        GcodeFlavor::Marlin2.enable_power_loss_recovery(PowerLossRecoveryMode::Enable),
+        Some("M413 S1\n".to_string())
+    );
+    assert_eq!(
+        GcodeFlavor::Marlin2.enable_power_loss_recovery(PowerLossRecoveryMode::Disable),
+        Some("M413 S0\n".to_string())
+    );
+    assert_eq!(
+        GcodeFlavor::Marlin2
+            .enable_power_loss_recovery(PowerLossRecoveryMode::PrinterConfiguration),
         None
     );
-    assert_eq!(GcodeFlavor::Repetier.set_junction_deviation(0.05), None);
+    for flavor in [
+        GcodeFlavor::Marlin,
+        GcodeFlavor::Klipper,
+        GcodeFlavor::RepRapFirmware,
+        GcodeFlavor::Repetier,
+    ] {
+        assert_eq!(
+            flavor.enable_power_loss_recovery(PowerLossRecoveryMode::Enable),
+            None
+        );
+        assert_eq!(
+            flavor.enable_power_loss_recovery(PowerLossRecoveryMode::Disable),
+            None
+        );
+    }
 }
 
 /// Mirrors canonical `GCodeWriter.cpp::set_pressure_advance`. The dialect

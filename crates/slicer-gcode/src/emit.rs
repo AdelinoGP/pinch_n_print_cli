@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rayon::prelude::*;
 use slicer_ir::feedrate::resolve_internal_bridge_speed_mm;
+use slicer_ir::resolved_config::{MachineLimitPair, PowerLossRecoveryMode};
 use slicer_ir::FeedrateConfig;
 use slicer_ir::{
     ConfigValue, ExtrusionRole, GCodeCommand, GCodeIR, LayerAnnotationKind, LayerCollectionIR,
@@ -318,6 +319,27 @@ pub struct DefaultGCodeEmitter {
     capture_preview: bool,
 }
 
+/// One `machine_max_*` key read by `GCode::print_machine_envelope`.
+#[derive(Debug, Clone, Copy)]
+enum MachineLimitKind {
+    AccelerationExtruding,
+    AccelerationTravel,
+    AccelerationRetracting,
+    AccelerationX,
+    AccelerationY,
+    AccelerationZ,
+    AccelerationE,
+    SpeedX,
+    SpeedY,
+    SpeedZ,
+    SpeedE,
+    JerkX,
+    JerkY,
+    JerkZ,
+    JerkE,
+    JunctionDeviation,
+}
+
 /// G-code `F` (mm/min) for a [`slicer_ir::TravelRetract::speed`] (mm/s).
 ///
 /// Canonical `Extruder::retract_speed` rounds to whole mm/s (`Extruder.cpp`)
@@ -422,12 +444,18 @@ impl DefaultGCodeEmitter {
         self
     }
 
+    /// Maps a logical tool index to its physical extruder via `filament_map`
+    /// (ADR-0075). An absent map entry falls back to extruder 0.
+    fn extruder_for_tool(&self, tool: u32) -> u32 {
+        self.filament_map.get(tool as usize).copied().unwrap_or(0)
+    }
+
     /// Resolves the active XY offset for `tool`: `tool` -> mapped extruder from
     /// `filament_map` (falling back to extruder 0) -> that extruder's
     /// `extruder_offset` extension (falling back to `resolved_config`) ->
     /// canonical `"XxY"` point parse. Absent or default `"0x0"` is `(0, 0)`.
     fn extruder_offset_for_tool(&self, tool: u32) -> (f32, f32) {
-        let extruder = self.filament_map.get(tool as usize).copied().unwrap_or(0);
+        let extruder = self.extruder_for_tool(tool);
         let value = self
             .extruder_configs
             .get(&extruder)
@@ -439,6 +467,302 @@ impl DefaultGCodeEmitter {
         slicer_ir::parse_orca_point_string(text)
             .map(|(x, y)| (x as f32, y as f32))
             .unwrap_or((0.0, 0.0))
+    }
+
+    /// Read one `machine_max_*` limit pair from a resolved config. Existing
+    /// pairs are typed fields; packet 27's new keys read through the validated
+    /// `ResolvedConfig` accessors.
+    fn read_machine_limit_pair(
+        cfg: &ResolvedConfig,
+        kind: MachineLimitKind,
+    ) -> Result<Option<MachineLimitPair>, GCodeEmitError> {
+        match kind {
+            MachineLimitKind::AccelerationExtruding => Ok(cfg.machine_max_acceleration_extruding),
+            MachineLimitKind::AccelerationTravel => Ok(cfg.machine_max_acceleration_travel),
+            MachineLimitKind::AccelerationRetracting => cfg
+                .machine_max_acceleration_retracting()
+                .map_err(GCodeEmitError::Config),
+            MachineLimitKind::AccelerationX => cfg
+                .machine_max_acceleration_x()
+                .map_err(GCodeEmitError::Config),
+            MachineLimitKind::AccelerationY => cfg
+                .machine_max_acceleration_y()
+                .map_err(GCodeEmitError::Config),
+            MachineLimitKind::AccelerationZ => cfg
+                .machine_max_acceleration_z()
+                .map_err(GCodeEmitError::Config),
+            MachineLimitKind::AccelerationE => cfg
+                .machine_max_acceleration_e()
+                .map_err(GCodeEmitError::Config),
+            MachineLimitKind::SpeedX => Ok(cfg.machine_max_speed_x),
+            MachineLimitKind::SpeedY => Ok(cfg.machine_max_speed_y),
+            MachineLimitKind::SpeedZ => Ok(cfg.machine_max_speed_z),
+            MachineLimitKind::SpeedE => Ok(cfg.machine_max_speed_e),
+            MachineLimitKind::JerkX => Ok(cfg.machine_max_jerk_x),
+            MachineLimitKind::JerkY => Ok(cfg.machine_max_jerk_y),
+            MachineLimitKind::JerkZ => Ok(cfg.machine_max_jerk_z),
+            MachineLimitKind::JerkE => Ok(cfg.machine_max_jerk_e),
+            MachineLimitKind::JunctionDeviation => cfg
+                .machine_max_junction_deviation()
+                .map_err(GCodeEmitError::Config),
+        }
+    }
+
+    /// Canonical `print_machine_envelope`'s `MAX_LIMIT(OPT)`: the maximum of
+    /// `pair.normal` across the used physical extruders. Each extruder reads
+    /// its own `extruder_configs` entry and falls back to `resolved_config`
+    /// when that entry (or the key inside it) has no override. `.stealth` is
+    /// never read by the envelope. Returns `None` when no used extruder
+    /// carries the limit (absent-pair omission keeps bare defaults silent).
+    fn machine_limit_max_normal(
+        &self,
+        used_extruders: &BTreeSet<u32>,
+        kind: MachineLimitKind,
+    ) -> Result<Option<f32>, GCodeEmitError> {
+        let mut maximum: Option<f32> = None;
+        for &extruder in used_extruders {
+            let scoped = match self.extruder_configs.get(&extruder) {
+                Some(cfg) => Self::read_machine_limit_pair(cfg, kind)?,
+                None => None,
+            };
+            let pair = match scoped {
+                Some(pair) => Some(pair),
+                None => Self::read_machine_limit_pair(&self.resolved_config, kind)?,
+            };
+            if let Some(pair) = pair {
+                maximum = Some(maximum.map_or(pair.normal, |current| current.max(pair.normal)));
+            }
+        }
+        Ok(maximum)
+    }
+
+    /// Physical extruder ids used by this print (canonical
+    /// `GCode::print_machine_envelope`'s `m_writer.extruders()` loop). Under an
+    /// active IMEX plan every active physical head participates; otherwise the
+    /// tool index of every emitted entity maps through `filament_map`
+    /// (defaulting to `{0}` when the print has no entities).
+    fn used_physical_extruders(&self, layer_irs: &[LayerCollectionIR]) -> BTreeSet<u32> {
+        if self.imex_plan.active {
+            let mut used = self.imex_plan.active_physical_tools.clone();
+            used.insert(self.imex_plan.primary_tool);
+            for head in &self.imex_plan.secondary_heads {
+                used.insert(head.physical_tool);
+            }
+            if used.is_empty() {
+                used.insert(0);
+            }
+            return used;
+        }
+        let mut used = BTreeSet::new();
+        for layer in layer_irs {
+            for entity in &layer.ordered_entities {
+                used.insert(self.extruder_for_tool(entity.tool_index));
+            }
+        }
+        if used.is_empty() {
+            used.insert(0);
+        }
+        used
+    }
+
+    /// Canonical `GCode::print_machine_envelope` (`GCode.cpp`) and
+    /// `GCodeWriter::set_junction_deviation` / `set_input_shaping`:
+    /// `M201` / `M203` / `M204` / `M205` (or `M566`) / `M205 J` / `M593` in
+    /// canonical order. Outer gate: `emit_machine_limits_to_gcode` and flavor
+    /// Marlin, Marlin2, or RepRapFirmware. Each line is emitted only when all
+    /// axes it requires are configured.
+    fn build_machine_envelope_commands(
+        &self,
+        used_extruders: &BTreeSet<u32>,
+    ) -> Result<Vec<GCodeCommand>, GCodeEmitError> {
+        let mut commands = Vec::new();
+        if !self
+            .resolved_config
+            .emit_machine_limits_to_gcode()
+            .map_err(GCodeEmitError::Config)?
+        {
+            return Ok(commands);
+        }
+        if !matches!(
+            self.flavor,
+            GcodeFlavor::Marlin | GcodeFlavor::Marlin2 | GcodeFlavor::RepRapFirmware
+        ) {
+            return Ok(commands);
+        }
+        // Canonical `print_machine_envelope` receives no empty set: a print with
+        // no emitted entities still defaults to extruder 0.
+        let used = if used_extruders.is_empty() {
+            BTreeSet::from([0u32])
+        } else {
+            used_extruders.clone()
+        };
+        let round_non_negative = |value: f32| (f64::from(value) + 0.5) as i64;
+        let factor: f64 = if matches!(self.flavor, GcodeFlavor::RepRapFirmware) {
+            60.0
+        } else {
+            1.0
+        };
+        let round_scaled = |value: f32| (f64::from(value) * factor + 0.5) as i64;
+
+        // M201: maximum acceleration for X/Y/Z/E (unscaled for every flavor).
+        let accel_x = self.machine_limit_max_normal(&used, MachineLimitKind::AccelerationX)?;
+        let accel_y = self.machine_limit_max_normal(&used, MachineLimitKind::AccelerationY)?;
+        let accel_z = self.machine_limit_max_normal(&used, MachineLimitKind::AccelerationZ)?;
+        let accel_e = self.machine_limit_max_normal(&used, MachineLimitKind::AccelerationE)?;
+        if let (Some(x), Some(y), Some(z), Some(e)) = (accel_x, accel_y, accel_z, accel_e) {
+            commands.push(GCodeCommand::Raw {
+                text: format!(
+                    "M201 X{} Y{} Z{} E{}",
+                    round_non_negative(x),
+                    round_non_negative(y),
+                    round_non_negative(z),
+                    round_non_negative(e)
+                ),
+            });
+        }
+
+        // M203: maximum feedrates (RRF multiplies by 60 to mm/min).
+        let speed_x = self.machine_limit_max_normal(&used, MachineLimitKind::SpeedX)?;
+        let speed_y = self.machine_limit_max_normal(&used, MachineLimitKind::SpeedY)?;
+        let speed_z = self.machine_limit_max_normal(&used, MachineLimitKind::SpeedZ)?;
+        let speed_e = self.machine_limit_max_normal(&used, MachineLimitKind::SpeedE)?;
+        if let (Some(x), Some(y), Some(z), Some(e)) = (speed_x, speed_y, speed_z, speed_e) {
+            commands.push(GCodeCommand::Raw {
+                text: format!(
+                    "M203 X{} Y{} Z{} E{}",
+                    round_scaled(x),
+                    round_scaled(y),
+                    round_scaled(z),
+                    round_scaled(e)
+                ),
+            });
+        }
+
+        // M204: print / retract / travel acceleration. Legacy Marlin reports
+        // the extruding acceleration as travel too; Marlin2 adds `R`; RRF has
+        // no `R` parameter and no trailing comment on legacy Marlin.
+        let accel_extruding =
+            self.machine_limit_max_normal(&used, MachineLimitKind::AccelerationExtruding)?;
+        let accel_travel =
+            self.machine_limit_max_normal(&used, MachineLimitKind::AccelerationTravel)?;
+        let accel_retracting =
+            self.machine_limit_max_normal(&used, MachineLimitKind::AccelerationRetracting)?;
+        match self.flavor {
+            GcodeFlavor::RepRapFirmware => {
+                if let (Some(extruding), Some(travel)) = (accel_extruding, accel_travel) {
+                    commands.push(GCodeCommand::Raw {
+                        text: format!(
+                            "M204 P{} T{} ; sets acceleration (P, T), mm/sec^2",
+                            round_non_negative(extruding),
+                            round_non_negative(travel)
+                        ),
+                    });
+                }
+            }
+            GcodeFlavor::Marlin2 => {
+                if let (Some(extruding), Some(retracting), Some(travel)) =
+                    (accel_extruding, accel_retracting, accel_travel)
+                {
+                    commands.push(GCodeCommand::Raw {
+                        text: format!(
+                            "M204 P{} R{} T{} ; sets acceleration (P, T) and retract acceleration (R), mm/sec^2",
+                            round_non_negative(extruding),
+                            round_non_negative(retracting),
+                            round_non_negative(travel)
+                        ),
+                    });
+                }
+            }
+            GcodeFlavor::Marlin => {
+                if let (Some(extruding), Some(retracting)) = (accel_extruding, accel_retracting) {
+                    commands.push(GCodeCommand::Raw {
+                        text: format!(
+                            "M204 P{} R{} T{}",
+                            round_non_negative(extruding),
+                            round_non_negative(retracting),
+                            round_non_negative(extruding)
+                        ),
+                    });
+                }
+            }
+            GcodeFlavor::Klipper | GcodeFlavor::Repetier => {}
+        }
+
+        // M205 (Marlin) / M566 (RRF): jerk limits.
+        let jerk_x = self.machine_limit_max_normal(&used, MachineLimitKind::JerkX)?;
+        let jerk_y = self.machine_limit_max_normal(&used, MachineLimitKind::JerkY)?;
+        let jerk_z = self.machine_limit_max_normal(&used, MachineLimitKind::JerkZ)?;
+        let jerk_e = self.machine_limit_max_normal(&used, MachineLimitKind::JerkE)?;
+        if let (Some(x), Some(y), Some(z), Some(e)) = (jerk_x, jerk_y, jerk_z, jerk_e) {
+            let sx = f64::from(x) * factor;
+            let sy = f64::from(y) * factor;
+            let sz = f64::from(z) * factor;
+            let se = f64::from(e) * factor;
+            let text = if matches!(self.flavor, GcodeFlavor::RepRapFirmware) {
+                format!("M566 X{sx:.2} Y{sy:.2} Z{sz:.2} E{se:.2} ; sets the jerk limits, mm/min")
+            } else {
+                format!("M205 X{sx:.2} Y{sy:.2} Z{sz:.2} E{se:.2} ; sets the jerk limits, mm/sec")
+            };
+            commands.push(GCodeCommand::Raw { text });
+        }
+
+        // M205 J (via the single-owner flavor helper): Marlin2 only, clamped to
+        // the same maximum limit canonical passes as both value and cap.
+        if let Some(junction_deviation) =
+            self.machine_limit_max_normal(&used, MachineLimitKind::JunctionDeviation)?
+        {
+            if let Some(text) = self
+                .flavor
+                .set_junction_deviation(junction_deviation, junction_deviation)
+            {
+                commands.push(GCodeCommand::Raw {
+                    text: text.trim_end_matches(['\n', '\r']).to_string(),
+                });
+            }
+        }
+
+        // M593 input shaping (inner gate: emit && flavor != Marlin legacy;
+        // outer gate already limits this to Marlin2 / RRF).
+        if matches!(
+            self.flavor,
+            GcodeFlavor::Marlin2 | GcodeFlavor::RepRapFirmware | GcodeFlavor::Klipper
+        ) {
+            let shaping = self
+                .resolved_config
+                .input_shaping_config()
+                .map_err(GCodeEmitError::Config)?;
+            if shaping.emit {
+                let x_shaper_type = if shaping.shaper_type == "Disable" {
+                    "Disable"
+                } else {
+                    shaping.shaper_type.as_str()
+                };
+                if let Some(text) = self
+                    .flavor
+                    .set_input_shaping('X', shaping.damp_x, shaping.freq_x, x_shaper_type)
+                    .map_err(GCodeEmitError::Config)?
+                {
+                    commands.push(GCodeCommand::Raw {
+                        text: text.trim_end_matches(['\n', '\r']).to_string(),
+                    });
+                }
+                if !matches!(self.flavor, GcodeFlavor::RepRapFirmware)
+                    && shaping.shaper_type != "Disable"
+                {
+                    if let Some(text) = self
+                        .flavor
+                        .set_input_shaping('Y', shaping.damp_y, shaping.freq_y, "")
+                        .map_err(GCodeEmitError::Config)?
+                    {
+                        commands.push(GCodeCommand::Raw {
+                            text: text.trim_end_matches(['\n', '\r']).to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(commands)
     }
 
     /// Emit the canonical wipe-tower continuity move after a `ToolChange` whose
@@ -1238,6 +1562,12 @@ impl DefaultGCodeEmitter {
             absolute: !self.relative,
         });
 
+        // Canonical `GCode::print_machine_envelope` sits at the head of the
+        // file, before pressure advance and the first layer; `machine-gcode-emit`
+        // still prepends `machine_start_gcode` ahead of the whole stream.
+        let used_extruders = self.used_physical_extruders(layer_irs);
+        commands.extend(self.build_machine_envelope_commands(&used_extruders)?);
+
         // Print-wide emission state. `current_tool` starts at the physical
         // starting tool (T0): the per-instance layer-boundary reset emits the
         // initial T<n> when the first extrusion needs another tool.
@@ -1744,6 +2074,10 @@ impl DefaultGCodeEmitter {
         // `GCode::_do_export`'s `m_second_layer_things_done = false` for every
         // object instance.
         let mut second_layer_things_done = false;
+        let plr_mode = self
+            .resolved_config
+            .enable_power_loss_recovery()
+            .map_err(GCodeEmitError::Config)?;
 
         // Walk layers in order (already Z-sorted by LayerFinalization)
         for layer in rows {
@@ -1807,6 +2141,14 @@ impl DefaultGCodeEmitter {
             // emit the other-layer bed temperature transition when the writer
             // state differs (de-dupe by equality).
             if summary.emitted_rows == 2 && !second_layer_things_done {
+                // Canonical `GCode::process_layer`: power-loss recovery
+                // transition runs at the start of the second layer, ahead of
+                // the nozzle/bed temperature transition.
+                if let Some(text) = self.flavor.enable_power_loss_recovery(plr_mode) {
+                    commands.push(GCodeCommand::Raw {
+                        text: text.trim_end_matches(['\n', '\r']).to_string(),
+                    });
+                }
                 for &tool in &used_tools {
                     if let (Some(temp), Some(init_temp)) = (
                         self.tool_extension_i64(tool, "nozzle_temperature"),
@@ -2352,6 +2694,20 @@ impl DefaultGCodeEmitter {
                         commands.push(GCodeCommand::Raw { text: text.clone() });
                     }
                 }
+            }
+        }
+
+        // Canonical `GCode::_do_export`: when recovery was enabled at layer 2,
+        // disable it after this instance's last layer. Only `Enable` emits the
+        // end-of-print M413 S0 (a layer-2 `Disable` is already off).
+        if second_layer_things_done && plr_mode == PowerLossRecoveryMode::Enable {
+            if let Some(text) = self
+                .flavor
+                .enable_power_loss_recovery(PowerLossRecoveryMode::Disable)
+            {
+                commands.push(GCodeCommand::Raw {
+                    text: text.trim_end_matches(['\n', '\r']).to_string(),
+                });
             }
         }
 
