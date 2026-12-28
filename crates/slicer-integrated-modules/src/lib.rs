@@ -45,6 +45,8 @@ use overhang_classifier_default::OverhangClassifierDefault;
 use part_cooling::PartCooling;
 #[cfg(feature = "path-optimization-default")]
 use path_optimization_default::PathOptimizationDefault;
+#[cfg(feature = "pressure-equalizer")]
+use pressure_equalizer::PressureEqualizer;
 #[cfg(feature = "rectilinear-infill")]
 use rectilinear_infill::RectilinearInfill;
 #[cfg(feature = "seam-placer")]
@@ -285,6 +287,11 @@ manifest_const!(
     MACHINE_GCODE_EMIT_MANIFEST,
     "machine-gcode-emit",
     "../../../modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml"
+);
+manifest_const!(
+    PRESSURE_EQUALIZER_MANIFEST,
+    "pressure-equalizer",
+    "../../../modules/core-modules/pressure-equalizer/pressure-equalizer.toml"
 );
 manifest_const!(
     WAVE_OVERHANGS_MANIFEST,
@@ -597,6 +604,13 @@ integrated_registry!(
         "integrated://machine-gcode-emit"
     ),
     (
+        "pressure-equalizer",
+        PRESSURE_EQUALIZER_MANIFEST,
+        PressureEqualizer,
+        "com.core.pressure-equalizer",
+        "integrated://pressure-equalizer"
+    ),
+    (
         "raft-default",
         RAFT_DEFAULT_MANIFEST,
         RaftDefault,
@@ -785,6 +799,7 @@ mod classic_perimeters_tests {
     not(feature = "wipe-tower"),
     not(feature = "path-optimization-default"),
     not(feature = "machine-gcode-emit"),
+    not(feature = "pressure-equalizer"),
     not(feature = "wave-overhangs"),
     not(feature = "raft-default"),
     not(feature = "fan-mover"),
@@ -837,6 +852,7 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "wipe-tower"),
     not(feature = "path-optimization-default"),
     not(feature = "machine-gcode-emit"),
+    not(feature = "pressure-equalizer"),
     not(feature = "wave-overhangs"),
     not(feature = "raft-default"),
     not(feature = "fan-mover"),
@@ -940,6 +956,7 @@ mod hybrid_pilot_tests {
     feature = "wipe-tower",
     feature = "path-optimization-default",
     feature = "machine-gcode-emit",
+    feature = "pressure-equalizer",
     feature = "wave-overhangs",
     feature = "raft-default",
     feature = "fan-mover",
@@ -1109,8 +1126,8 @@ mod full_coverage_tests {
         assert_eq!(unique.len(), dependency_features.len());
         // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
         // + Packet 13 (3) + Packet 14 (6) + Packet 74 (1) + Packet 43 (1)
-        // + Packet 53 (1) + Packet 49 (1) = 44.
-        assert_eq!(dependency_features.len(), 44);
+        // + Packet 53 (1) + Packet 49 (1) + Packet 36 (1) = 45.
+        assert_eq!(dependency_features.len(), 45);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

@@ -669,3 +669,94 @@ fn read_of_an_undeclared_root_is_still_flagged() {
         report.errors
     );
 }
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Packet 36 AC-N2: `com.core.pressure-equalizer` runs before
+// `com.core.machine-gcode-emit` on `PostPass::GCodePostProcess` without a
+// `CyclicDependency`.
+//
+// Both modules declare `reads = writes = ["GCodeIR"]`, so they are a mutual
+// read-modify-write pair on a `CoreFirst` shared-path stage. `CoreFirst`'s
+// lexical tie-break puts `machine-gcode-emit` first ("m" < "p"), which
+// contradicts `pressure-equalizer`'s `compatibility.before`. The synthetic chain
+// edge must therefore yield to the manifest soft order, or the two edges form a
+// 2-cycle. The negative control below pins the lexical default.
+// ────────────────────────────────────────────────────────────────────────────────
+
+fn postpass_producer(id: &str, before: Vec<String>) -> LoadedModule {
+    LoadedModuleBuilder::new(
+        id,
+        semver(1, 0, 0),
+        "PostPass::GCodePostProcess",
+        PathBuf::from(format!("modules/core-modules/{id}/placeholder.wasm")),
+    )
+    .ir_reads(vec!["GCodeIR".into()])
+    .ir_writes(vec!["GCodeIR".into()])
+    .before(before)
+    .build()
+}
+
+#[test]
+fn pressure_equalizer_runs_before_machine_gcode_emit_without_a_cycle() {
+    use slicer_scheduler::{build_intra_stage_dag, topological_sort, Producer};
+
+    let machine = postpass_producer("com.core.machine-gcode-emit", Vec::new());
+    let equalizer = postpass_producer(
+        "com.core.pressure-equalizer",
+        vec!["com.core.machine-gcode-emit".to_string()],
+    );
+    let producers: Vec<&dyn Producer> = vec![&machine, &equalizer];
+    let dag = build_intra_stage_dag("PostPass::GCodePostProcess".to_string(), &producers)
+        .expect("intra-stage dag");
+    let order = topological_sort(&dag).unwrap_or_else(|cycle| {
+        panic!("the declared soft order must not create a cycle: {cycle:?}")
+    });
+    assert_eq!(
+        order,
+        vec![
+            "com.core.pressure-equalizer".to_string(),
+            "com.core.machine-gcode-emit".to_string(),
+        ],
+        "compatibility.before must win over the CoreFirst lexical tie-break"
+    );
+
+    // Negative control: with no declaration the lexical chain edge decides.
+    let machine_only = postpass_producer("com.core.machine-gcode-emit", Vec::new());
+    let equalizer_undeclared = postpass_producer("com.core.pressure-equalizer", Vec::new());
+    let producers: Vec<&dyn Producer> = vec![&machine_only, &equalizer_undeclared];
+    let dag = build_intra_stage_dag("PostPass::GCodePostProcess".to_string(), &producers)
+        .expect("intra-stage dag");
+    assert_eq!(
+        topological_sort(&dag).expect("no cycle without a declaration"),
+        vec![
+            "com.core.machine-gcode-emit".to_string(),
+            "com.core.pressure-equalizer".to_string(),
+        ],
+        "undeclared pairs fall back to the lexical CoreFirst order"
+    );
+}
+
+#[test]
+fn pressure_equalizer_manifest_declares_the_soft_order() {
+    let manifest_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("modules")
+        .join("core-modules")
+        .join("pressure-equalizer")
+        .join("pressure-equalizer.toml");
+    let text = std::fs::read_to_string(&manifest_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", manifest_path.display()));
+    let manifest: toml::Value = text.parse().expect("pressure-equalizer.toml parses");
+    let before: Vec<&str> = manifest["compatibility"]["before"]
+        .as_array()
+        .expect("compatibility.before array")
+        .iter()
+        .map(|value| value.as_str().expect("string entry"))
+        .collect();
+    assert_eq!(before, vec!["com.core.machine-gcode-emit"]);
+    assert_eq!(
+        manifest["stage"]["id"].as_str(),
+        Some("PostPass::GCodePostProcess")
+    );
+}

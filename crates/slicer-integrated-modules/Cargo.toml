@@ -50,6 +50,7 @@ tree-support = { path = "../../modules/core-modules/tree-support", optional = tr
 wipe-tower = { path = "../../modules/core-modules/wipe-tower", optional = true }
 path-optimization-default = { path = "../../modules/core-modules/path-optimization-default", optional = true }
 machine-gcode-emit = { path = "../../modules/core-modules/machine-gcode-emit", optional = true }
+pressure-equalizer = { path = "../../modules/core-modules/pressure-equalizer", optional = true }
 raft-default = { path = "../../modules/core-modules/raft-default", optional = true }
 wave-overhangs = { path = "../../modules/core-modules/wave-overhangs", optional = true }
 z-anti-aliasing = { path = "../../modules/core-modules/z-anti-aliasing", optional = true }
@@ -86,6 +87,7 @@ integrated-all = [
     "overhang-classifier-default",
     "part-cooling",
     "path-optimization-default",
+    "pressure-equalizer",
     "raft-default",
     "rectilinear-infill",
     "seam-placer",
@@ -147,6 +149,7 @@ tree-support = ["dep:tree-support"]
 wipe-tower = ["dep:wipe-tower"]
 path-optimization-default = ["dep:path-optimization-default"]
 machine-gcode-emit = ["dep:machine-gcode-emit"]
+pressure-equalizer = ["dep:pressure-equalizer"]
 raft-default = ["dep:raft-default"]
 wave-overhangs = ["dep:wave-overhangs"]
 z-anti-aliasing = ["dep:z-anti-aliasing"]

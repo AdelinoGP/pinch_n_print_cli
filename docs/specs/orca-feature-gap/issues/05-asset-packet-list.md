@@ -615,6 +615,8 @@ consumed.
 
 **Authored by ticket 64 (2026-09-07): all 3 keys in, none shed, packet 290.** Tier B held, owner `crates/slicer-gcode` stands but the seam corrected (estimator.rs does time-math only — the stage is a post-entity-loop retime over `GCodeIR` moves); canonical scalarity IS held (all three scalar in `GCodeConfig` — no ticket-125 vector arm, unlike packets 276/277/279–289); defaults ARE identity (slope `0` = stage does not exist, AC-2 pins it).
 
+**Owner corrected and implemented in `orca-feature-gaps_36_speed-advanced-emitter` (packet 36, 2026-12-28):** the three keys are owned by the new core module `com.core.pressure-equalizer` (`PostPass::GCodePostProcess`, `gcode-postprocess-plugin` world, declared in `pressure-equalizer.toml` with zero `ResolvedConfig` / `HOST_RUNTIME_KEYS` entries), not by `crates/slicer-gcode`. The module ports canonical `PressureEqualizer` as a swappable post-processing module and ships a `slicer:plugin-pages` `"status"` page. `ExtrusionRole::OverhangPerimeter` in the external-perimeter-only gate is a Rule 9 deferral to ticket 189.
+
 ### P58 — Speed / Initial layer speed — emitter (1 keys, Tier B; packet 291)
 
 `slow_down_layers`

@@ -3403,6 +3403,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pressure-equalizer"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "slicer-ir",
+ "slicer-sdk",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "prettyplease"
 version = "0.2.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4337,6 +4347,7 @@ dependencies = [
  "overhang-classifier-default",
  "part-cooling",
  "path-optimization-default",
+ "pressure-equalizer",
  "raft-default",
  "rectilinear-infill",
  "seam-placer",
@@ -4453,6 +4464,7 @@ dependencies = [
  "preparation-lifecycle-anchored-guest",
  "preparation-lifecycle-guest",
  "preparation-visual-guest",
+ "pressure-equalizer",
  "proptest",
  "raft-default",
  "rayon",
