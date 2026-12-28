@@ -3019,6 +3019,60 @@ fn second_layer_nozzle_temperature_multi_tool_used_only() {
     );
 }
 
+/// Packet `orca-feature-gaps_71` (P42) AC-4: canonical `GCode::process_layer`
+/// skips non-current extruders in the 1st-to-2nd-layer nozzle transition when
+/// `ooze_prevention` is enabled. Layer 1 ends on tool 0, so layer 2 is entered
+/// with `state.current_tool == 0`.
+#[test]
+fn second_layer_ooze_skips_inactive_extruder() {
+    let tool_pairs: &[(u32, &[(&str, ConfigValue)])] = &[
+        (
+            0,
+            &[
+                ("nozzle_temperature", ConfigValue::Int(215)),
+                ("nozzle_temperature_initial_layer", ConfigValue::Int(200)),
+            ],
+        ),
+        (
+            1,
+            &[
+                ("nozzle_temperature", ConfigValue::Int(235)),
+                ("nozzle_temperature_initial_layer", ConfigValue::Int(200)),
+            ],
+        ),
+    ];
+    let layers = thermal_layer_rows(&[vec![(1, 0), (2, 1), (3, 0)], vec![(4, 0), (5, 1)]]);
+    // Control: ooze_prevention false emits the other-layers transition for
+    // both used tools (non-waiting M104 only).
+    let control = thermal_emitter(&[("ooze_prevention", ConfigValue::Bool(false))], tool_pairs)
+        .emit_gcode(&layers)
+        .expect("control multi-tool slice must emit");
+    let control_non_waiting: Vec<(u32, f32, bool)> = temperature_commands(&control)
+        .into_iter()
+        .filter(|(_, _, wait)| !*wait)
+        .collect();
+    assert_eq!(
+        control_non_waiting,
+        vec![(0, 215.0, false), (1, 235.0, false)],
+        "ooze_prevention = false must emit layer-2 M104 for both used tools"
+    );
+
+    // With ooze_prevention true, only the active tool 0 emits its layer-2
+    // transition; tool 1 is skipped.
+    let ooze = thermal_emitter(&[("ooze_prevention", ConfigValue::Bool(true))], tool_pairs)
+        .emit_gcode(&layers)
+        .expect("ooze multi-tool slice must emit");
+    let ooze_non_waiting: Vec<(u32, f32, bool)> = temperature_commands(&ooze)
+        .into_iter()
+        .filter(|(_, _, wait)| !*wait)
+        .collect();
+    assert_eq!(
+        ooze_non_waiting,
+        vec![(0, 215.0, false)],
+        "ooze_prevention = true must skip the inactive extruder on layer 2"
+    );
+}
+
 // ============================================================================
 // Packet orca-feature-gaps_70: layer-2 bed-temperature transition
 // ============================================================================

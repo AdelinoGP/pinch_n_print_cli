@@ -567,6 +567,139 @@ fn packet27_machine_motion_keys_match_host_runtime_declarations() {
     }
 }
 
+/// Packet `orca-feature-gaps_71` (P42): locks the 5 ooze-prevention /
+/// preheat-backtrace rows in `docs/config/host-keys.toml` (type, default,
+/// bounds, `vector_scope`, `denied_scopes`) against their `HOST_RUNTIME_KEYS`
+/// declarations. Oracle: the registry table in
+/// `crates/slicer-ir/src/resolved_config.rs` and canonical `PrintConfig.cpp`
+/// `init_fff_params` (`max_temp = 1500`).
+#[test]
+fn p42_ooze_prevention_keys_match_host_runtime_declarations() {
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let expected: [(
+        &str,
+        &str,
+        &str,
+        &str,
+        Option<f64>,
+        Option<f64>,
+        Option<&str>,
+        Option<&str>,
+    ); 5] = [
+        (
+            "ooze_prevention",
+            "bool",
+            "print",
+            "false",
+            None,
+            None,
+            None,
+            None,
+        ),
+        (
+            "standby_temperature_delta",
+            "int",
+            "print",
+            "-5",
+            Some(-1500.0),
+            Some(1500.0),
+            Some("-1500 to 1500"),
+            None,
+        ),
+        (
+            "preheat_time",
+            "float",
+            "print",
+            "30.0",
+            Some(0.0),
+            Some(120.0),
+            Some("0 to 120"),
+            None,
+        ),
+        (
+            "preheat_steps",
+            "int",
+            "print",
+            "1",
+            Some(1.0),
+            Some(10.0),
+            Some("1 to 10"),
+            None,
+        ),
+        (
+            "idle_temperature",
+            "int",
+            "filament",
+            "0",
+            Some(0.0),
+            Some(1500.0),
+            Some("0 to 1500"),
+            Some("tool"),
+        ),
+    ];
+    for (key, field_type, scope, default, min, max, range, vector_scope) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(row.field_type, field_type, "{key} field_type");
+        assert_eq!(row.scope, scope, "{key} scope");
+        assert_eq!(row.default, Some(default), "{key} default");
+        assert_eq!(row.meta.min, min, "{key} min");
+        assert_eq!(row.meta.max, max, "{key} max");
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(row.field_type),
+            "host-keys.toml {key} type != HOST_RUNTIME_KEYS field_type"
+        );
+        let doc_default = match &doc["default"] {
+            toml::Value::String(value) => value.clone(),
+            toml::Value::Boolean(value) => value.to_string(),
+            toml::Value::Integer(value) => value.to_string(),
+            toml::Value::Float(value) => value.to_string(),
+            other => panic!("host-keys.toml {key} default has unexpected shape {other:?}"),
+        };
+        let defaults_match = match (doc_default.parse::<f64>(), default.parse::<f64>()) {
+            (Ok(doc_number), Ok(row_number)) => doc_number == row_number,
+            _ => doc_default == default,
+        };
+        assert!(
+            defaults_match,
+            "host-keys.toml {key} default {doc_default:?} != HOST_RUNTIME_KEYS default {default:?}"
+        );
+        assert_eq!(
+            doc.get("range").and_then(toml::Value::as_str),
+            range,
+            "host-keys.toml {key} range != canonical bounds"
+        );
+        assert_eq!(
+            doc.get("vector_scope").and_then(toml::Value::as_str),
+            vector_scope,
+            "host-keys.toml {key} vector_scope != HOST_RUNTIME_KEYS vector_scope"
+        );
+        let expected_vector_scope = match vector_scope {
+            Some("tool") => slicer_ir::VectorScope::Tool,
+            None => slicer_ir::VectorScope::None,
+            other => panic!("unexpected vector_scope fixture {other:?}"),
+        };
+        assert_eq!(
+            row.vector_scope, expected_vector_scope,
+            "{key} vector_scope"
+        );
+        let expected_denied = if vector_scope.is_some() {
+            slicer_ir::resolved_config::TOOL_CAPABLE_SCOPES
+        } else {
+            slicer_ir::resolved_config::WHOLE_PRINT_ONLY_SCOPES
+        };
+        assert_eq!(row.denied_scopes, expected_denied, "{key} denied_scopes");
+    }
+}
+
 #[test]
 fn resolved_config_keys_match_default() {
     let v = host_keys();

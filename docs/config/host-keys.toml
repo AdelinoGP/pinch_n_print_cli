@@ -176,3 +176,12 @@ machine_min_travel_rate                = { default = [], type = "float-list", ra
 top_surface_expansion            = { default = 0.0, type = "float", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat mm, default 0.0, min 0; grows each connected island's exposed top surface by this distance (PrePass::ShellClassification) and gates inner-wall replacement under only_one_wall_top" }
 top_surface_expansion_margin     = { default = 0.0, type = "float", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat mm, default 0.0, range 0 to 10; holds the expanded top surface clear of the wall band by this margin" }
 top_surface_expansion_direction  = { default = "inward_and_outward", type = "string", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coEnum TopSurfaceExpansionDirection (inward_and_outward | inward | outward), wire enum; filters growth to holes, past the outer edge, or both" }
+# P42 (packet orca-feature-gaps_71): multimaterial ooze prevention and
+# advance-preheat backtrace. All five are canonical `PrintConfig.cpp`
+# `init_fff_params` declarations (`max_temp = 1500`); `idle_temperature` is the
+# per-filament absolute standby (`vector_scope = "tool"`).
+ooze_prevention                  = { default = false, type = "bool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coBool, default false; parks the inactive extruder at standby and enables the preheat backtrace" }
+standby_temperature_delta        = { default = -5, type = "int", range = "-1500 to 1500", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt, default -5, range [-1500, 1500]; delta applied when the per-filament idle_temperature is 0" }
+preheat_time                     = { default = 30.0, type = "float", range = "0 to 120", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat, default 30.0, range [0, 120] seconds; backtrace window for advance preheat M104 insertion" }
+preheat_steps                    = { default = 1, type = "int", range = "1 to 10", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt, default 1, range [1, 10]; number of backtrace steps (clamped >= 1)" }
+idle_temperature                 = { default = 0, type = "int", range = "0 to 1500", vector_scope = "tool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts, default 0, range [0, 1500]; per-filament absolute standby temperature, 0 disables the absolute branch; VectorScope::Tool" }

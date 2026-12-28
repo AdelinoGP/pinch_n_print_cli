@@ -303,8 +303,9 @@ fn host_runtime_rows_are_exact() {
     // alignment rows + two ticket-05 lifecycle rows + fifteen packet-70
     // bed-temperature/plate rows + three packet-69 nozzle-hardness keys +
     // fifteen packet-27 machine-envelope / input-shaping / PLR rows +
-    // three packet-73 top-surface-expansion rows = 102.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 102);
+    // three packet-73 top-surface-expansion rows + five packet-71 P42
+    // ooze-prevention/preheat rows = 107.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 107);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -609,6 +610,13 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "top_surface_expansion",
             "top_surface_expansion_margin",
             "top_surface_expansion_direction",
+            // P42 (packet orca-feature-gaps_71): multimaterial ooze prevention
+            // and the advance-preheat backtrace.
+            "ooze_prevention",
+            "standby_temperature_delta",
+            "preheat_time",
+            "preheat_steps",
+            "idle_temperature",
         ]
     );
 

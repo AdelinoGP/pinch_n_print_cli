@@ -3800,6 +3800,76 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: &[],
         vector_scope: VectorScope::None,
     },
+    // P42 (packet orca-feature-gaps_71): multimaterial ooze prevention and the
+    // advance-preheat backtrace. Canonical `PrintConfig.cpp` `init_fff_params`
+    // declares all five keys (`max_temp = 1500`); `idle_temperature` is the
+    // per-filament absolute standby with `VectorScope::Tool`.
+    HostRuntimeKey {
+        key: "ooze_prevention",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "standby_temperature_delta",
+        field_type: "int",
+        scope: SCOPE_PRINT,
+        default: Some("-5"),
+        meta: HostKeyMeta {
+            min: Some(-1500.0),
+            max: Some(1500.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "preheat_time",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("30.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(120.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "preheat_steps",
+        field_type: "int",
+        scope: SCOPE_PRINT,
+        default: Some("1"),
+        meta: HostKeyMeta {
+            min: Some(1.0),
+            max: Some(10.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "idle_temperature",
+        field_type: "int",
+        scope: SCOPE_FILAMENT,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(1500.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
