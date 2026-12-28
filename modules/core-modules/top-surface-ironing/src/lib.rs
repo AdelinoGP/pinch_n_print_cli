@@ -12,12 +12,15 @@
 //!
 //! After the slicing-promotion refactor, top/bottom surface classification
 //! lives in `PrePass::ShellClassification`. Every `SliceRegionView` carries
-//! `top_shell_index: Option<u8>` plus polygon-precise `top_solid_fill`
-//! polygons. This module now runs in `Layer::Infill` and emits low-flow
-//! ironing strokes clipped to `top_solid_fill` for each region with
-//! `top_shell_index() == Some(0)` (exposed top surface). Holds `claim:ironing`
-//! so the dedup pass does not consider it a duplicate of the surviving
-//! infill module (`claim:top-fill` / `claim:bottom-fill` / etc.).
+//! `top_shell_index: Option<u8>` plus polygon-precise `top_solid_fill`,
+//! `bottom_solid_fill`, and `internal_solid_fill` polygons. This module runs
+//! in `Layer::Infill` and selects regions by canonical `ironing_type`
+//! (`no ironing`, `top`, `topmost`, `solid`), then offsets the selected fill
+//! polygons inward by the effective `ironing_inset` and emits low-flow
+//! ironing strokes oriented by `ironing_angle` / `ironing_angle_fixed`
+//! against the shared `infill_direction` base. Holds `claim:ironing` so the
+//! dedup pass does not consider it a duplicate of the surviving infill module
+//! (`claim:top-fill` / `claim:bottom-fill` / etc.).
 //!
 //! Coordinate system reminder: `ExtrusionPath3D.points` carry mm `f32`
 //! coordinates while `ExPolygon` contour points are integer 100 nm units.
@@ -26,10 +29,12 @@
 #![warn(unused_imports)]
 
 use slicer_ir::{
-    units_to_mm, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth, Polygon,
+    units_to_mm, ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2,
+    Point3WithWidth, Polygon,
 };
 use slicer_sdk::builders::InfillOutputBuilder;
 use slicer_sdk::error::ModuleError;
+use slicer_sdk::host::{offset_polygons, OffsetJoinType};
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
@@ -39,26 +44,53 @@ const IRONING_LINE_WIDTH: f32 = 0.4;
 
 /// Top-surface ironing module.
 ///
-/// Implements `LayerModule::run_infill`. Per-region self-gates on
-/// `top_shell_index() == Some(0)` (exposed top) and `top_solid_fill` being
-/// non-empty. Generates connected zigzag polylines over the top-solid
-/// ExPolygon, clipped to the polygon's axis-aligned bounding box. A path
+/// Implements `LayerModule::run_infill`. Selects regions/fills by canonical
+/// `ironing_type` (`topmost` keeps the exposed `top_shell_index() == Some(0)`
+/// gate; `top` includes deeper top-shell regions; `solid` reads the top,
+/// bottom, and internal solid fills and never bridge-only regions). Offsets
+/// each selected polygon inward by the effective `ironing_inset` and
+/// generates connected zigzag polylines rotated to the effective angle. A path
 /// continues across rows and between a row's intervals only while the joining
 /// move stays inside the region, so no emitted segment is extruded across a
 /// hole, a notch, or a slanted boundary that leaves the material; a move that
 /// would leave the region starts a new path instead.
 #[derive(Debug)]
 pub struct TopSurfaceIroning {
-    enabled: bool,
+    ironing_type: IroningMode,
+    ironing_angle: f64,
+    ironing_angle_fixed: bool,
+    ironing_inset: f64,
+    infill_direction: f64,
     ironing_flow: f64,
     ironing_spacing: f64,
     ironing_pattern: String,
 }
 
+/// Canonical `ironing_type` selection mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IroningMode {
+    NoIroning,
+    Top,
+    Topmost,
+    Solid,
+}
+
+impl IroningMode {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "no ironing" => Some(Self::NoIroning),
+            "top" => Some(Self::Top),
+            "topmost" => Some(Self::Topmost),
+            "solid" => Some(Self::Solid),
+            _ => None,
+        }
+    }
+}
+
 impl TopSurfaceIroning {
-    /// Whether ironing is enabled.
+    /// Whether ironing is enabled (`ironing_type` is not `no ironing`).
     pub fn enabled(&self) -> bool {
-        self.enabled
+        self.ironing_type != IroningMode::NoIroning
     }
 
     /// Ironing flow multiplier.
@@ -75,6 +107,151 @@ impl TopSurfaceIroning {
     pub fn ironing_pattern(&self) -> &str {
         &self.ironing_pattern
     }
+
+    /// Effective scan angle in degrees: canonical base-plus-offset when the
+    /// angle is not fixed, otherwise the configured absolute angle.
+    fn effective_angle_degrees(&self) -> f64 {
+        if self.ironing_angle_fixed {
+            self.ironing_angle
+        } else {
+            self.infill_direction + self.ironing_angle
+        }
+    }
+
+    /// Effective inward inset in millimetres: canonical `Layer::make_ironing`
+    /// maps zero to half the line width (the in-tree nozzle-width proxy).
+    fn effective_inset_mm(&self) -> f32 {
+        if self.ironing_inset == 0.0 {
+            IRONING_LINE_WIDTH / 2.0
+        } else {
+            self.ironing_inset as f32
+        }
+    }
+
+    /// Solid fills selected by the configured `ironing_type` for one region.
+    fn selected_solid_fills<'a>(&self, region: &'a SliceRegionView) -> Vec<&'a ExPolygon> {
+        match self.ironing_type {
+            IroningMode::NoIroning => Vec::new(),
+            IroningMode::Topmost => {
+                if region.top_shell_index() == Some(0) {
+                    region.top_solid_fill().iter().collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            IroningMode::Top => {
+                if region.top_shell_index().is_some() {
+                    region.top_solid_fill().iter().collect()
+                } else {
+                    Vec::new()
+                }
+            }
+            // `solid` irons the available top, bottom, and internal solid
+            // fills; bridge-only regions carry none of these collections, so
+            // they never contribute a path (bridge areas are not read).
+            IroningMode::Solid => {
+                let mut fills = Vec::new();
+                fills.extend(region.top_solid_fill());
+                fills.extend(region.bottom_solid_fill());
+                fills.extend(region.internal_solid_fill());
+                fills
+            }
+        }
+    }
+}
+
+/// Rotate an `ExPolygon` by `angle_deg` about `(cx_mm, cy_mm)` into the
+/// canonical 100 nm integer-unit geometry.
+fn rotate_expolygon(poly: &ExPolygon, angle_deg: f64, cx_mm: f64, cy_mm: f64) -> ExPolygon {
+    let (sin_a, cos_a) = angle_deg.to_radians().sin_cos();
+    let rotate_ring = |ring: &Polygon| -> Polygon {
+        Polygon {
+            points: ring
+                .points
+                .iter()
+                .map(|point| {
+                    let x = f64::from(units_to_mm(point.x)) - cx_mm;
+                    let y = f64::from(units_to_mm(point.y)) - cy_mm;
+                    let rx = cx_mm + x * cos_a - y * sin_a;
+                    let ry = cy_mm + x * sin_a + y * cos_a;
+                    Point2::from_mm(rx as f32, ry as f32)
+                })
+                .collect(),
+        }
+    };
+    ExPolygon {
+        contour: rotate_ring(&poly.contour),
+        holes: poly.holes.iter().map(rotate_ring).collect(),
+    }
+}
+
+/// Rotate an emitted millimetre point by `angle_deg` about `(cx_mm, cy_mm)`.
+fn rotate_point_mm(x: f32, y: f32, angle_deg: f64, cx_mm: f64, cy_mm: f64) -> (f32, f32) {
+    let (sin_a, cos_a) = angle_deg.to_radians().sin_cos();
+    let dx = f64::from(x) - cx_mm;
+    let dy = f64::from(y) - cy_mm;
+    (
+        (cx_mm + dx * cos_a - dy * sin_a) as f32,
+        (cy_mm + dx * sin_a + dy * cos_a) as f32,
+    )
+}
+
+/// Generate angled ironing paths for one selected polygon and push them into
+/// the output. The polygon is rotated into the scan frame around its local
+/// bounding-box centre, scanned with the rectilinear kernel, and rotated back
+/// before emission.
+#[allow(clippy::too_many_arguments)]
+fn emit_ironing_for_polygon(
+    poly: &ExPolygon,
+    z: f32,
+    spacing_mm: f64,
+    flow_factor: f32,
+    speed_factor: f32,
+    angle_deg: f64,
+    output: &mut InfillOutputBuilder,
+) -> Result<(), ModuleError> {
+    let base_bb = match bbox_of_expoly(poly) {
+        Some(bb) => bb,
+        None => return Ok(()),
+    };
+    let cx = f64::from((base_bb.x_min + base_bb.x_max) * 0.5);
+    let cy = f64::from((base_bb.y_min + base_bb.y_max) * 0.5);
+    let normalized = angle_deg.rem_euclid(360.0);
+    let rotates = normalized > 1.0e-9 && (360.0 - normalized) > 1.0e-9;
+    let (rotated_poly, scan_bb) = if rotates {
+        let rotated = rotate_expolygon(poly, -normalized, cx, cy);
+        let bb = match bbox_of_expoly(&rotated) {
+            Some(bb) => bb,
+            None => return Ok(()),
+        };
+        (Some(rotated), bb)
+    } else {
+        (None, base_bb)
+    };
+    let scan_poly = rotated_poly.as_ref().unwrap_or(poly);
+    let mut paths = generate_zigzag_strokes_for_polygon(
+        scan_poly,
+        &scan_bb,
+        z,
+        spacing_mm,
+        flow_factor,
+        speed_factor,
+    );
+    if rotates {
+        for path in &mut paths {
+            for point in &mut path.points {
+                let (x, y) = rotate_point_mm(point.x, point.y, normalized, cx, cy);
+                point.x = x;
+                point.y = y;
+            }
+        }
+    }
+    for path in paths {
+        output
+            .push_ironing_path(path)
+            .map_err(|e| ModuleError::fatal(3, e))?;
+    }
+    Ok(())
 }
 
 /// Axis-aligned bounding box in mm.
@@ -397,9 +574,28 @@ impl LayerModule for TopSurfaceIroning {
         // holds its registry default. A missing key is a contract violation,
         // not a fallback — `require_*` failures convert to fatal `ModuleError`s.
         //
-        // `ironing_enabled` defaults OFF to match OrcaSlicer
-        // (`ironing_type = no ironing`); users opt in explicitly.
-        let enabled = config.require_bool("ironing_enabled")?;
+        // `ironing_type` is the sole mode/off gate (canonical `IroningType`,
+        // default `no ironing`). A direct view that lacks the key — including
+        // one still carrying the retired `ironing_enabled` bool — resolves to
+        // the canonical default `no ironing`, never to the legacy gate.
+        let ironing_type = match config.get("ironing_type") {
+            Some(ConfigValue::String(raw)) => IroningMode::parse(raw).ok_or_else(|| {
+                ModuleError::fatal(
+                    4,
+                    format!(
+                        "unknown ironing_type '{raw}'; expected one of \
+                         'no ironing', 'top', 'topmost', 'solid' (key: ironing_type)"
+                    ),
+                )
+            })?,
+            Some(_) => {
+                return Err(ModuleError::fatal(
+                    4,
+                    "ironing_type must be a string enum value (key: ironing_type)",
+                ));
+            }
+            None => IroningMode::NoIroning,
+        };
 
         // Canonical default: coPercent 10 (10 = 10%) —
         // `PrintConfigDef::init_fff_params`
@@ -431,8 +627,19 @@ impl LayerModule for TopSurfaceIroning {
         }
         let ironing_pattern = ironing_pattern.to_string();
 
+        // Canonical P14 geometry and mode inputs. `infill_direction` is the
+        // co-declared base angle shared with rectilinear/gyroid fill.
+        let ironing_angle = config.require_float("ironing_angle")?;
+        let ironing_angle_fixed = config.require_bool("ironing_angle_fixed")?;
+        let ironing_inset = config.require_float("ironing_inset")?;
+        let infill_direction = config.require_float("infill_direction")?;
+
         Ok(Self {
-            enabled,
+            ironing_type,
+            ironing_angle,
+            ironing_angle_fixed,
+            ironing_inset,
+            infill_direction,
             ironing_flow,
             ironing_spacing,
             ironing_pattern,
@@ -456,7 +663,7 @@ impl LayerModule for TopSurfaceIroning {
         output: &mut InfillOutputBuilder,
         _config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        if !self.enabled {
+        if self.ironing_type == IroningMode::NoIroning {
             return Ok(());
         }
 
@@ -470,6 +677,8 @@ impl LayerModule for TopSurfaceIroning {
         // `ConfigOptionPercent::get_abs_value`
         // (`OrcaSlicerDocumented/src/libslic3r/Config.hpp`).
         let flow_factor = self.ironing_flow as f32 / 100.0;
+        let effective_inset_mm = self.effective_inset_mm();
+        let angle_deg = self.effective_angle_degrees();
 
         for region in regions {
             output.begin_region(
@@ -477,34 +686,26 @@ impl LayerModule for TopSurfaceIroning {
                 *region.region_id(),
                 region.variant_chain(),
             );
-            // Self-gate per region: only the topmost exposed surface gets
-            // ironed (depth 0). Deeper top-shell layers and the bottom-shell
-            // zone are skipped.
-            if region.top_shell_index() != Some(0) {
-                continue;
-            }
-            let top_fill = region.top_solid_fill();
-            if top_fill.is_empty() {
-                continue;
-            }
             let z = region.z();
-            for poly in top_fill {
-                let bb = match bbox_of_expoly(poly) {
-                    Some(b) => b,
-                    None => continue,
-                };
-                let paths = generate_zigzag_strokes_for_polygon(
-                    poly,
-                    &bb,
-                    z,
-                    self.ironing_spacing,
-                    flow_factor,
-                    speed_factor,
+            for source_poly in self.selected_solid_fills(region) {
+                // Canonical `Layer::make_ironing` offsets the selected
+                // ironing area inward by the effective inset before filling.
+                let inset_polys = offset_polygons(
+                    std::slice::from_ref(source_poly),
+                    -effective_inset_mm,
+                    OffsetJoinType::Miter,
+                    0.0,
                 );
-                for path in paths {
-                    output
-                        .push_ironing_path(path)
-                        .map_err(|e| ModuleError::fatal(3, e))?;
+                for poly in &inset_polys {
+                    emit_ironing_for_polygon(
+                        poly,
+                        z,
+                        self.ironing_spacing,
+                        flow_factor,
+                        speed_factor,
+                        angle_deg,
+                        output,
+                    )?;
                 }
             }
         }

@@ -417,11 +417,15 @@ is the authoritative catalog of their defaults and ranges.
 | `support_ironing_flow` | percent | `"10%"` | [0.0, 100.0] | — | `support-surface-ironing` |
 | `support_ironing_spacing` | float | `0.1` | [0.01, 1.0] | — | `support-surface-ironing` |
 | `support_ironing_speed` | float | `30.0` | >= 1.0 | — | `support-surface-ironing` |
-| `ironing_enabled` | bool | `false` | — | — | `top-surface-ironing` |
+| `infill_direction` | float | `45.0` | [0.0, 360.0] | — | `top-surface-ironing` |
+| `ironing_angle` | float | `0.0` | [0.0, 359.0] | — | `top-surface-ironing` |
+| `ironing_angle_fixed` | bool | `false` | — | — | `top-surface-ironing` |
 | `ironing_flow` | float | `10.0` | [0.0, 100.0] | — | `top-surface-ironing` |
+| `ironing_inset` | float | `0.0` | [0.0, 100.0] | — | `top-surface-ironing` |
 | `ironing_pattern` | enum | `"rectilinear"` | — (values: rectilinear) | — | `top-surface-ironing` |
 | `ironing_spacing` | float | `0.1` | [0.01, 1.0] | — | `top-surface-ironing` |
 | `ironing_speed` | float | `20.0` | >= 1.0 | — | `top-surface-ironing` |
+| `ironing_type` | enum | `"no ironing"` | — (values: no ironing|top|topmost|solid) | — | `top-surface-ironing` |
 | `enable_support` | bool | `false` | — | — | `traditional-support` |
 | `layer_height` | float | `0.2` | [0.01, 2.0] | — | `traditional-support` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `traditional-support` |

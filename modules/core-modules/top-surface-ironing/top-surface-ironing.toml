@@ -38,11 +38,42 @@ min-ir-schema     = "3.0.0"
 max-ir-schema     = "5.0.0"
 
 [config.schema]
-[config.schema.ironing_enabled]
+[config.schema.ironing_type]
+type    = "enum"
+values  = ["no ironing", "top", "topmost", "solid"]
+default = "no ironing"
+display = "Ironing Type"
+group   = "TopSurface"
+
+[config.schema.ironing_angle]
+type    = "float"
+default = 0.0
+min     = 0.0
+max     = 359.0
+display = "Ironing Angle"
+group   = "TopSurface"
+
+[config.schema.ironing_angle_fixed]
 type    = "bool"
 default = false
-display = "Enable Ironing"
+display = "Ironing Angle Fixed"
 group   = "TopSurface"
+
+[config.schema.ironing_inset]
+type    = "float"
+default = 0.0
+min     = 0.0
+max     = 100.0
+display = "Ironing Inset"
+group   = "TopSurface"
+
+[config.schema.infill_direction]
+type    = "float"
+default = 45.0
+min     = 0.0
+max     = 360.0
+display = "Infill Direction"
+group   = "Infill"
 
 [config.schema.ironing_speed]
 type    = "float"
