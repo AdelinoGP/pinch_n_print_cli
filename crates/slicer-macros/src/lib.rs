@@ -3902,12 +3902,24 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                     .iter()
                     .map(__slicer_wit_expolygon_to_ir)
                     .collect();
+                let top_surface_polygons: ::std::vec::Vec<::slicer_ir::ExPolygon> = r
+                    .top_surface_polygons()
+                    .iter()
+                    .map(__slicer_wit_expolygon_to_ir)
+                    .collect();
+                let bottom_surface_polygons: ::std::vec::Vec<::slicer_ir::ExPolygon> = r
+                    .bottom_surface_polygons()
+                    .iter()
+                    .map(__slicer_wit_expolygon_to_ir)
+                    .collect();
                 sdk_view.set_top_solid_fill(
                     top_fill,
                 );
                 sdk_view.set_bottom_solid_fill(
                     bottom_fill,
                 );
+                sdk_view.set_top_surface_polygons(top_surface_polygons);
+                sdk_view.set_bottom_surface_polygons(bottom_surface_polygons);
                 sdk_view.set_is_bridge(r.is_bridge());
                 sdk_view.set_bridge_areas(bridge_areas);
                 sdk_view.set_internal_bridge_areas(internal_bridge_areas);

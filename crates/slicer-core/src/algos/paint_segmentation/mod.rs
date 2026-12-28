@@ -767,6 +767,14 @@ fn partition_painted_regions(
                         crate::polygon_ops::intersection_ex(&original.top_solid_fill, polygons);
                     region.bottom_solid_fill =
                         crate::polygon_ops::intersection_ex(&original.bottom_solid_fill, polygons);
+                    region.top_surface_polygons = crate::polygon_ops::intersection_ex(
+                        &original.top_surface_polygons,
+                        polygons,
+                    );
+                    region.bottom_surface_polygons = crate::polygon_ops::intersection_ex(
+                        &original.bottom_surface_polygons,
+                        polygons,
+                    );
                     region.bridge_areas =
                         crate::polygon_ops::intersection_ex(&original.bridge_areas, polygons);
                     regions.push(region);
@@ -1254,6 +1262,8 @@ fn partition_painted_regions(
                 use crate::polygon_ops::intersection_ex;
                 let mut saved_top: Vec<slicer_ir::ExPolygon> = Vec::new();
                 let mut saved_bottom: Vec<slicer_ir::ExPolygon> = Vec::new();
+                let mut saved_top_surface: Vec<slicer_ir::ExPolygon> = Vec::new();
+                let mut saved_bottom_surface: Vec<slicer_ir::ExPolygon> = Vec::new();
                 let mut saved_bridge: Vec<slicer_ir::ExPolygon> = Vec::new();
                 let mut saved_top_idx: std::collections::BTreeMap<slicer_ir::ObjectId, Option<u8>> =
                     std::collections::BTreeMap::new();
@@ -1264,19 +1274,34 @@ fn partition_painted_regions(
                 for r in &working[i].regions {
                     saved_top.extend(r.top_solid_fill.iter().cloned());
                     saved_bottom.extend(r.bottom_solid_fill.iter().cloned());
+                    saved_top_surface.extend(r.top_surface_polygons.iter().cloned());
+                    saved_bottom_surface.extend(r.bottom_surface_polygons.iter().cloned());
                     saved_bridge.extend(r.bridge_areas.iter().cloned());
                     let top_entry = saved_top_idx.entry(r.object_id.clone()).or_insert(None);
                     *top_entry = top_entry.or(r.top_shell_index);
                     let bottom_entry = saved_bottom_idx.entry(r.object_id.clone()).or_insert(None);
                     *bottom_entry = bottom_entry.or(r.bottom_shell_index);
                 }
-                if !saved_top.is_empty() || !saved_bottom.is_empty() || !saved_bridge.is_empty() {
+                if !saved_top.is_empty()
+                    || !saved_bottom.is_empty()
+                    || !saved_top_surface.is_empty()
+                    || !saved_bottom_surface.is_empty()
+                    || !saved_bridge.is_empty()
+                {
                     for r in &mut new_regions {
                         if !saved_top.is_empty() {
                             r.top_solid_fill = intersection_ex(&saved_top, &r.polygons);
                         }
                         if !saved_bottom.is_empty() {
                             r.bottom_solid_fill = intersection_ex(&saved_bottom, &r.polygons);
+                        }
+                        if !saved_top_surface.is_empty() {
+                            r.top_surface_polygons =
+                                intersection_ex(&saved_top_surface, &r.polygons);
+                        }
+                        if !saved_bottom_surface.is_empty() {
+                            r.bottom_surface_polygons =
+                                intersection_ex(&saved_bottom_surface, &r.polygons);
                         }
                         if !saved_bridge.is_empty() {
                             r.bridge_areas = intersection_ex(&saved_bridge, &r.polygons);
@@ -1521,6 +1546,8 @@ fn partition_painted_regions(
                     //      Accumulate across regions; the projection owns the union.
                     let mut top_clip: Vec<slicer_ir::ExPolygon> = Vec::new();
                     let mut bot_clip: Vec<slicer_ir::ExPolygon> = Vec::new();
+                    let mut top_surface_clip: Vec<slicer_ir::ExPolygon> = Vec::new();
+                    let mut bot_surface_clip: Vec<slicer_ir::ExPolygon> = Vec::new();
                     for region in working[l].regions.iter_mut() {
                         if region.object_id != *object_id {
                             continue;
@@ -1536,6 +1563,18 @@ fn partition_painted_regions(
                             bot_clip.extend(intersection_ex(&region.bottom_solid_fill, polys));
                             region.bottom_solid_fill =
                                 difference_ex(&region.bottom_solid_fill, polys);
+                        }
+                        if !region.top_surface_polygons.is_empty() {
+                            top_surface_clip
+                                .extend(intersection_ex(&region.top_surface_polygons, polys));
+                            region.top_surface_polygons =
+                                difference_ex(&region.top_surface_polygons, polys);
+                        }
+                        if !region.bottom_surface_polygons.is_empty() {
+                            bot_surface_clip
+                                .extend(intersection_ex(&region.bottom_surface_polygons, polys));
+                            region.bottom_surface_polygons =
+                                difference_ex(&region.bottom_surface_polygons, polys);
                         }
                         region.polygons = difference_ex(&region.polygons, polys);
                     }
@@ -1571,6 +1610,16 @@ fn partition_painted_regions(
                                 b.extend(bot_clip);
                                 region.bottom_solid_fill = union_ex(&b);
                             }
+                            if !top_surface_clip.is_empty() {
+                                let mut t = region.top_surface_polygons.clone();
+                                t.extend(top_surface_clip);
+                                region.top_surface_polygons = union_ex(&t);
+                            }
+                            if !bot_surface_clip.is_empty() {
+                                let mut b = region.bottom_surface_polygons.clone();
+                                b.extend(bot_surface_clip);
+                                region.bottom_surface_polygons = union_ex(&b);
+                            }
                         }
                         None => {
                             let source_object_id = source_objects.iter().next().cloned();
@@ -1595,6 +1644,8 @@ fn partition_painted_regions(
                                     segment_annotations: std::collections::HashMap::new(),
                                     top_solid_fill: top_clip,
                                     bottom_solid_fill: bot_clip,
+                                    top_surface_polygons: top_surface_clip,
+                                    bottom_surface_polygons: bot_surface_clip,
                                     top_shell_index,
                                     bottom_shell_index,
                                     ..Default::default()
@@ -1614,6 +1665,8 @@ fn partition_painted_regions(
                     }
                     region.top_solid_fill.clear();
                     region.bottom_solid_fill.clear();
+                    region.top_surface_polygons.clear();
+                    region.bottom_surface_polygons.clear();
                 }
             }
         }

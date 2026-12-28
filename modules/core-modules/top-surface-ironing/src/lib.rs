@@ -13,14 +13,18 @@
 //! After the slicing-promotion refactor, top/bottom surface classification
 //! lives in `PrePass::ShellClassification`. Every `SliceRegionView` carries
 //! `top_shell_index: Option<u8>` plus polygon-precise `top_solid_fill`,
-//! `bottom_solid_fill`, and `internal_solid_fill` polygons. This module runs
-//! in `Layer::Infill` and selects regions by canonical `ironing_type`
-//! (`no ironing`, `top`, `topmost`, `solid`), then offsets the selected fill
-//! polygons inward by the effective `ironing_inset` and emits low-flow
-//! ironing strokes oriented by `ironing_angle` / `ironing_angle_fixed`
-//! against the shared `infill_direction` base. Holds `claim:ironing` so the
-//! dedup pass does not consider it a duplicate of the surviving infill module
-//! (`claim:top-fill` / `claim:bottom-fill` / etc.).
+//! `bottom_solid_fill`, and `internal_solid_fill` polygons, and the
+//! full-width exposed slice surfaces `top_surface_polygons` /
+//! `bottom_surface_polygons` (canonical `stTop` / `stBottom`, wall footprint
+//! included, upper/lower coverage excluded). This module runs in
+//! `Layer::Infill` and selects surfaces by canonical `ironing_type`
+//! (`no ironing`, `top`, `topmost`, `solid`), intersects them with the
+//! region's layer footprint offset inward by the effective `ironing_inset`
+//! (matching `Layer::make_ironing`), and emits low-flow ironing strokes
+//! oriented by `ironing_angle` / `ironing_angle_fixed` against the shared
+//! `infill_direction` base. Holds `claim:ironing` so the dedup pass does not
+//! consider it a duplicate of the surviving infill module (`claim:top-fill` /
+//! `claim:bottom-fill` / etc.).
 //!
 //! Coordinate system reminder: `ExtrusionPath3D.points` carry mm `f32`
 //! coordinates while `ExPolygon` contour points are integer 100 nm units.
@@ -28,13 +32,15 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
+use std::collections::HashMap;
+
 use slicer_ir::{
     units_to_mm, ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2,
     Point3WithWidth, Polygon,
 };
 use slicer_sdk::builders::InfillOutputBuilder;
 use slicer_sdk::error::ModuleError;
-use slicer_sdk::host::{offset_polygons, OffsetJoinType};
+use slicer_sdk::host::{clip_polygons, offset_polygons, ClipOperation, OffsetJoinType};
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
@@ -44,11 +50,13 @@ const IRONING_LINE_WIDTH: f32 = 0.4;
 
 /// Top-surface ironing module.
 ///
-/// Implements `LayerModule::run_infill`. Selects regions/fills by canonical
+/// Implements `LayerModule::run_infill`. Selects exposed surfaces by canonical
 /// `ironing_type` (`topmost` keeps the exposed `top_shell_index() == Some(0)`
-/// gate; `top` includes deeper top-shell regions; `solid` reads the top,
-/// bottom, and internal solid fills and never bridge-only regions). Offsets
-/// each selected polygon inward by the effective `ironing_inset` and
+/// gate; `top` includes every top-shell region's exposed `stTop` surfaces;
+/// `solid` irons the full slice when solid and otherwise combines exposed
+/// `stTop`/`stBottom` surfaces with the wall-clipped internal solid fills,
+/// never bridge-only regions). Intersects the selected surfaces with the
+/// layer footprint offset inward by the effective `ironing_inset` and
 /// generates connected zigzag polylines rotated to the effective angle. A path
 /// continues across rows and between a row's intervals only while the joining
 /// move stays inside the region, so no emitted segment is extruded across a
@@ -128,33 +136,55 @@ impl TopSurfaceIroning {
         }
     }
 
-    /// Solid fills selected by the configured `ironing_type` for one region.
-    fn selected_solid_fills<'a>(&self, region: &'a SliceRegionView) -> Vec<&'a ExPolygon> {
+    /// Surfaces selected by the configured `ironing_type` for one region.
+    ///
+    /// Mirrors canonical `Layer::make_ironing`'s collection:
+    /// - `topmost` / `top` collect the full-width exposed `stTop` slice
+    ///   surfaces (`top_surface_polygons`, wall footprint included, upper-layer
+    ///   coverage already excluded). Deeper shell-only regions hold no
+    ///   exposed `stTop` surface and therefore contribute nothing.
+    /// - `solid` irons the whole slice footprint when the region has no
+    ///   non-solid fill hole (no sparse/bridge surface), otherwise it combines
+    ///   the full-width exposed `stTop` / `stBottom` surfaces with the
+    ///   wall-clipped internal-solid fill buckets (deeper top/bottom shell
+    ///   fills and converted islands).
+    fn selected_surfaces(&self, region: &SliceRegionView) -> Vec<ExPolygon> {
         match self.ironing_type {
             IroningMode::NoIroning => Vec::new(),
             IroningMode::Topmost => {
                 if region.top_shell_index() == Some(0) {
-                    region.top_solid_fill().iter().collect()
+                    region.top_surface_polygons().to_vec()
                 } else {
                     Vec::new()
                 }
             }
             IroningMode::Top => {
                 if region.top_shell_index().is_some() {
-                    region.top_solid_fill().iter().collect()
+                    region.top_surface_polygons().to_vec()
                 } else {
                     Vec::new()
                 }
             }
-            // `solid` irons the available top, bottom, and internal solid
-            // fills; bridge-only regions carry none of these collections, so
-            // they never contribute a path (bridge areas are not read).
             IroningMode::Solid => {
-                let mut fills = Vec::new();
-                fills.extend(region.top_solid_fill());
-                fills.extend(region.bottom_solid_fill());
-                fills.extend(region.internal_solid_fill());
-                fills
+                let iron_completely = region.sparse_infill_area().is_empty()
+                    && region.internal_bridge_areas().is_empty()
+                    && region.bridge_areas().is_empty()
+                    && !region.is_bridge();
+                let mut surfaces = Vec::new();
+                if iron_completely {
+                    surfaces.extend(region.polygons().iter().cloned());
+                } else {
+                    surfaces.extend(region.top_surface_polygons().iter().cloned());
+                    surfaces.extend(region.bottom_surface_polygons().iter().cloned());
+                    if region.top_shell_index().is_some_and(|depth| depth > 0) {
+                        surfaces.extend(region.top_solid_fill().iter().cloned());
+                    }
+                    if region.bottom_shell_index().is_some_and(|depth| depth > 0) {
+                        surfaces.extend(region.bottom_solid_fill().iter().cloned());
+                    }
+                    surfaces.extend(region.internal_solid_fill().iter().cloned());
+                }
+                surfaces
             }
         }
     }
@@ -646,15 +676,18 @@ impl LayerModule for TopSurfaceIroning {
         })
     }
 
-    /// Emits ironing strokes over polygon-precise top solid fill areas.
+    /// Emits ironing strokes over the exposed top surfaces selected by
+    /// `ironing_type`.
     ///
     /// **Note on IR access:** the manifest declares `reads = ["SliceIR"]` (it
     /// writes `InfillIR`) and orders this module after gyroid/rectilinear/
     /// lightning at `Layer::Infill` via `[compatibility].requires`
     /// (ExplicitRequires DAG edges), resolving what was previously an advisory
     /// `WriteConflict { orderable: false }`. This impl never reads from
-    /// `InfillIR` at runtime — the ironing polygon comes from
-    /// `SliceRegionView::top_solid_fill()`.
+    /// `InfillIR` at runtime — the ironing polygon comes from the region's
+    /// full-width exposed surface polygons and layer slice footprint, matching
+    /// canonical `Layer::make_ironing`'s
+    /// `intersection_ex(polys, offset(this->lslices, -inset))`.
     fn run_infill(
         &self,
         _layer_index: u32,
@@ -680,6 +713,35 @@ impl LayerModule for TopSurfaceIroning {
         let effective_inset_mm = self.effective_inset_mm();
         let angle_deg = self.effective_angle_degrees();
 
+        // Canonical `Layer::make_ironing` trims the collected ironing
+        // polygons against `offset(this->lslices, -inset)` where `lslices` is
+        // the layer's full slice footprint. Group the current layer's region
+        // footprints by object and offset each once.
+        let mut layer_slices_by_object: HashMap<&str, Vec<ExPolygon>> = HashMap::new();
+        for region in regions {
+            layer_slices_by_object
+                .entry(region.object_id().as_str())
+                .or_default()
+                .extend(region.polygons().iter().cloned());
+        }
+        let inset_layers_by_object: HashMap<&str, Vec<ExPolygon>> = layer_slices_by_object
+            .into_iter()
+            .map(|(object_id, raw_polygons)| {
+                let layer_slices = clip_polygons(&raw_polygons, &[], ClipOperation::Union);
+                let inset_layers = if layer_slices.is_empty() {
+                    Vec::new()
+                } else {
+                    offset_polygons(
+                        &layer_slices,
+                        -effective_inset_mm,
+                        OffsetJoinType::Miter,
+                        0.0,
+                    )
+                };
+                (object_id, inset_layers)
+            })
+            .collect();
+
         for region in regions {
             output.begin_region(
                 region.object_id(),
@@ -687,26 +749,30 @@ impl LayerModule for TopSurfaceIroning {
                 region.variant_chain(),
             );
             let z = region.z();
-            for source_poly in self.selected_solid_fills(region) {
-                // Canonical `Layer::make_ironing` offsets the selected
-                // ironing area inward by the effective inset before filling.
-                let inset_polys = offset_polygons(
-                    std::slice::from_ref(source_poly),
-                    -effective_inset_mm,
-                    OffsetJoinType::Miter,
-                    0.0,
-                );
-                for poly in &inset_polys {
-                    emit_ironing_for_polygon(
-                        poly,
-                        z,
-                        self.ironing_spacing,
-                        flow_factor,
-                        speed_factor,
-                        angle_deg,
-                        output,
-                    )?;
-                }
+            let source_surfaces = self.selected_surfaces(region);
+            if source_surfaces.is_empty() {
+                continue;
+            }
+            let Some(inset_layers) = inset_layers_by_object.get(region.object_id().as_str()) else {
+                continue;
+            };
+            if inset_layers.is_empty() {
+                continue;
+            }
+            // Canonical `Layer::make_ironing`:
+            // `ironing_areas = intersection_ex(polys, offset(lslices, -inset))`.
+            let ironing_areas =
+                clip_polygons(&source_surfaces, inset_layers, ClipOperation::Intersection);
+            for poly in &ironing_areas {
+                emit_ironing_for_polygon(
+                    poly,
+                    z,
+                    self.ironing_spacing,
+                    flow_factor,
+                    speed_factor,
+                    angle_deg,
+                    output,
+                )?;
             }
         }
 

@@ -2,7 +2,7 @@
 id           = "com.core.top-surface-ironing"
 version      = "0.2.0"
 display-name = "Top Surface Ironing"
-description  = "Emits low-flow ironing strokes over polygon-precise top solid fill areas at the topmost exposed surface of each region."
+description  = "Emits low-flow ironing strokes over the full-width exposed top surface (including the wall footprint) selected by ironing_type."
 author       = "modular-slicer"
 license      = "MIT"
 
@@ -10,8 +10,9 @@ license      = "MIT"
 id = "Layer::Infill"
 
 [ir-access]
-# Ironing reads `SliceIR.top_solid_fill` for the ironing polygon; it does not
-# read InfillIR. Ordering-after-infill is established via `[compatibility].requires`
+# Ironing reads `SliceIR` exposed surface polygons (`top_surface_polygons` /
+# `bottom_surface_polygons`) and the region footprint; it does not read
+# InfillIR. Ordering-after-infill is established via `[compatibility].requires`
 # below (ExplicitRequires DAG edges); the prior fake `InfillIR` read violated
 # docs/01 §"Module Access Contract" since InfillIR is produced within this
 # same stage).

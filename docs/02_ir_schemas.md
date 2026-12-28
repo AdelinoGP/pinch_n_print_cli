@@ -1094,7 +1094,7 @@ and `PrePass::PaintSegmentation`, mutated before analysis by
 `PrePass::SliceTransform` and after segmentation by
 `PrePass::SlicePostProcess`
 
-**Current schema_version: 4.11.0** (`CURRENT_SLICE_IR_SCHEMA_VERSION` in
+**Current schema_version: 4.12.0** (`CURRENT_SLICE_IR_SCHEMA_VERSION` in
 `crates/slicer-ir/src/slice_ir.rs`). Recent minor bumps: 4.7.0 by P112 —
 additive `ExtrusionJunction` / `ExtrusionLine` types for Arachne variable-width
 walls; 4.8.0 — the typed `InternalBridgeInfill` extrusion role; 4.9.0 by packet
@@ -1103,7 +1103,12 @@ walls; 4.8.0 — the typed `InternalBridgeInfill` extrusion role; 4.9.0 by packe
 per-polygon internal-bridge angle carrier
 `SlicedRegion.internal_bridge_angles_deg` (see "Internal bridge support
 gating" below); 4.11.0 by packet 60 — the additive un-compensated footprint
-`SlicedRegion.uncompensated_polygons` (see below). The "Reservation Table —
+`SlicedRegion.uncompensated_polygons` (see below); 4.12.0 — the additive
+full-width exposed slice-surface carriers
+`SlicedRegion.top_surface_polygons` / `bottom_surface_polygons` (canonical
+`stTop` / `stBottom` including the wall footprint, excluding upper/lower-layer
+coverage; `#[serde(default)]`, so pre-4.12.0 documents decode with empty
+vectors). The "Reservation Table —
 perimeter parity roadmap (P102–P112)" at the end of this document is
 authoritative for the reserved versions of *that roadmap only*; bumps after
 4.7.0 fall outside it and are documented at their point of use. The doc comment
@@ -1131,6 +1136,8 @@ position.
 `SlicedRegion.internal_solid_fill: Vec<ExPolygon>` is a `#[serde(default)]` dense-interior polygon carrier authored by shell classification. `SlicedRegion.internal_bridge_areas: Vec<ExPolygon>` is a `#[serde(default)]` qualification carrier authored by the host's internal-bridge gate and mirrored into module views; `SlicedRegion.internal_bridge_angles_deg: Vec<f32>` (`#[serde(default)]`, schema 4.10.0) is index-aligned with it. All three are additive, region-owned, and preserved through region partition/restore (the two internal-bridge carriers are split and restored polygon by polygon, never unioned, so the pairing survives).
 
 `SlicedRegion.uncompensated_polygons: Option<Vec<ExPolygon>>` (`#[serde(default)]`, schema 4.11.0) is the canonical un-compensated reference footprint (`lslices_elfoot_uncompensated`). It is `Some` only on an elephant-foot-compensated layer and `None` everywhere else, so a 4.10.0 document decodes with `None`. Readers must use `SliceIR::object_reference_footprint` (`crates/slicer-ir/src/slice_ir.rs`), which unions each region's `uncompensated_polygons` when present and falls back to `polygons`; `PrePass::OverhangAnnotation`, `PrePass::ShellClassification` and `PrePass::SupportAnalysis` are its three readers. `PrePass::PaintSegmentation` re-attaches the pre-split footprint after rebuilding variant regions, so support analysis running after paint still sees the reference geometry.
+
+`SlicedRegion.top_surface_polygons: Vec<ExPolygon>` and `bottom_surface_polygons: Vec<ExPolygon>` (`#[serde(default)]`, schema 4.12.0) are the full-width exposed `stTop` / `stBottom` slice surfaces (wall footprint included) authored by `PrePass::ShellClassification` before `Layer::Perimeters` wall-inset fill partitioning; `bottom_surface_polygons` excludes bottom bridge areas. Unlike `top_solid_fill` / `bottom_solid_fill`, they are not clipped to the wall inset, so consumers such as `top-surface-ironing` can recover the canonical `Layer::make_ironing` ironing footprint (`intersection_ex(polys, offset(lslices, -inset))`). They are empty on covered layers and preserved through `PrePass::PaintSegmentation`, `PrePass::SlicePostProcess`, and modifier-region splits.
 
 ### Stage commit and output carriers (packet 60)
 

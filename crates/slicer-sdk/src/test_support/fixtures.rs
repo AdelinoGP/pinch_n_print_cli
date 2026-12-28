@@ -159,8 +159,10 @@ pub struct SliceRegionViewBuilder {
     infill_areas_explicit: bool,
     top_shell_index: Option<u8>,
     top_solid_fill: Vec<ExPolygon>,
+    top_surface_polygons: Vec<ExPolygon>,
     bottom_shell_index: Option<u8>,
     bottom_solid_fill: Vec<ExPolygon>,
+    bottom_surface_polygons: Vec<ExPolygon>,
     is_bridge: bool,
     bridge_areas: Vec<ExPolygon>,
     internal_bridge_areas: Vec<ExPolygon>,
@@ -204,8 +206,10 @@ impl SliceRegionViewBuilder {
             infill_areas_explicit: false,
             top_shell_index: None,
             top_solid_fill: Vec::new(),
+            top_surface_polygons: Vec::new(),
             bottom_shell_index: None,
             bottom_solid_fill: Vec::new(),
+            bottom_surface_polygons: Vec::new(),
             is_bridge: false,
             bridge_areas: Vec::new(),
             internal_bridge_areas: Vec::new(),
@@ -358,6 +362,14 @@ impl SliceRegionViewBuilder {
         self
     }
 
+    /// Set the full-width exposed top surface polygons for this region.
+    /// Mirrors [`SliceRegionView::set_top_surface_polygons`].
+    #[must_use]
+    pub fn top_surface_polygons(mut self, polygons: Vec<ExPolygon>) -> Self {
+        self.top_surface_polygons = polygons;
+        self
+    }
+
     /// Set the bottom-shell index (`Some(0)` = exposed bottom; `None` =
     /// outside any bottom shell). Mirrors
     /// [`SliceRegionView::set_bottom_shell_index`].
@@ -372,6 +384,14 @@ impl SliceRegionViewBuilder {
     #[must_use]
     pub fn bottom_solid_fill(mut self, fills: Vec<ExPolygon>) -> Self {
         self.bottom_solid_fill = fills;
+        self
+    }
+
+    /// Set the full-width exposed bottom surface polygons for this region.
+    /// Mirrors [`SliceRegionView::set_bottom_surface_polygons`].
+    #[must_use]
+    pub fn bottom_surface_polygons(mut self, polygons: Vec<ExPolygon>) -> Self {
+        self.bottom_surface_polygons = polygons;
         self
     }
 
@@ -498,8 +518,10 @@ impl SliceRegionViewBuilder {
             tmp.set_has_nonplanar(self.has_nonplanar);
             tmp.set_top_shell_index(self.top_shell_index);
             tmp.set_top_solid_fill(self.top_solid_fill);
+            tmp.set_top_surface_polygons(self.top_surface_polygons);
             tmp.set_bottom_shell_index(self.bottom_shell_index);
             tmp.set_bottom_solid_fill(self.bottom_solid_fill);
+            tmp.set_bottom_surface_polygons(self.bottom_surface_polygons);
             tmp.set_is_bridge(self.is_bridge);
             tmp.set_bridge_areas(self.bridge_areas);
             tmp.set_internal_bridge_areas(self.internal_bridge_areas);

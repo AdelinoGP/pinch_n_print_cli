@@ -283,8 +283,14 @@ pub struct SliceRegionData {
     pub bottom_shell_index: Option<u8>,
     /// Polygon-precise top solid fill from shrinking-shadow projection.
     pub top_solid_fill: Vec<layer_perimeters::slicer::types::geometry::ExPolygon>,
+    /// Full-width exposed top surface polygons (stTop) before wall-inset
+    /// fill partitioning.
+    pub top_surface_polygons: Vec<layer_perimeters::slicer::types::geometry::ExPolygon>,
     /// Polygon-precise bottom solid fill from shrinking-shadow projection.
     pub bottom_solid_fill: Vec<layer_perimeters::slicer::types::geometry::ExPolygon>,
+    /// Full-width exposed bottom surface polygons (stBottom) before wall-inset
+    /// fill partitioning.
+    pub bottom_surface_polygons: Vec<layer_perimeters::slicer::types::geometry::ExPolygon>,
     /// Polygon-precise internal solid fill.
     pub internal_solid_fill: Vec<layer_perimeters::slicer::types::geometry::ExPolygon>,
     /// True when this region is classified as a bridge region.
@@ -4091,6 +4097,8 @@ mod region_origin_tests {
                     bottom_shell_index: None,
                     top_solid_fill: Vec::new(),
                     bottom_solid_fill: Vec::new(),
+                    top_surface_polygons: Vec::new(),
+                    bottom_surface_polygons: Vec::new(),
                     internal_solid_fill: Vec::new(),
                     is_bridge: false,
                     bridge_areas: Vec::new(),
@@ -4143,6 +4151,8 @@ mod region_origin_tests {
                     bottom_shell_index: None,
                     top_solid_fill: Vec::new(),
                     bottom_solid_fill: Vec::new(),
+                    top_surface_polygons: Vec::new(),
+                    bottom_surface_polygons: Vec::new(),
                     internal_solid_fill: Vec::new(),
                     is_bridge: false,
                     bridge_areas: Vec::new(),
@@ -4550,6 +4560,22 @@ impl ir::HostSliceRegionView for HostExecutionContext {
     ) -> wasmtime::Result<Vec<layer_perimeters::slicer::types::geometry::ExPolygon>> {
         self.runtime_reads.push(String::from("SliceIR"));
         Ok(self.table.get(&self_)?.top_solid_fill.clone())
+    }
+    fn top_surface_polygons(
+        &mut self,
+        self_: Resource<SliceRegionData>,
+    ) -> wasmtime::Result<Vec<layer_perimeters::slicer::types::geometry::ExPolygon>> {
+        self.runtime_reads
+            .push(String::from("SliceIR.regions.top-surface-polygons"));
+        Ok(self.table.get(&self_)?.top_surface_polygons.clone())
+    }
+    fn bottom_surface_polygons(
+        &mut self,
+        self_: Resource<SliceRegionData>,
+    ) -> wasmtime::Result<Vec<layer_perimeters::slicer::types::geometry::ExPolygon>> {
+        self.runtime_reads
+            .push(String::from("SliceIR.regions.bottom-surface-polygons"));
+        Ok(self.table.get(&self_)?.bottom_surface_polygons.clone())
     }
     fn internal_solid_fill(
         &mut self,

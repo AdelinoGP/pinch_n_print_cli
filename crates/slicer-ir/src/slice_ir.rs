@@ -440,9 +440,14 @@ pub const CURRENT_SURFACE_CLASSIFICATION_SCHEMA_VERSION: SemVer = SemVer {
 /// `lslices_elfoot_uncompensated` footprint. `#[serde(default)]` keeps 4.10.0
 /// fixtures deserializing with `None`, which readers treat as
 /// "fall back to `polygons`".
+/// Minor bump to 4.12.0 adds the additive
+/// `SlicedRegion.top_surface_polygons` / `bottom_surface_polygons` carriers
+/// for canonical `stTop` / `stBottom` slice surfaces (full wall footprint,
+/// exposed only). `#[serde(default)]` keeps 4.11.0 fixtures deserializing
+/// with empty vectors, which consumers treat as "no exposed surface".
 pub const CURRENT_SLICE_IR_SCHEMA_VERSION: SemVer = SemVer {
     major: 4,
-    minor: 11,
+    minor: 12,
     patch: 0,
 };
 
@@ -2858,6 +2863,16 @@ pub struct SlicedRegion {
     /// Polygon-precise area to solid-fill from bottom shell projection.
     #[serde(default)]
     pub bottom_solid_fill: Vec<ExPolygon>,
+    /// Full-width exposed top surface polygons (canonical `stTop` slice
+    /// surfaces, wall footprint included) before wall-inset fill partitioning.
+    /// Empty on layers covered by an upper layer.
+    #[serde(default)]
+    pub top_surface_polygons: Vec<ExPolygon>,
+    /// Full-width exposed bottom surface polygons (canonical `stBottom` slice
+    /// surfaces, wall footprint included, bottom bridge areas excluded) before
+    /// wall-inset fill partitioning. Empty on layers covered by a lower layer.
+    #[serde(default)]
+    pub bottom_surface_polygons: Vec<ExPolygon>,
     /// True if this region spans an unsupported gap (bridge)
     #[serde(default)]
     pub is_bridge: bool,

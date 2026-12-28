@@ -177,6 +177,8 @@ fn split_regions_by_modifier_footprints(
             split_field!(bridge_areas);
             split_field!(bottom_solid_fill);
             split_field!(top_solid_fill);
+            split_field!(top_surface_polygons);
+            split_field!(bottom_surface_polygons);
             split_field!(sparse_infill_area);
             split_field!(internal_solid_fill);
             // Internal-bridge polygons are split one at a time so each piece
