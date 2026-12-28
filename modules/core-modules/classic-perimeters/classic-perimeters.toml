@@ -212,6 +212,23 @@ default = false
 display = "Only one wall on top surfaces"
 group   = "Walls"
 
+# P94 (packet orca-feature-gaps_73): co-declare the host-owned keys this
+# module reads for `top_fill_replaces_inner_walls`, with deliberately NO
+# `default` — a module default for a host key raises
+# `RegistryWarning::ModuleDefaultForHostKey` and never wins.
+[config.schema.top_shell_layers]
+type        = "int"
+display     = "Top shell layers"
+group       = "Strength"
+description = "Host-declared typed `ResolvedConfig.top_shell_layers` (coInt); co-declared without a default so the perimeter module can read it through its declared-key ConfigView for the P94 top-fill inner-wall replacement gate."
+
+[config.schema.top_surface_expansion]
+type        = "float"
+unit        = "mm"
+display     = "Top surface expansion"
+group       = "Strength"
+description = "Host-declared P94 `PrintRegionConfig` key (coFloat mm); co-declared without a default so the perimeter module can read it through its declared-key ConfigView and gate inner-wall replacement under only_one_wall_top."
+
 [config.schema.only_one_wall_first_layer]
 type    = "bool"
 default = false

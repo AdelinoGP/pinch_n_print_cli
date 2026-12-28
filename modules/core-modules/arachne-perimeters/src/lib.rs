@@ -61,6 +61,9 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
+use slicer_core::algos::top_surface_expansion::{
+    clip_inner_walls_over_top, top_fill_replaces_inner_walls,
+};
 use slicer_core::flow::{
     bridging_flow, flow_to_width, line_width_to_spacing, resolve_role_width, RoleWidthContext,
 };
@@ -73,8 +76,8 @@ use slicer_core::polygon_ops::{
     difference_ex, offset2_ex, offset_with_miter_limit, OffsetJoinType, ORCA_DEFAULT_MITER_LIMIT,
 };
 use slicer_ir::{
-    extrusion_line_to_extrusion_path3d, mm_to_units, units_to_mm, ConfigView, ExPolygon,
-    ExtrusionLine, ExtrusionRole, LoopType, Point2, Polygon, WallLoop, WidthProfile,
+    extrusion_line_to_extrusion_path3d, mm_to_units, units_to_mm, ConfigValue, ConfigView,
+    ExPolygon, ExtrusionLine, ExtrusionRole, LoopType, Point2, Polygon, WallLoop, WidthProfile,
 };
 use slicer_sdk::builders::PerimeterOutputBuilder;
 use slicer_sdk::error::ModuleError;
@@ -655,7 +658,9 @@ impl LayerModule for ArachnePerimeters {
             // wall (max_bead_count clamped to 2 == one wall, mirroring
             // only_one_wall_first_layer). Per-region because topmost-ness is
             // region metadata.
-            let is_topmost_layer = region.top_shell_index() == Some(0);
+            let top_fill = region.top_solid_fill();
+            let is_topmost_layer = region.top_shell_index() == Some(0)
+                && (top_fill.is_empty() || difference_ex(region.polygons(), top_fill).is_empty());
             params.is_topmost_layer = is_topmost_layer;
             if only_one_wall_top && is_topmost_layer {
                 params.max_bead_count = 2;
@@ -1229,11 +1234,48 @@ impl ArachnePerimeters {
             OffsetJoinType::Miter,
             3.0,
         );
-        let top_expolygons = if expanded.is_empty() {
+        let mut top_expolygons = if expanded.is_empty() {
             top_area
         } else {
             expanded
         };
+
+        // P94 (packet orca-feature-gaps_73): canonical process_arachne paths.
+        // `top_fill_replaces_inner_walls` selects full-region wall generation
+        // with inner walls clipped over the top; without it, a depth-0 ledge
+        // region (exposed top sub-area, region continues upward) keeps the
+        // full outer wall and onions inner walls over the non-top remainder
+        // inside the outer wall.
+        let top_shell_layers_cfg = config.get_int("top_shell_layers").unwrap_or(3).max(0) as u32;
+        let top_surface_expansion = config.get_float("top_surface_expansion").unwrap_or(0.0);
+        let replace_inner_walls = top_fill_replaces_inner_walls(
+            top_shell_layers_cfg,
+            config_top_surface_density_pct(config),
+            top_surface_expansion,
+        );
+        let depth0_ledge = region.top_shell_index() == Some(0);
+        if replace_inner_walls || depth0_ledge {
+            return self.emit_one_wall_top_canonical(
+                region,
+                wall_outline,
+                paint_outline,
+                &mut top_expolygons,
+                z,
+                params,
+                base_max_bead_count,
+                config,
+                contour_should_be_ccw,
+                g7_reverse,
+                layer_height_mm,
+                nozzle_diameter_mm,
+                bridge_flow_ratio,
+                thick_bridges,
+                context,
+                overhang_annotations_consumed,
+                output,
+                replace_inner_walls,
+            );
+        }
 
         // Step 2 (bridge exclusion): Orca carves out `lower_slices_clipped`
         // from the top area; PnP has no `lower_slices` access on the region
@@ -1393,6 +1435,245 @@ impl ArachnePerimeters {
         // unfilled.
         publish_infill_areas(&second_inner, &top_expolygons, resolution_units, output)?;
         Ok(())
+    }
+
+    /// Canonical `process_arachne` only-one-wall-top paths (P94):
+    /// - `clip_over_top = true`: generate a single outer wall over the full
+    ///   `wall_outline`, generate the inner walls over the full outline (one
+    ///   fewer wall), clip them over the top region with
+    ///   `clip_inner_walls_over_top`, renumber `inset_idx += 1`, and publish
+    ///   `union(top_expolygons, inner_contour)`.
+    /// - `clip_over_top = false` (depth-0 ledge without expansion): same outer
+    ///   wall over the full outline, inner walls over the non-top remainder
+    ///   inside the outer wall.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_one_wall_top_canonical(
+        &self,
+        region: &SliceRegionView,
+        wall_outline: &[ExPolygon],
+        paint_outline: &[ExPolygon],
+        top_expolygons: &mut Vec<ExPolygon>,
+        z: f32,
+        params: &ArachneParams,
+        base_max_bead_count: u32,
+        config: &ConfigView,
+        contour_should_be_ccw: bool,
+        g7_reverse: bool,
+        layer_height_mm: f32,
+        nozzle_diameter_mm: f32,
+        bridge_flow_ratio: f32,
+        thick_bridges: bool,
+        context: &PerimeterSpatialContext,
+        overhang_annotations_consumed: bool,
+        output: &mut PerimeterOutputBuilder,
+        clip_over_top: bool,
+    ) -> Result<(), ModuleError> {
+        let resolution_units = slicer_sdk::contour_resolution::tolerance_units(
+            config.require_float("resolution")? as f32,
+        );
+        let sequence =
+            if params.wall_sequence == WallSequence::InnerOuterInner && params.is_initial_layer {
+                WallSequence::InnerOuter
+            } else {
+                params.wall_sequence
+            };
+
+        // First pass: single outer wall over the full outline
+        // (canonical `WallToolPaths(..., loop_number + 1 = 1, ...)`).
+        let mut outer_params = *params;
+        outer_params.max_bead_count = 2;
+        let (outer_lines, outer_inner) =
+            match slicer_sdk::host::generate_arachne_walls(wall_outline, &outer_params) {
+                Ok(result) => result,
+                Err(e) => {
+                    slicer_sdk::host::log_warn(&format!(
+                        "arachne-perimeters: P94 outer wall generation failed for region \
+                         object_id={} region_id={}: {e}",
+                        region.object_id(),
+                        region.region_id()
+                    ));
+                    return Ok(());
+                }
+            };
+
+        let perimeter_width_mm = inner_wall_width_for_clip(config, nozzle_diameter_mm)?;
+        let inner_max_bead_count = base_max_bead_count.saturating_sub(2);
+
+        if inner_max_bead_count >= 2 {
+            let outer_inner_polys = inner_contour_to_expolygons(&outer_inner);
+            let inner_region_geom = if outer_inner_polys.is_empty() {
+                wall_outline.to_vec()
+            } else {
+                outer_inner_polys
+            };
+            let inner_geom: Vec<ExPolygon> = if clip_over_top {
+                inner_region_geom
+            } else {
+                difference_ex(&inner_region_geom, top_expolygons)
+            };
+            if !inner_geom.is_empty() {
+                let mut inner_params = *params;
+                inner_params.max_bead_count = inner_max_bead_count;
+                match slicer_sdk::host::generate_arachne_walls(&inner_geom, &inner_params) {
+                    Ok((mut inner_lines, inner_inner)) => {
+                        if clip_over_top {
+                            let (mut kept, kept_over_top) = clip_inner_walls_over_top(
+                                &inner_lines,
+                                top_expolygons,
+                                perimeter_width_mm,
+                            );
+                            if !kept_over_top.is_empty() {
+                                *top_expolygons = difference_ex(top_expolygons, &kept_over_top);
+                            }
+                            for line in &mut kept {
+                                line.inset_idx += 1;
+                            }
+                            inner_lines = kept;
+                        } else {
+                            for line in &mut inner_lines {
+                                line.inset_idx += 1;
+                            }
+                        }
+                        let mut all_lines = outer_lines;
+                        all_lines.extend(inner_lines);
+                        let mut walls = self.build_walls(
+                            &all_lines,
+                            region,
+                            z,
+                            paint_outline,
+                            params,
+                            contour_should_be_ccw,
+                            g7_reverse,
+                            layer_height_mm,
+                            nozzle_diameter_mm,
+                            bridge_flow_ratio,
+                            thick_bridges,
+                            context,
+                            overhang_annotations_consumed,
+                        )?;
+                        commit_wall_sequence(&mut walls, sequence);
+                        for w in walls {
+                            output.push_wall_loop(w)?;
+                        }
+                        publish_infill_areas(
+                            &inner_inner,
+                            top_expolygons,
+                            resolution_units,
+                            output,
+                        )?;
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        slicer_sdk::host::log_warn(&format!(
+                            "arachne-perimeters: P94 inner wall generation failed for region \
+                             object_id={} region_id={}: {e}",
+                            region.object_id(),
+                            region.region_id()
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Outer wall only (single-wall region, or inner pass failed).
+        let mut walls = self.build_walls(
+            &outer_lines,
+            region,
+            z,
+            paint_outline,
+            params,
+            contour_should_be_ccw,
+            g7_reverse,
+            layer_height_mm,
+            nozzle_diameter_mm,
+            bridge_flow_ratio,
+            thick_bridges,
+            context,
+            overhang_annotations_consumed,
+        )?;
+        commit_wall_sequence(&mut walls, sequence);
+        for w in walls {
+            output.push_wall_loop(w)?;
+        }
+        let extra: &[ExPolygon] = if clip_over_top && base_max_bead_count > 2 {
+            top_expolygons
+        } else {
+            &[]
+        };
+        publish_infill_areas(&outer_inner, extra, resolution_units, output)?;
+        Ok(())
+    }
+}
+
+/// Read `top_surface_density` opportunistically from the module ConfigView;
+/// absent falls back to canonical 100% until ticket 221 declares the key.
+fn config_top_surface_density_pct(config: &ConfigView) -> f64 {
+    match config.get("top_surface_density") {
+        Some(ConfigValue::Percent(value)) => *value,
+        Some(ConfigValue::Float(value)) => *value,
+        Some(ConfigValue::Int(value)) => *value as f64,
+        Some(ConfigValue::FloatOrPercent {
+            value,
+            is_percent: true,
+        }) => *value,
+        Some(ConfigValue::FloatOrPercent {
+            value,
+            is_percent: false,
+        }) => *value,
+        Some(ConfigValue::String(text)) => {
+            let trimmed = text.trim();
+            trimmed
+                .strip_suffix('%')
+                .unwrap_or(trimmed)
+                .parse::<f64>()
+                .unwrap_or(100.0)
+        }
+        _ => 100.0,
+    }
+}
+
+/// Inner-wall extrusion width (mm) for the canonical
+/// `perimeter_width = perimeter_flow.scaled_width()` argument to
+/// `clip_inner_walls_over_top`.
+fn inner_wall_width_for_clip(
+    config: &ConfigView,
+    nozzle_diameter_mm: f32,
+) -> Result<f32, ModuleError> {
+    let inner =
+        config.require_abs_value("inner_wall_line_width", nozzle_diameter_mm as f64)? as f32;
+    if inner > 0.0 {
+        return Ok(inner);
+    }
+    let line_width = config.get_float("line_width").unwrap_or(0.0) as f32;
+    if line_width > 0.0 {
+        Ok(line_width)
+    } else {
+        Ok(1.125 * nozzle_diameter_mm)
+    }
+}
+
+fn inner_contour_to_expolygons(inner_contour: &[ExtrusionLine]) -> Vec<ExPolygon> {
+    let polys: Vec<ExPolygon> = inner_contour
+        .iter()
+        .filter(|line| !line.is_odd && line.is_closed)
+        .map(|line| ExPolygon {
+            contour: Polygon {
+                points: line
+                    .junctions
+                    .iter()
+                    .map(|j| Point2 {
+                        x: mm_to_units(j.p.x),
+                        y: mm_to_units(j.p.y),
+                    })
+                    .collect(),
+            },
+            holes: Vec::new(),
+        })
+        .collect();
+    if polys.is_empty() {
+        Vec::new()
+    } else {
+        slicer_sdk::host::clip_polygons(&polys, &[], slicer_sdk::host::ClipOperation::Union)
     }
 }
 

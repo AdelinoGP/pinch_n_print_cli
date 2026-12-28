@@ -959,3 +959,195 @@ fn slice_postprocess_prepass_parity() {
         "WASM and native SliceTransform legs must commit identical SliceIR"
     );
 }
+
+/// AC-8 (packet `orca-feature-gaps_73`): native and WASM classic-perimeters
+/// dispatch agree structurally on the ledge layer with `only_one_wall_top`
+/// plus `top_surface_expansion = 2.0`.
+#[test]
+fn native_dispatch_parity_seam_tdd_top_surface_expansion_classic() {
+    use crate::common::integrated_parity_harness::{run_integrated_parity, IntegratedParitySpec};
+    use crate::common::parity_invariants::{assert_parity_structural, ParityTolerance};
+    use classic_perimeters::ClassicPerimeters;
+
+    let config = Arc::new(
+        crate::common::classic_perimeters_baseline()
+            .int("wall_loops", 3)
+            .float("line_width", 0.4)
+            .bool("only_one_wall_top", true)
+            .int("top_shell_layers", 3)
+            .float("top_surface_expansion", 2.0)
+            .build(),
+    );
+    let ring = ExPolygon {
+        contour: Polygon {
+            points: vec![
+                Point2::from_mm(-30.0, -30.0),
+                Point2::from_mm(30.0, -30.0),
+                Point2::from_mm(30.0, 30.0),
+                Point2::from_mm(-30.0, 30.0),
+            ],
+        },
+        holes: vec![Polygon {
+            points: vec![
+                Point2::from_mm(-27.0, -27.0),
+                Point2::from_mm(-27.0, 27.0),
+                Point2::from_mm(27.0, 27.0),
+                Point2::from_mm(27.0, -27.0),
+            ],
+        }],
+    };
+    let outer = ExPolygon {
+        contour: Polygon {
+            points: vec![
+                Point2::from_mm(-30.0, -30.0),
+                Point2::from_mm(30.0, -30.0),
+                Point2::from_mm(30.0, 30.0),
+                Point2::from_mm(-30.0, 30.0),
+            ],
+        },
+        holes: Vec::new(),
+    };
+    let slice = SliceIR {
+        schema_version: SemVer {
+            major: 1,
+            minor: 0,
+            patch: 0,
+        },
+        global_layer_index: 5,
+        z: 5.0,
+        regions: vec![SlicedRegion {
+            object_id: "ledge-parity".to_string(),
+            region_id: 0,
+            polygons: vec![outer.clone()],
+            infill_areas: vec![outer],
+            top_shell_index: Some(0),
+            top_solid_fill: vec![ring],
+            ..Default::default()
+        }],
+    };
+    let mut bb = Blackboard::new(Arc::new(slicer_ir::MeshIR::default()), 1);
+    let mut wasm_arena = LayerArena::new();
+    let mut native_arena = LayerArena::new();
+    wasm_arena.set_slice(slice.clone()).expect("set wasm slice");
+    native_arena.set_slice(slice).expect("set native slice");
+    let layer = GlobalLayer {
+        index: 5,
+        z: 5.0,
+        ..Default::default()
+    };
+    let stage: StageId = "Layer::Perimeters".to_string();
+    let mut region_map = slicer_ir::RegionMapIR::default();
+    let mut resolved = slicer_ir::ResolvedConfig {
+        line_width: 0.4,
+        wall_loops: 3,
+        ..Default::default()
+    };
+    for (key, value) in config.iter_entries() {
+        if !resolved
+            .apply_cli_key(key, value)
+            .expect("resolve fixture config")
+        {
+            resolved.extensions.insert(key.into(), value.clone());
+        }
+    }
+    let config_id = region_map.intern_config(resolved);
+    region_map.entries.insert(
+        slicer_ir::RegionKey {
+            global_layer_index: layer.index,
+            object_id: "ledge-parity".to_string(),
+            region_id: 0,
+            variant_chain: Vec::new(),
+        },
+        slicer_ir::RegionPlan {
+            config: config_id,
+            ..Default::default()
+        },
+    );
+    bb.commit_region_map(Arc::new(region_map))
+        .expect("commit fixture region map");
+    let (native_commit, wasm_commit): (LayerStageCommit, LayerStageCommit) = run_integrated_parity(
+        IntegratedParitySpec {
+            module_id: "com.core.classic-perimeters".to_string(),
+            wasm_path: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../modules/core-modules/classic-perimeters/classic-perimeters.wasm"),
+            stage: stage.clone(),
+            version: SemVer {
+                major: 0,
+                minor: 1,
+                patch: 0,
+            },
+            min_ir_schema: SemVer {
+                major: 1,
+                minor: 0,
+                patch: 0,
+            },
+            max_ir_schema: SemVer {
+                major: 2,
+                minor: 0,
+                patch: 0,
+            },
+            tier: String::new(),
+            claims: Vec::new(),
+            config: Arc::clone(&config),
+            native_entry: ClassicPerimeters::__slicer_native_entry(),
+        },
+        |dispatcher, native_live, wasm_live, native_module, wasm_module| {
+            let wasm_index = crate::common::selection_for_module(
+                &stage,
+                &layer,
+                wasm_module,
+                &bb,
+                wasm_arena.slice(),
+                None,
+            )
+            .expect("build wasm selection index");
+            let native_index = crate::common::selection_for_module(
+                &stage,
+                &layer,
+                native_module,
+                &bb,
+                native_arena.slice(),
+                None,
+            )
+            .expect("build native selection index");
+            let wasm = LayerStageRunner::run_stage(
+                dispatcher,
+                &stage,
+                &layer,
+                wasm_live,
+                crate::common::layer_input(
+                    &bb,
+                    &wasm_arena,
+                    wasm_index
+                        .selection_for(layer.index, wasm_module.module_id())
+                        .expect("bound wasm selection"),
+                ),
+            )
+            .expect("wasm dispatch")
+            .expect("wasm commit");
+            let native = LayerStageRunner::run_stage(
+                dispatcher,
+                &stage,
+                &layer,
+                native_live,
+                crate::common::layer_input(
+                    &bb,
+                    &native_arena,
+                    native_index
+                        .selection_for(layer.index, native_module.module_id())
+                        .expect("bound native selection"),
+                ),
+            )
+            .expect("native dispatch")
+            .expect("native commit");
+            (native, wasm)
+        },
+    );
+    assert_parity_structural(
+        &native_commit,
+        &wasm_commit,
+        ParityTolerance::default(),
+        0.4,
+    )
+    .expect("P94 structural parity native vs wasm for classic-perimeters");
+}

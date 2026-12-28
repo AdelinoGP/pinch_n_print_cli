@@ -3108,6 +3108,60 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: TOOL_CAPABLE_SCOPES,
         vector_scope: VectorScope::Tool,
     },
+    // P94 (packet orca-feature-gaps_73): canonical top-surface expansion
+    // (`PrintRegionConfig` / `SCOPE_PRINT`, all three declared by
+    // `PrintConfigDef::init_fff_params` in `PrintConfig.cpp`). Carried in
+    // `ResolvedConfig::extensions` so `RegionMapIR`'s postcard layout stays
+    // unchanged.
+    HostRuntimeKey {
+        key: "top_surface_expansion",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            display: Some("Top surface expansion"),
+            group: Some("Strength"),
+            unit: Some("mm"),
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "top_surface_expansion_margin",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            display: Some("Top expansion wall margin"),
+            group: Some("Strength"),
+            unit: Some("mm"),
+            min: Some(0.0),
+            max: Some(10.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "top_surface_expansion_direction",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some("inward_and_outward"),
+        meta: HostKeyMeta {
+            display: Some("Top expansion direction"),
+            group: Some("Strength"),
+            values: &["inward_and_outward", "inward", "outward"],
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and

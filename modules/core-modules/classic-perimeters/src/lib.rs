@@ -21,6 +21,10 @@
 
 use std::collections::HashMap;
 
+use slicer_core::algos::top_surface_expansion::{
+    measure_centerline_length_in_region, top_fill_replaces_inner_walls, wall_band_around_polygon,
+    TopOverlap, TopRegionQuery,
+};
 use slicer_core::flow::{
     bridging_flow, line_width_to_spacing, resolve_role_width, RoleWidthContext,
 };
@@ -32,10 +36,10 @@ use slicer_core::perimeter_utils::{
     seam_paint_boxes, wall_sequence_reorder, WallSequence,
 };
 use slicer_core::polygon_ops::{
-    offset2_ex, opening_ex, opening_is_empty, remove_small_and_small_holes,
+    difference, offset2_ex, opening_ex, opening_is_empty, remove_small_and_small_holes, union,
     OffsetJoinType as CoreJoin,
 };
-use slicer_core::top_surface_split::split_top_surfaces;
+use slicer_core::top_surface_split::{split_top_surfaces, TopSurfaceSplit};
 use slicer_ir::{
     units_to_mm, variable_width, ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D,
     ExtrusionRole, LoopType, PaintSemantic, PaintValue, Polygon, WallLoop, WidthProfile,
@@ -277,6 +281,19 @@ impl LayerModule for ClassicPerimeters {
         let narrow_loop_length_threshold_mm =
             _config.require_float("narrow_loop_length_threshold_mm")? as f32;
         let only_one_wall_top = _config.require_bool("only_one_wall_top")?;
+        // P94 (packet orca-feature-gaps_73): inner-wall replacement over top
+        // surfaces is gated on canonical `top_fill_replaces_inner_walls`.
+        // `top_shell_layers` and `top_surface_expansion` are host-owned keys
+        // co-declared in this manifest; `top_surface_density` is read
+        // opportunistically (absent -> canonical 100%) until ticket 221 lands.
+        let top_shell_layers_cfg = _config.get_int("top_shell_layers").unwrap_or(3).max(0) as u32;
+        let top_surface_density_pct = config_top_surface_density_pct(_config);
+        let top_surface_expansion = _config.get_float("top_surface_expansion").unwrap_or(0.0);
+        let replace_inner_walls = top_fill_replaces_inner_walls(
+            top_shell_layers_cfg,
+            top_surface_density_pct,
+            top_surface_expansion,
+        );
         // min_width_top_surface (D-152, packet 184): the erosion threshold that
         // gates the `only_one_wall_top` single-wall collapse. Canonical
         // `PerimeterGenerator::split_top_surfaces` resolves it with
@@ -394,7 +411,15 @@ impl LayerModule for ClassicPerimeters {
                 _config.require_abs_value(overlap_key, inner_wall_line_width as f64)? as f32;
             // A topmost top sub-area unconditionally collapses to one wall. The
             // min_width_top_surface gate applies only to non-topmost sub-areas.
-            let wall_loops = if only_one_wall_top && top_shell == Some(0) {
+            // Canonical's topmost test is `upper_slices == nullptr`; PnP's
+            // `top_shell == Some(0)` also fires on a ledge layer whose region
+            // has an exposed top sub-area but continues upward, so only treat
+            // it as topmost when the exposed top covers (or leaves unspecified)
+            // the whole region.
+            let top_fill = region.top_solid_fill();
+            let is_topmost_top_region = top_shell == Some(0)
+                && (top_fill.is_empty() || difference(region.polygons(), top_fill).is_empty());
+            let wall_loops = if only_one_wall_top && is_topmost_top_region {
                 1
             } else {
                 layer_wall_count
@@ -475,6 +500,7 @@ impl LayerModule for ClassicPerimeters {
                         seam_candidate_angle_threshold_deg,
                         &spatial_context,
                         planar_annotation_mode,
+                        None,
                     )?;
                 }
                 if !split.non_top_portion.is_empty() {
@@ -504,42 +530,99 @@ impl LayerModule for ClassicPerimeters {
                         seam_candidate_angle_threshold_deg,
                         &spatial_context,
                         planar_annotation_mode,
+                        None,
                     )?;
                 }
-            } else if only_one_wall_top && matches!(top_shell, Some(n) if n > 0) {
-                let split = split_top_surfaces(polygons, region.top_solid_fill());
-                // `min_width_top_surface` gate (D-152). The threshold is applied
-                // HERE, at the call site, not inside `split_top_surfaces`: that
-                // free fn is reused above as a generic mask split for the
-                // overhang footprint, where top-surface erosion must not apply.
-                // Shape mirrors canonical `PerimeterGenerator::split_top_surfaces`
-                // and `arachne-perimeters`' second pass: drop top sub-areas whose
-                // minimum bounding-box extent is below the threshold (they fall
-                // through to the full-wall-count portion), then shrink/expand the
-                // survivors by `-t` / `+t + 0.85*perimeter_width` (the `0.85`
-                // thin-lettering constant is kept verbatim from canonical).
-                let split = if min_width_top > 0.0 {
-                    let (kept, dropped): (Vec<ExPolygon>, Vec<ExPolygon>) = split
-                        .top_portion
-                        .into_iter()
-                        .partition(|ep| (ex_polygon_min_width_mm(ep) as f64) >= min_width_top);
-                    let expanded = offset2_ex(
-                        &kept,
-                        -min_width_top,
-                        min_width_top + 0.85 * inner_wall_line_width as f64,
-                        CoreJoin::Miter,
-                        3.0,
-                    );
-                    let top_portion = if expanded.is_empty() { kept } else { expanded };
-                    let mut non_top_portion = split.non_top_portion;
-                    non_top_portion.extend(dropped);
-                    slicer_core::top_surface_split::TopSurfaceSplit {
-                        top_portion,
-                        non_top_portion,
-                    }
-                } else {
-                    split
+            } else if only_one_wall_top
+                && top_shell.is_some()
+                && !is_topmost_top_region
+                && replace_inner_walls
+            {
+                // P94: full-region wall onion, then drop inner loops over the
+                // top region (canonical process_classic with
+                // `top_fill_replaces_inner_walls` true).
+                let split = apply_min_width_top_gate(
+                    split_top_surfaces(polygons, top_fill),
+                    min_width_top,
+                    inner_wall_line_width,
+                );
+                let mode = OneWallTopMode::ReplaceInner {
+                    non_top_portion: &split.non_top_portion,
                 };
+                self.emit_walls(
+                    polygons,
+                    original_polygons,
+                    z,
+                    region.segment_annotations(),
+                    region_fuzzy,
+                    true,
+                    true,
+                    output,
+                    layer_wall_count,
+                    bridge_flow_ratio,
+                    thick_bridges,
+                    region_outer_wall_line_width,
+                    inner_wall_line_width,
+                    infill_wall_overlap,
+                    wall_sequence,
+                    precise_outer_wall,
+                    detect_thin_wall,
+                    nozzle_diameter,
+                    layer_height,
+                    filter_out_gap_fill,
+                    rid,
+                    medial_axis_enabled,
+                    seam_candidate_angle_threshold_deg,
+                    &spatial_context,
+                    planar_annotation_mode,
+                    Some(mode),
+                )?;
+            } else if only_one_wall_top && top_shell == Some(0) && !is_topmost_top_region {
+                // Ledge layer whose region continues upward: canonical
+                // `only_one_wall_top` without expansion keeps the full outer
+                // wall and onions the inner loops over the non-top remainder.
+                let split = apply_min_width_top_gate(
+                    split_top_surfaces(polygons, top_fill),
+                    min_width_top,
+                    inner_wall_line_width,
+                );
+                let mode = OneWallTopMode::FallbackNonTop {
+                    top_mask: &split.top_portion,
+                };
+                self.emit_walls(
+                    polygons,
+                    original_polygons,
+                    z,
+                    region.segment_annotations(),
+                    region_fuzzy,
+                    true,
+                    true,
+                    output,
+                    layer_wall_count,
+                    bridge_flow_ratio,
+                    thick_bridges,
+                    region_outer_wall_line_width,
+                    inner_wall_line_width,
+                    infill_wall_overlap,
+                    wall_sequence,
+                    precise_outer_wall,
+                    detect_thin_wall,
+                    nozzle_diameter,
+                    layer_height,
+                    filter_out_gap_fill,
+                    rid,
+                    medial_axis_enabled,
+                    seam_candidate_angle_threshold_deg,
+                    &spatial_context,
+                    planar_annotation_mode,
+                    Some(mode),
+                )?;
+            } else if only_one_wall_top && matches!(top_shell, Some(n) if n > 0) {
+                let split = apply_min_width_top_gate(
+                    split_top_surfaces(polygons, top_fill),
+                    min_width_top,
+                    inner_wall_line_width,
+                );
                 if !split.top_portion.is_empty() {
                     self.emit_walls(
                         &split.top_portion,
@@ -567,6 +650,7 @@ impl LayerModule for ClassicPerimeters {
                         seam_candidate_angle_threshold_deg,
                         &spatial_context,
                         planar_annotation_mode,
+                        None,
                     )?;
                 }
                 if !split.non_top_portion.is_empty() {
@@ -596,6 +680,7 @@ impl LayerModule for ClassicPerimeters {
                         seam_candidate_angle_threshold_deg,
                         &spatial_context,
                         planar_annotation_mode,
+                        None,
                     )?;
                 }
             } else {
@@ -625,6 +710,7 @@ impl LayerModule for ClassicPerimeters {
                     seam_candidate_angle_threshold_deg,
                     &spatial_context,
                     planar_annotation_mode,
+                    None,
                 )?;
             }
         }
@@ -697,6 +783,7 @@ impl ClassicPerimeters {
         seam_candidate_angle_threshold_deg: f32,
         context: &PerimeterSpatialContext,
         annotation_mode: PathAnnotationMode,
+        one_wall_top_mode: Option<OneWallTopMode<'_>>,
     ) -> Result<(), ModuleError> {
         // P109 degeneracy guard: a contour needs >=3 non-collinear vertices
         // (strictly positive enclosed area) to be offsettable. Clipper's polygon
@@ -726,6 +813,11 @@ impl ClassicPerimeters {
         // `difference_ex(current_polygons, infill_inset)` rang the entire
         // innermost contour (bisector included), flooding 300+ slivers per cube.
         let mut gaps: Vec<ExPolygon> = Vec::new();
+        let mut one_wall_top_region: Vec<ExPolygon> = Vec::new();
+        let fallback_top_mask: Option<&[ExPolygon]> = match &one_wall_top_mode {
+            Some(OneWallTopMode::FallbackNonTop { top_mask }) => Some(*top_mask),
+            _ => None,
+        };
 
         // D-105 / T-052: canonical `PerimeterGenerator::process_classic` insets by
         // Flow *spacing* (rounded cross-section), not by line width:
@@ -796,6 +888,17 @@ impl ClassicPerimeters {
             }
             all_wall_polygons.push((i, inset_result.clone()));
             current_polygons = inset_result;
+            if i == 0 {
+                match &one_wall_top_mode {
+                    Some(OneWallTopMode::FallbackNonTop { top_mask }) => {
+                        current_polygons = difference(&current_polygons, top_mask);
+                    }
+                    Some(OneWallTopMode::ReplaceInner { non_top_portion }) => {
+                        one_wall_top_region = difference(&current_polygons, non_top_portion);
+                    }
+                    None => {}
+                }
+            }
         }
 
         // Final infill-transition gap (OrcaSlicer parity). The gap between the
@@ -829,6 +932,53 @@ impl ClassicPerimeters {
                 &grown_infill,
                 ClipOperation::Difference,
             ));
+        }
+
+        // P94: canonical `process_classic` inner-wall reduction over the top
+        // region. Only the `ReplaceInner` mode carries a non-empty region.
+        let mut one_wall_top_reclaimed: Vec<ExPolygon> = Vec::new();
+        let mut one_wall_top_kept_bands: Vec<ExPolygon> = Vec::new();
+        if matches!(one_wall_top_mode, Some(OneWallTopMode::ReplaceInner { .. }))
+            && !one_wall_top_region.is_empty()
+        {
+            if !gaps.is_empty() {
+                gaps = difference(&gaps, &one_wall_top_region);
+            }
+            let query = TopRegionQuery::new(&one_wall_top_region);
+            let grazing_tolerance = 2.0 * f64::from(inner_wall_line_width);
+            let mut dropped_wall_bands: Vec<ExPolygon> = Vec::new();
+            for (depth, wall_polys) in all_wall_polygons.iter_mut() {
+                if *depth == 0 {
+                    continue;
+                }
+                for poly in wall_polys.iter_mut() {
+                    if !classify_and_reduce_ring(
+                        &poly.contour,
+                        &one_wall_top_region,
+                        &query,
+                        perimeter_spacing,
+                        grazing_tolerance,
+                        &mut dropped_wall_bands,
+                        &mut one_wall_top_kept_bands,
+                    ) {
+                        poly.contour.points.clear();
+                    }
+                    poly.holes.retain(|hole| {
+                        classify_and_reduce_ring(
+                            hole,
+                            &one_wall_top_region,
+                            &query,
+                            perimeter_spacing,
+                            grazing_tolerance,
+                            &mut dropped_wall_bands,
+                            &mut one_wall_top_kept_bands,
+                        )
+                    });
+                }
+            }
+            if !dropped_wall_bands.is_empty() {
+                one_wall_top_reclaimed = difference(&dropped_wall_bands, &one_wall_top_region);
+            }
         }
 
         let mut walls: Vec<slicer_ir::WallLoop> = Vec::new();
@@ -1209,15 +1359,45 @@ impl ClassicPerimeters {
                 &current_polygons,
                 self.resolution_units,
             );
-            let infill = slicer_sdk::host::offset_polygons(
+            let mut infill = slicer_sdk::host::offset_polygons(
                 &infill_source,
                 -infill_inset,
                 HostJoin::Miter,
                 self.perimeter_arc_tolerance,
             );
+            // P94: route top fill around kept grazing walls and put the
+            // dropped-wall area the top fill does not cover back into infill.
+            if !one_wall_top_kept_bands.is_empty() {
+                infill = difference(&infill, &one_wall_top_kept_bands);
+            }
+            if !one_wall_top_reclaimed.is_empty() {
+                infill = union(&infill, &one_wall_top_reclaimed);
+            }
+            // P94 fallback (depth-0 ledge, no expansion): canonical
+            // `process_classic` still fills the top sub-area from `top_fills`.
+            // Widen the published wall inset with the inset top mask so the
+            // partition's top bucket is non-empty there.
+            if let Some(top_mask) = fallback_top_mask {
+                if !top_mask.is_empty() {
+                    let top_inset = (outer_wall_line_width / 2.0 + perimeter_spacing
+                        - infill_wall_overlap)
+                        .max(0.0);
+                    let top_fill_region = slicer_sdk::host::offset_polygons(
+                        top_mask,
+                        -top_inset,
+                        HostJoin::Miter,
+                        self.perimeter_arc_tolerance,
+                    );
+                    if !top_fill_region.is_empty() {
+                        infill = union(&infill, &top_fill_region);
+                    }
+                }
+            }
             if !infill.is_empty() {
                 output.set_infill_areas(infill)?;
             }
+        } else if emit_inner && !one_wall_top_reclaimed.is_empty() {
+            output.set_infill_areas(one_wall_top_reclaimed)?;
         }
 
         Ok(())
@@ -1337,6 +1517,116 @@ fn ex_polygon_min_width_mm(ep: &ExPolygon) -> f32 {
         max_y = max_y.max(y);
     }
     (max_x - min_x).min(max_y - min_y)
+}
+
+/// Mode for the P94 `only_one_wall_top` paths inside `emit_walls`.
+enum OneWallTopMode<'a> {
+    /// Re-onion the non-top remainder only (canonical `split_top_surfaces`
+    /// overwriting `last`).
+    FallbackNonTop {
+        /// Top-region mask removed before inner onioning.
+        top_mask: &'a [ExPolygon],
+    },
+    /// Keep full-region onioning and reduce inner loops over the top region.
+    ReplaceInner {
+        /// Non-top sub-region from the split; `one_wall_top_region` is the
+        /// outer inset region minus this.
+        non_top_portion: &'a [ExPolygon],
+    },
+}
+
+/// Apply the `min_width_top_surface` gate (D-152) to a `split_top_surfaces`
+/// result. Shared by the pre-existing `Some(n > 0)` split path and the P94
+/// replacement/fallback paths so both classify the top sub-area identically.
+fn apply_min_width_top_gate(
+    split: TopSurfaceSplit,
+    min_width_top: f64,
+    inner_wall_line_width: f32,
+) -> TopSurfaceSplit {
+    if min_width_top <= 0.0 {
+        return split;
+    }
+    let (kept, dropped): (Vec<ExPolygon>, Vec<ExPolygon>) = split
+        .top_portion
+        .into_iter()
+        .partition(|ep| (ex_polygon_min_width_mm(ep) as f64) >= min_width_top);
+    let expanded = offset2_ex(
+        &kept,
+        -min_width_top,
+        min_width_top + 0.85 * inner_wall_line_width as f64,
+        CoreJoin::Miter,
+        3.0,
+    );
+    let top_portion = if expanded.is_empty() { kept } else { expanded };
+    let mut non_top_portion = split.non_top_portion;
+    non_top_portion.extend(dropped);
+    TopSurfaceSplit {
+        top_portion,
+        non_top_portion,
+    }
+}
+
+/// Read `top_surface_density` opportunistically from the module ConfigView.
+/// Not yet declared by the host (ticket 221); absent falls back to canonical
+/// 100%.
+fn config_top_surface_density_pct(config: &ConfigView) -> f64 {
+    match config.get("top_surface_density") {
+        Some(ConfigValue::Percent(value)) => *value,
+        Some(ConfigValue::Float(value)) => *value,
+        Some(ConfigValue::Int(value)) => *value as f64,
+        Some(ConfigValue::FloatOrPercent {
+            value,
+            is_percent: true,
+        }) => *value,
+        Some(ConfigValue::FloatOrPercent {
+            value,
+            is_percent: false,
+        }) => *value,
+        Some(ConfigValue::String(text)) => {
+            let trimmed = text.trim();
+            trimmed
+                .strip_suffix('%')
+                .unwrap_or(trimmed)
+                .parse::<f64>()
+                .unwrap_or(100.0)
+        }
+        _ => 100.0,
+    }
+}
+
+/// Classify one closed wall ring against the top region and either keep it or
+/// drop it, recording its wall band for `dropped`/`kept` accounting. Mirrors
+/// canonical `process_classic`'s `reduce_over_top` lambda.
+#[allow(clippy::too_many_arguments)]
+fn classify_and_reduce_ring(
+    ring: &Polygon,
+    top_region: &[ExPolygon],
+    query: &TopRegionQuery<'_>,
+    perimeter_spacing_mm: f32,
+    grazing_tolerance_mm: f64,
+    dropped: &mut Vec<ExPolygon>,
+    kept: &mut Vec<ExPolygon>,
+) -> bool {
+    if ring.points.is_empty() {
+        return true;
+    }
+    match query.classify_points(&ring.points) {
+        TopOverlap::None => true,
+        TopOverlap::Full => {
+            dropped.extend(wall_band_around_polygon(ring, perimeter_spacing_mm));
+            false
+        }
+        TopOverlap::Partial => {
+            let length = measure_centerline_length_in_region(&ring.points, top_region);
+            if length < grazing_tolerance_mm {
+                kept.extend(wall_band_around_polygon(ring, perimeter_spacing_mm));
+                true
+            } else {
+                dropped.extend(wall_band_around_polygon(ring, perimeter_spacing_mm));
+                false
+            }
+        }
+    }
 }
 
 /// Narrow-island classification (T-072/T-073, P108).

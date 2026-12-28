@@ -145,3 +145,9 @@ textured_cool_plate_temp         = { default = 40, type = "int", vector_scope = 
 textured_cool_plate_temp_initial_layer = { default = 40, type = "int", vector_scope = "tool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts Textured Cool Plate initial-layer temp, default 40, range 0 to 120; VectorScope::Tool" }
 supertack_plate_temp             = { default = 35, type = "int", vector_scope = "tool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts Supertack Plate other-layers temp, default 35, range 0 to 120; VectorScope::Tool" }
 supertack_plate_temp_initial_layer = { default = 35, type = "int", vector_scope = "tool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts Supertack Plate initial-layer temp, default 35, range 0 to 120; VectorScope::Tool" }
+# P94 (packet orca-feature-gaps_73): top-surface expansion (`PrintRegionConfig`,
+# `SCOPE_PRINT`). Carried in `ResolvedConfig::extensions`; all three emitted from
+# live resolved values in CONFIG_BLOCK.
+top_surface_expansion            = { default = 0.0, type = "float", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat mm, default 0.0, min 0; grows each connected island's exposed top surface by this distance (PrePass::ShellClassification) and gates inner-wall replacement under only_one_wall_top" }
+top_surface_expansion_margin     = { default = 0.0, type = "float", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat mm, default 0.0, range 0 to 10; holds the expanded top surface clear of the wall band by this margin" }
+top_surface_expansion_direction  = { default = "inward_and_outward", type = "string", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coEnum TopSurfaceExpansionDirection (inward_and_outward | inward | outward), wire enum; filters growth to holes, past the outer edge, or both" }

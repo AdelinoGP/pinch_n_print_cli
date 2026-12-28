@@ -1076,3 +1076,83 @@ fn config_schema_type_disagreement_is_a_typed_error() {
         other => panic!("expected TypeDisagreement, got {other:?}"),
     }
 }
+
+/// AC-N2 (packet `orca-feature-gaps_73`): P94 top-surface expansion bounds and
+/// per-object override acceptance. Bounds are declared on the host runtime
+/// rows (`crates/slicer-ir/src/resolved_config.rs`); the real classic manifest
+/// supplies the co-declaration the runtime reads. `top_surface_expansion` is
+/// `coFloat` mm (>= 0), margin is `coFloat` mm in [0, 10].
+#[test]
+fn p94_top_surface_expansion_bounds() {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/classic-perimeters/classic-perimeters.toml");
+    let wasm = manifest.with_extension("wasm");
+    let module = load_module_from_paths(&manifest, &wasm)
+        .unwrap_or_else(|error| panic!("real classic-perimeters manifest must load: {error:?}"));
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
+    let expansion = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    };
+    let resolve = |source: &HashMap<String, ConfigValue>,
+                   target: &ResolutionTarget|
+     -> Result<ResolvedConfig, ResolutionError> {
+        let scoped = ingest_resolution_config(source, &bounds)?;
+        resolve_scope_stack(bounds.registry(), &scoped, target, &expansion)
+    };
+
+    for (key, value) in [
+        ("top_surface_expansion", -0.1),
+        ("top_surface_expansion_margin", -0.1),
+        ("top_surface_expansion_margin", 10.1),
+    ] {
+        let source = HashMap::from([(key.to_string(), ConfigValue::Float(value))]);
+        let error = resolve(&source, &ResolutionTarget::default())
+            .expect_err("out-of-bounds P94 value must reject");
+        match error {
+            ResolutionError::Application(ConfigResolutionError::OutOfRange {
+                key: rejected_key,
+                value: rejected_value,
+                ..
+            }) => {
+                assert_eq!(rejected_key, key, "bounds rejection must name the key");
+                assert_eq!(rejected_value, value);
+            }
+            other => panic!("expected OutOfRange for {key} = {value}, got {other:?}"),
+        }
+    }
+
+    // Per-object override acceptance: object A carries 2.0, object B falls back
+    // to the global 0.5; both resolve through `ConfigScope::Object`.
+    let source = HashMap::from([
+        ("top_surface_expansion".to_string(), ConfigValue::Float(0.5)),
+        (
+            "object_config:obj-A:top_surface_expansion".to_string(),
+            ConfigValue::Float(2.0),
+        ),
+    ]);
+    let object_a = resolve(
+        &source,
+        &ResolutionTarget {
+            object_id: "obj-A".to_string(),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect("object-scoped expansion override must be accepted");
+    assert_eq!(
+        object_a.extensions.get("top_surface_expansion"),
+        Some(&ConfigValue::Float(2.0))
+    );
+    let object_b = resolve(
+        &source,
+        &ResolutionTarget {
+            object_id: "obj-B".to_string(),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect("unoverridden object must inherit global expansion");
+    assert_eq!(
+        object_b.extensions.get("top_surface_expansion"),
+        Some(&ConfigValue::Float(0.5))
+    );
+}

@@ -93,6 +93,8 @@ is the authoritative catalog of their defaults and ranges.
 | `spiral_vase` | bool | `false` | — | — | `arachne-perimeters` |
 | `support_raft_layers` | int | `0` | [0.0, 20.0] | — | `arachne-perimeters` |
 | `thick_bridges` | bool | `false` | — | — | `arachne-perimeters` |
+| `top_shell_layers` | int | `—` | — | — | `arachne-perimeters` |
+| `top_surface_expansion` | float | `—` | — | — | `arachne-perimeters` |
 | `wall_direction` | string | `"counter_clockwise"` | — | — | `arachne-perimeters` |
 | `wall_distribution_count` | int | `1` | >= 1.0 | — | `arachne-perimeters` |
 | `wall_loops` | int | `2` | >= 1.0 | — | `arachne-perimeters` |
@@ -146,6 +148,8 @@ is the authoritative catalog of their defaults and ranges.
 | `support_raft_layers` | int | `0` | [0.0, 20.0] | — | `classic-perimeters` |
 | `thick_bridges` | bool | `false` | — | — | `classic-perimeters` |
 | `top_bottom_infill_wall_overlap` | percent | `"25%"` | — | — | `classic-perimeters` |
+| `top_shell_layers` | int | `—` | — | — | `classic-perimeters` |
+| `top_surface_expansion` | float | `—` | — | — | `classic-perimeters` |
 | `wall_loops` | int | `2` | [1.0, 10.0] | — | `classic-perimeters` |
 | `wall_sequence` | string | `"InnerOuter"` | — | — | `classic-perimeters` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `crosshatch-infill` |
@@ -734,6 +738,9 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `textured_plate_temp` | int | `45` | — (canonical coInts Textured PEI Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `textured_plate_temp_initial_layer` | int | `45` | — (canonical coInts Textured PEI Plate initial-layer temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `thumbnail_path` | string | `""` | — (absent/empty = no THUMBNAIL_BLOCK; CLI --thumbnail overrides (packet 55)) | — | `pipeline.rs::DEFAULT_THUMBNAIL_PATH` |
+| `top_surface_expansion` | float | `0.0` | — (canonical coFloat mm, default 0.0, min 0; grows each connected island's exposed top surface by this distance (PrePass::ShellClassification) and gates inner-wall replacement under only_one_wall_top) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `top_surface_expansion_direction` | string | `"inward_and_outward"` | — (canonical coEnum TopSurfaceExpansionDirection (inward_and_outward | inward | outward), wire enum; filters growth to holes, past the outer edge, or both) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `top_surface_expansion_margin` | float | `0.0` | — (canonical coFloat mm, default 0.0, range 0 to 10; holds the expanded top surface clear of the wall band by this margin) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `top_surface_filament_id` | int | `0` | — (canonical coInt, 1-based tool for top-surface roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `use_relative_e_distances` | bool | `true` | — (false selects M82; serializer issues G92 E0 on mode change (packet 54)) | — | `run.rs::DEFAULT_USE_RELATIVE_E_DISTANCES` |
 | `wall_generator` | string | `"classic"` | — (values classic or arachne; selects the perimeter-generator claim holder (com.core.classic-perimeters vs com.core.arachne-perimeters) at module-load time, before ResolvedConfig exists (packet 112 Step 10)) | — | `slicer-scheduler::execution_plan::DEFAULT_WALL_GENERATOR` |

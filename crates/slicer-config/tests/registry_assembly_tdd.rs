@@ -1500,3 +1500,90 @@ fn selector_statable_per_extruder_is_rejected() {
         }
     );
 }
+
+/// Packet `orca-feature-gaps_73` AC-1: the three P94 top-surface expansion
+/// keys reconcile across the live host channel and the two perimeter manifests
+/// that co-declare the subset they read, with canonical types/defaults/bounds,
+/// `SCOPE_PRINT`, empty denied scopes, `VectorScope::None`, emitted in
+/// `CONFIG_BLOCK`, and zero `ModuleDefaultForHostKey` warnings.
+#[test]
+fn top_surface_expansion_keys_reconcile() {
+    let keys = [
+        "top_surface_expansion",
+        "top_surface_expansion_margin",
+        "top_surface_expansion_direction",
+    ];
+    let module_keys = ["top_shell_layers", "top_surface_expansion"];
+    let (classic, _) = parse_real_manifest("classic-perimeters", &module_keys);
+    let (arachne, _) = parse_real_manifest("arachne-perimeters", &module_keys);
+    let outcome = assemble_registry(&[classic, arachne], &HostChannels::from_live())
+        .expect("P94 declarations reconcile across host and perimeter manifests");
+
+    let warnings: Vec<_> = outcome
+        .warnings
+        .iter()
+        .filter(|warning| match warning {
+            RegistryWarning::ModuleDefaultForHostKey { key, .. } => keys.contains(&key.as_str()),
+            _ => false,
+        })
+        .collect();
+    assert!(
+        warnings.is_empty(),
+        "P94 host keys must not trigger ModuleDefaultForHostKey: {warnings:?}"
+    );
+
+    for key in keys {
+        let row = HOST_RUNTIME_KEYS
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(row.scope, slicer_ir::resolved_config::SCOPE_PRINT);
+        assert_eq!(row.scope, "print");
+        assert!(row.denied_scopes.is_empty());
+        assert_eq!(row.vector_scope, VectorScope::None);
+        assert!(!row.selector);
+        assert!(!row.meta.omit_from_config_block);
+    }
+
+    let expansion = outcome
+        .registry
+        .entry("top_surface_expansion")
+        .expect("top_surface_expansion registered");
+    assert_eq!(expansion.field_type, "float");
+    assert_eq!(expansion.default.as_deref(), Some("0.0"));
+    assert_eq!(expansion.min, Some(0.0));
+    assert_eq!(expansion.max, None);
+    assert_eq!(expansion.denied_scopes, Vec::<String>::new());
+    assert_eq!(expansion.vector_scope, VectorScope::None);
+    assert!(!expansion.omit_from_config_block);
+
+    let margin = outcome
+        .registry
+        .entry("top_surface_expansion_margin")
+        .expect("top_surface_expansion_margin registered");
+    assert_eq!(margin.field_type, "float");
+    assert_eq!(margin.default.as_deref(), Some("0.0"));
+    assert_eq!(margin.min, Some(0.0));
+    assert_eq!(margin.max, Some(10.0));
+    assert_eq!(margin.denied_scopes, Vec::<String>::new());
+    assert_eq!(margin.vector_scope, VectorScope::None);
+    assert!(!margin.omit_from_config_block);
+
+    let direction = outcome
+        .registry
+        .entry("top_surface_expansion_direction")
+        .expect("top_surface_expansion_direction registered");
+    assert_eq!(direction.field_type, "enum");
+    assert_eq!(direction.default.as_deref(), Some("inward_and_outward"));
+    assert_eq!(
+        direction.values,
+        Some(vec![
+            "inward_and_outward".to_owned(),
+            "inward".to_owned(),
+            "outward".to_owned(),
+        ])
+    );
+    assert_eq!(direction.denied_scopes, Vec::<String>::new());
+    assert_eq!(direction.vector_scope, VectorScope::None);
+    assert!(!direction.omit_from_config_block);
+}
