@@ -41,11 +41,16 @@ fn outer_wall_feedrates(manifest: &Value) -> Vec<f64> {
         .iter()
         .filter_map(|command| {
             let movement = command.get("Move")?;
-            (movement["role"] == "OuterWall" && movement["e"].as_f64()? > 0.0).then(|| {
-                movement["f"]
-                    .as_f64()
-                    .expect("extrusion must have a feedrate")
-            })
+            // Skip layer 0 (z <= 0.25 mm): packet 37 canonically applies
+            // `initial_layer_speed` on layer 0 even when `outer_wall_speed = 0`.
+            (movement["role"] == "OuterWall"
+                && movement["e"].as_f64()? > 0.0
+                && movement["z"].as_f64().unwrap_or(0.0) > 0.25)
+                .then(|| {
+                    movement["f"]
+                        .as_f64()
+                        .expect("extrusion must have a feedrate")
+                })
         })
         .collect::<Vec<_>>();
     assert!(

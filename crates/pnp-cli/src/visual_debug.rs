@@ -4597,9 +4597,11 @@ mod framing_tests {
         // the model path still used the default feedrate table.
         let emitter = model_gcode_emitter(&parsed, &resolved, &std::collections::BTreeMap::new());
 
-        // The literal fixture move: width 0.4 mm, first-layer height 0.2 mm
-        // (`first_layer_height` seeds layer 0's height_delta), flow 1.0.
+        // The literal fixture move: width 0.4 mm, layer height 0.2 mm, flow 1.0.
+        // Uses global_layer_index: 1 so packet 37's layer-0 initial_layer_speed
+        // override does not mask outer_wall_speed = 0 auto-volumetric sizing.
         let layer = slicer_ir::LayerCollectionIR {
+            global_layer_index: 1,
             z: 0.2,
             ordered_entities: vec![PrintEntity {
                 path: slicer_ir::ExtrusionPath3D {
@@ -4794,7 +4796,7 @@ mod framing_tests {
                 },
                 tool_index,
                 region_key: RegionKey {
-                    global_layer_index: 0,
+                    global_layer_index: 1,
                     object_id: "visual-debug-tool-config".to_owned(),
                     region_id: u64::from(tool_index),
                     variant_chain: Vec::new(),
@@ -4803,7 +4805,7 @@ mod framing_tests {
             })
             .collect();
         let layer = LayerCollectionIR {
-            global_layer_index: 0,
+            global_layer_index: 1,
             z: 0.2,
             ordered_entities: entities,
             // Intra-layer transitions are carried the way production records
