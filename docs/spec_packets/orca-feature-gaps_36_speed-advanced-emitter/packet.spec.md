@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_36_speed-advanced-emitter
-status: draft
+status: implemented
 legacy_id: 290-speed-advanced-emitter (P57)
 backlog_source: docs/specs/orca-feature-gap/issues/64-author-packet-p57-speed-advanced-speed-emitter.md
 reauthored_by: docs/specs/orca-feature-gap/issues/216-reauthor-gcode-output-and-postprocessing.md
@@ -94,7 +94,10 @@ Carry the OrcaSlicer attribution header (`docs/ORCASLICER_ATTRIBUTION.md`) in `m
 - **Full typed stream instead of text re-parsing + 1-layer delay.**
 - **Always-on `adjustable_flow`** (no `;_EXTRUDE_SET_SPEED` sequential-object dimmer).
 - **`OverhangPerimeter` awaits ticket 189** (`OuterWall` gated today; zero WIT change needed when 189 lands).
-- **Enforced canonical bounds (`min 0`, `0.5..=5.0`)** via manifest schema validation (canonical mins/maxes are GUI hints).
+- **Enforced canonical bounds (`min 0`, `0.5..=5.0`)** via manifest schema validation (canonical mins/maxes are GUI hints), and `extrusion_rate_smoothing_external_perimeter_only` is read as a strict `ConfigValue::Bool` variant rather than through `ConfigView::require_bool`, so a CLI bool spelling (`"yes"`) is a config defect instead of a silent truthy.
+- **No `;_EXTRUDE_END` / `;_EXTRUDE_SET_SPEED` / `;_EXTERNAL_PERIMETER` marker lines** are emitted: the typed `GcodeCommand` stream carries no in-band markers, and nothing downstream reads them.
+- **Volumetric rate without the filament cross-section**: every consumer divides by the same per-line rate, so a constant `A_filament` cancels exactly; per-tool `filament_diameter` vectors are not modeled.
+
 
 ## OrcaSlicer references
 
@@ -160,3 +163,67 @@ Paste command, binary version, and per-case table into the closure record. If in
 ## Open questions
 
 None blocking. Follow-up carrier for `ExtrusionRole::OverhangPerimeter` is ticket [189](../../specs/orca-feature-gap/issues/189-implement-canonical-overhang-wall-geometric-split.md).
+
+## Closure record (Rule 8 live differential + gates)
+
+Run on 2026-12-28 in worktree `pinch_n_print_cli_3`, branch `pkt/36-next`.
+
+### Binaries
+
+| Tool | Version | Invocation form |
+| --- | --- | --- |
+| `pnp_cli` (debug) | `pnp_cli 0.1.0` | `pnp_cli slice --model <stl> --config <json> --module-dir modules/core-modules --output <gcode> --no-progress-events` |
+| OrcaSlicer | `2.5.1` (from the generated G-code header) | `orca-slicer.exe --slice 0 --load-settings "<machine>;<process>" --load-filaments "<filament>" --logfile <log> --outputdir <dir> <stl>` |
+
+OrcaSlicer vendor tree: `target/orca-vendor` (`prepare_orca_vendor.ps1` output already present; the rig's pinned presets are `BBL/machine/Bambu Lab X1 Carbon 0.4 nozzle.json`, `BBL/process/0.20mm Standard @BBL X1C.json`, `BBL/filament/Generic PLA.json`). The three keys were injected by patching the process preset in place (`"max_volumetric_extrusion_rate_slope": "5"`, `..._segment_length: "3"`, `extrusion_rate_smoothing_external_perimeter_only: "0"`); the file was restored from `target/pkt36/x1c_original.json` afterwards, so the vendor tree is unchanged.
+
+### Model and configs
+
+- `target/pkt36/make_model.py` → `target/pkt36/step_block.stl`: a 40 x 40 x 8 mm body, two 8 x 8 x 16 mm pillars, and a 40 x 8 x 2 mm slab bridging the 24 mm gap (48 triangles). Layers produce `;TYPE:Outer wall`, `Inner wall`, `Sparse infill`, `Internal solid infill`, `Internal Bridge`, `Top surface`, `Bridge`, `Ironing`, `Skirt`, `Brim`.
+- Config B (`target/pkt36/base.json`, `wall_loops = 2`): outer wall 0.6 mm / 200 mm·s⁻¹, inner wall 0.45 mm / 120 mm·s⁻¹, sparse infill 0.4 mm / 30 mm·s⁻¹, `ironing_type = top`.
+- Config A (`target/pkt36/A_base.json`, `wall_loops = 1`): same speeds/widths but the outer wall is *contiguous* with the shell fill (measured gap 1.26–1.37 mm < the 3 mm window), which is what makes the outer-wall retiming observable. `inner_wall` cannot appear at `wall_loops = 1`; the inner-wall arm of case 4 is measured on config B.
+
+### Per-case results
+
+| Case | CLI overrides (Pnp) | Observed (Pnp, config A unless noted) | OrcaSlicer 2.5.1 cross-check |
+| --- | --- | --- | --- |
+| Disabled default | `--config base.json` (slope `0`) | Byte-identical to the pre-module slice except the three `; <key> = <value>` config-comment lines the serializer emits for every declared module key (`cmp` first difference at line 17519; 17900 → 17903 lines, all three lines are config comments). Config B, baseline captured at `be21b5577` with `modules/core-modules/pressure-equalizer` moved aside. | `; max_volumetric_extrusion_rate_slope = 0`, 11656 `G1` lines, 47 distinct `F` values |
+| Active smoothing | slope `5`, segment `3` | `Outer wall` goes from 2 distinct `F` (8150.04, 12000) to **112** distinct values spanning 900…12000, i.e. a monotone ramp: 974 outer-wall moves instead of 840. `Sparse infill` gains one retimed 1500 line. Total `E` 2573.358560 → 2573.358500 mm (\|Δ\| = 6.0e-5 mm, tolerance 1e-2). | slope `5`: 11864 `G1` lines, **96** distinct `F`; `Outer wall` 18 → **58**, `Inner wall` 17 → 30, `Sparse infill` 12 → 19 |
+| Segment length | slope `5`, segment `1` vs `5` | `Outer wall` move count **1244 at 1 mm** vs **912 at 5 mm** (974 at 3 mm) → strictly more over the transition. Total `E` 2573.357730 / 2573.358640 mm, both within 1e-3 of the unsmoothed 2573.358560. | not driven (canonical CLI has no per-key override) |
+| External-only gate | slope `5`, segment `3`, `extrusion_rate_smoothing_external_perimeter_only = 1` | `Outer wall` still retimed (same 112-value ramp, 974 moves); `Sparse infill` back to the single 1800 value; `Top surface`, `Bridge`, `Ironing` identical to the unsmoothed run. Config B: the gated slice is line-for-line identical to the disabled slice (17903 lines). | not driven |
+| Bridge & ironing skip | slope `5`, segment `3`, gate `0` | `Bridge` `F` multiset `{1500 x31}` and `Ironing` `{1200 x1660, 1800 x240}` are identical to the unsmoothed run while the neighbouring `Sparse infill` line is retimed — the module is live in that region and still refuses those roles. | `Bridge` `F` set `{3000.0, 30000.0}` identical at slope `0` and slope `5` (the rig's preset has ironing off, so no `; FEATURE: Ironing` region exists) |
+
+### Interpretation
+
+- Canonical and the port agree on direction and on the skip list: retiming appears on walls/infill and never on `Bridge`/`Ironing`.
+- Canonical OrcaSlicer additionally retimes `Inner wall`/`Sparse infill` on this model; PnP does not on config B, because PnP's outer-wall loop ends at one corner and the inner-wall loop starts at the opposite corner, so the intervening reposition move is 55 mm of XY travel. Canonical `PressureEqualizer::advance_segment_beyond_small_gap` deliberately ends the pressure window there (`max_ignored_gap_between_extruding_segments = 3` mm), i.e. PnP is applying the same rule to a different path order rather than diverging from it. On config A (`wall_loops = 1`, gap 1.3 mm) the same transition is inside the window and the port retimes it. No ticket is needed: this is geometry/ordering, not a canonical disagreement.
+- `E` conservation: the port keeps `Move.e` absolute and re-emits the final segment on the exact original end point, so the total is conserved to 6e-5 mm. Canonical's text path rounds every emitted `E` to five decimals and loses 3.48 mm over ~12k moves on the same model — a formatting artefact, not a behavioural difference, and not reproduced here.
+- Pre-existing noise: `machine-gcode-emit` emits `ERR_MALFORMED_LAYER_MARKER` warnings because its own `M73` pair lands between `;LAYER_CHANGE` and `;Z:`. Measured identically on the pre-module baseline (68 warnings, both runs), so it is unrelated to this packet.
+
+### Gate verdicts (all exit 0)
+
+| Gate | Result |
+| --- | --- |
+| `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` | fresh, exit 0 (63 guests) |
+| `cargo xtask gen-config-docs && cargo xtask gen-config-docs --check` | regenerated; 3 keys added to `docs/15_config_keys_reference.md` |
+| `cargo build --workspace` | ok |
+| `cargo check --workspace --all-targets` | ok |
+| `cargo check --target wasm32-unknown-unknown -p pnp-wasm` | ok |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| `cargo xtask check-literals` | 0 violations (watchlist 250 types) |
+| `cargo xtask check-test-quality` | 0 findings (enforce mode) |
+| `cargo xtask check-fmt` | 93 packages clean |
+| `cargo test -p pressure-equalizer` | 8 passed (1 lib + 2 schema + 5 tdd) |
+| `cargo test -p slicer-runtime --test contract -- integrated_parity_pressure_equalizer plugin_pages_pressure_equalizer` | 2 passed |
+| `cargo test -p slicer-scheduler --test scheduler_contract -- core_module_ir_access_contract_tdd` | 11 passed |
+| `cargo test -p slicer-scheduler` | 288 passed, 0 failed |
+| `cargo test -p slicer-integrated-modules --features integrated-all` | 5 passed (roster now 43 modules) |
+| `cargo xtask dist --edition integrated --debug` | staged `target/dist/integrated/pnp_cli` |
+
+Seven `slicer-runtime` contract tests are red **independently of this packet**: `raft_object_bottom_tdd::object_bottom_predicates_are_raft_aware`, both `infill_postprocess_contract_tdd` cases, `integrated_parity_traditional_support`, `resolved_config_view_tdd::{guest_config_literal_fallback_census_is_zero, guest_config_reads_are_declared}`, and `wit_single_source_tdd::host_bindgen_paths_target_shared_root`. Each was re-run with this packet's tracked changes stashed at `be21b5577` and failed identically; the whole `slicer-runtime --test contract` binary is 328 passed / 7 failed before and after.
+
+### In-tree infrastructure change required by AC-N2
+
+`build_intra_stage_dag` (`crates/slicer-scheduler/src/dag.rs`) gave a mutual `GCodeIR` read-modify-write pair on `PostPass::GCodePostProcess` one synthetic `IrWriteRead` chain edge from the `CoreFirst` lexical tie-break (`com.core.machine-gcode-emit` < `com.core.pressure-equalizer`). Combined with `compatibility.before = ["com.core.machine-gcode-emit"]` that is a 2-cycle: the module tree then fails to load at all (`failed to load modules … contains a dependency cycle`, reproduced on the pre-patch build). The fix is `soft_order_declares_pair` (`crates/slicer-scheduler/src/dag.rs`): an explicit `compatibility.before` / `after` declaration already orders the pair, so no synthetic chain edge is emitted for it. It is applied at all four mutual-RMW sites (`build_intra_stage_dag`, `build_global_dag`, the `slicer-scheduler` instrumentation mirror and the `slicer-runtime` instrumentation mirror) and pinned by `pressure_equalizer_runs_before_machine_gcode_emit_without_a_cycle`, with a negative control for the undeclared lexical order.
+
+`SHARED_PACKAGES` (`xtask/src/wit_verify.rs`) also gained `slicer:plugin-pages`: a `gcode-postprocess-plugin` component exports both its stage interface and `plugin-pages`, and without the entry `resolve_stage_from_world` reports the embedded world as ambiguous and `build-guests --check` fails.

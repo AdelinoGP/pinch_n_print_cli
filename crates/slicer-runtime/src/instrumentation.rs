@@ -65,11 +65,18 @@ pub fn compute_serial_edges_from_compiled(
                         && writer.ir_read_mask().paths.contains(written_path);
                     if mutual
                         && shared_path_chain
-                        && !slicer_scheduler::dag::shared_path_chain_emits(
+                        && (slicer_scheduler::dag::soft_order_declares_pair(
+                            writer.module_id(),
+                            writer.before(),
+                            writer.after(),
+                            reader.module_id(),
+                            reader.before(),
+                            reader.after(),
+                        ) || !slicer_scheduler::dag::shared_path_chain_emits(
                             stage,
                             writer.module_id(),
                             reader.module_id(),
-                        )
+                        ))
                     {
                         continue;
                     }

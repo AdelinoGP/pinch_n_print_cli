@@ -43,6 +43,7 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "layer-planner-default",
     "lightning-infill",
     "machine-gcode-emit",
+    "pressure-equalizer",
     "monotonic-infill",
     "monotonicline-infill",
     "alignedrectilinear-infill",
@@ -258,6 +259,9 @@ path = "../../modules/core-modules/z-anti-aliasing"
 
 [dev-dependencies.machine-gcode-emit]
 path = "../../modules/core-modules/machine-gcode-emit"
+
+[dev-dependencies.pressure-equalizer]
+path = "../../modules/core-modules/pressure-equalizer"
 
 [[test]]
 name = "e2e"

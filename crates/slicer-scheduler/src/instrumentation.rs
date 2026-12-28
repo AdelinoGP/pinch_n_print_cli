@@ -80,7 +80,16 @@ pub fn compute_serial_edges_for_stage(modules: &[LoadedModule]) -> Vec<SerialEdg
                         && writer.ir_reads.contains(written_path);
                     if mutual
                         && shared_path_chain
-                        && !crate::dag::shared_path_chain_emits(stage, &writer.id, &reader.id)
+                        && (crate::dag::soft_order_declares_pair(
+                            &writer.id,
+                            &writer.before,
+                            &writer.after,
+                            &reader.id,
+                            &reader.before,
+                            &reader.after,
+                        ) || !crate::dag::shared_path_chain_emits(
+                            stage, &writer.id, &reader.id,
+                        ))
                     {
                         continue;
                     }

@@ -287,6 +287,32 @@ pub fn shared_path_chain_emits(stage: &str, writer: &str, reader: &str) -> bool 
     }
 }
 
+/// True when the two modules of an intra-stage pair are already ordered by a
+/// manifest soft-order declaration (`compatibility.before` on either side, in
+/// either direction).
+///
+/// A shared-path stage synthesises an `IrWriteRead` chain edge for a mutual
+/// read-modify-write pair so the pair has a deterministic order. When the
+/// manifests already declare that order, the synthetic edge must not be
+/// emitted: on a `CoreFirst` stage the lexical tie-break can point the opposite
+/// way from the declaration (`com.core.machine-gcode-emit` sorts before
+/// `com.core.pressure-equalizer`, which declares
+/// `before = ["com.core.machine-gcode-emit"]`), and the two edges together are
+/// a 2-cycle that `validate_cycles` reports as `CyclicDependency`.
+pub fn soft_order_declares_pair(
+    writer: &str,
+    writer_before: &[ModuleId],
+    writer_after: &[ModuleId],
+    reader: &str,
+    reader_before: &[ModuleId],
+    reader_after: &[ModuleId],
+) -> bool {
+    writer_before.iter().any(|id| id == reader)
+        || writer_after.iter().any(|id| id == reader)
+        || reader_before.iter().any(|id| id == writer)
+        || reader_after.iter().any(|id| id == writer)
+}
+
 /// One cross-stage serial edge between two modules anywhere in the
 /// discovered module set.
 ///
@@ -332,7 +358,14 @@ pub fn build_global_dag(producers: &[&dyn Producer]) -> Vec<GlobalEdge> {
                         && writer.ir_reads().contains(written_path);
                     if mutual
                         && mutual_rmw_on_shared_path_stage
-                        && !shared_path_chain_emits(writer.stage(), writer.id(), reader.id())
+                        && (soft_order_declares_pair(
+                            writer.id(),
+                            writer.before(),
+                            writer.after(),
+                            reader.id(),
+                            reader.before(),
+                            reader.after(),
+                        ) || !shared_path_chain_emits(writer.stage(), writer.id(), reader.id()))
                     {
                         continue;
                     }
@@ -467,10 +500,20 @@ pub fn build_intra_stage_dag(
                     // Shared-path stages own the order between a mutual RMW
                     // pair: `SoftOrdered` suppresses both synthetic edges,
                     // `CoreFirst` keeps one directed chain edge. Every other
-                    // stage keeps the ordinary per-direction rule.
+                    // stage keeps the ordinary per-direction rule. An explicit
+                    // `compatibility.before` / `after` declaration already
+                    // orders the pair, so no synthetic edge is added (it would
+                    // be a spurious back-edge against `CoreFirst`).
                     if mutual
                         && shared_path_chain
-                        && !shared_path_chain_emits(&stage, writer.id(), reader.id())
+                        && (soft_order_declares_pair(
+                            writer.id(),
+                            writer.before(),
+                            writer.after(),
+                            reader.id(),
+                            reader.before(),
+                            reader.after(),
+                        ) || !shared_path_chain_emits(&stage, writer.id(), reader.id()))
                     {
                         continue;
                     }

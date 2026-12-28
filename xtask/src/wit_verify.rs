@@ -233,7 +233,7 @@ pub fn resolve_stage_from_world(
     }
 }
 
-pub const SHARED_PACKAGES: [&str; 6] = [
+pub const SHARED_PACKAGES: [&str; 7] = [
     "slicer:types",
     "slicer:config",
     "slicer:ir-handles",
@@ -244,6 +244,12 @@ pub const SHARED_PACKAGES: [&str; 6] = [
     // shared import of stage worlds — never a stage candidate — so it
     // classifies exactly like the core packages.
     "slicer:support-queries",
+    // Opt-in export of the `gcode-postprocess-plugin` world (ticket 159). A
+    // plugin component exports both its stage interface and this page-data
+    // interface, so it is never a stage candidate either; without the entry
+    // `resolve_stage_from_world` sees two candidates and reports the world as
+    // ambiguous.
+    "slicer:plugin-pages",
 ];
 pub const ROOT_COMPONENT_PACKAGE: &str = "root:component";
 

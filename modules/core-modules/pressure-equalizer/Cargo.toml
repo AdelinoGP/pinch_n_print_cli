@@ -1,0 +1,29 @@
+[package]
+name = "pressure-equalizer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Canonical PressureEqualizer volumetric extrusion rate slope limiter for GCodePostProcess stage"
+
+[dependencies]
+slicer-sdk = { path = "../../../crates/slicer-sdk", default-features = false }
+slicer-ir = { path = "../../../crates/slicer-ir" }
+
+[features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+# Guest builds set this so `slicer_sdk::native` is absent, exactly as for any
+# macro-generated module. Unlike them, this module emits no wasm glue of its
+# own: the component must target `slicer:root/gcode-postprocess-plugin` (to
+# export `slicer:plugin-pages/pages@1.0.0` as well as the stage interface), and
+# `#[slicer_module]` can only emit the stock `gcode-postprocess-module` world.
+# `wit-guest/src/lib.rs` owns the single `export!` for the component.
+wasm-guest = ["slicer-sdk/wasm-guest"]
+
+[dev-dependencies]
+slicer-sdk = { path = "../../../crates/slicer-sdk", features = ["test"] }
+serde_json = "1.0"
+toml = "0.8"
+
+[lints]
+workspace = true

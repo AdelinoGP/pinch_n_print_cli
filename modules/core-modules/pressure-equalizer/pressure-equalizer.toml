@@ -1,0 +1,57 @@
+[module]
+id           = "com.core.pressure-equalizer"
+version      = "0.1.0"
+display-name = "Pressure Equalizer"
+description  = "Canonical PressureEqualizer volumetric extrusion rate slope limiter: rewrites and splits GCodePostProcess extrusion moves so the volumetric flow rate between consecutive segments never changes faster than max_volumetric_extrusion_rate_slope, optionally limited to external perimeters."
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "PostPass::GCodePostProcess"
+
+[ir-access]
+reads  = ["GCodeIR"]
+writes = ["GCodeIR"]
+
+[claims]
+holds    = []
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+before            = ["com.core.machine-gcode-emit"]
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema]
+
+[config.schema.max_volumetric_extrusion_rate_slope]
+# Canonical `coFloat`, default 0 (stage disabled), minimum 0. Units are
+# mm^3/s^2; the module converts with `slope * 60 * 60` to mm^3/min^2.
+type    = "float"
+default = 0.0
+min     = 0.0
+display = "Max Volumetric Extrusion Rate Slope"
+group   = "Speed / Advanced"
+
+[config.schema.max_volumetric_extrusion_rate_slope_segment_length]
+# Canonical `coFloat`, default 3 mm, canonical bounds 0.5..5.0 mm.
+type    = "float"
+default = 3.0
+min     = 0.5
+max     = 5.0
+display = "Max Volumetric Extrusion Rate Slope Segment Length"
+group   = "Speed / Advanced"
+
+[config.schema.extrusion_rate_smoothing_external_perimeter_only]
+# Canonical `coBool`, default false.
+type    = "bool"
+default = false
+display = "Extrusion Rate Smoothing External Perimeter Only"
+group   = "Speed / Advanced"
+
+[hints]
+estimated-ms-per-layer = 5
+layer-parallel-safe    = false

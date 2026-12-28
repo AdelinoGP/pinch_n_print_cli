@@ -1,0 +1,25 @@
+[package]
+name = "pressure_equalizer_guest"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+pressure-equalizer = { path = "..", default-features = false }
+slicer-ir = { path = "../../../../crates/slicer-ir" }
+slicer-sdk = { path = "../../../../crates/slicer-sdk", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "0.60.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = []
+# This guest owns the component's single `export!` (see the module crate's
+# `wasm-guest` doc comment), so it enables `pressure-equalizer/wasm-guest` — which
+# compiles the module's native entry out — and nothing that would add a second
+# world.
+wasm-guest = ["pressure-equalizer/wasm-guest"]

@@ -601,9 +601,9 @@ findings (the one flagged row was a stale-asset artifact).
 | `initial_layer_travel_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, ticket 166 fold, `base_key = travel_acceleration`) |
 
 ### Speed / Advanced (Speed)
-| `extrusion_rate_smoothing_external_perimeter_only` | B | crates/slicer-gcode (post-loop smoothing stage over `GCodeIR` moves) — **in packet 290** by ticket 64 |
-| `max_volumetric_extrusion_rate_slope` | B | crates/slicer-gcode (post-loop smoothing stage over `GCodeIR` moves) — **in packet 290** by ticket 64 |
-| `max_volumetric_extrusion_rate_slope_segment_length` | B | crates/slicer-gcode (post-loop smoothing stage over `GCodeIR` moves) — **in packet 290** by ticket 64 |
+| `extrusion_rate_smoothing_external_perimeter_only` | B | `com.core.pressure-equalizer` (`PostPass::GCodePostProcess` / `gcode-postprocess-plugin`, module-owned `pressure-equalizer.toml`) — **implemented in packet 36** (`orca-feature-gaps_36_speed-advanced-emitter`; packet 290 legacy id) |
+| `max_volumetric_extrusion_rate_slope` | B | `com.core.pressure-equalizer` (`PostPass::GCodePostProcess` / `gcode-postprocess-plugin`, module-owned `pressure-equalizer.toml`) — **implemented in packet 36** (`orca-feature-gaps_36_speed-advanced-emitter`; packet 290 legacy id) |
+| `max_volumetric_extrusion_rate_slope_segment_length` | B | `com.core.pressure-equalizer` (`PostPass::GCodePostProcess` / `gcode-postprocess-plugin`, module-owned `pressure-equalizer.toml`) — **implemented in packet 36** (`orca-feature-gaps_36_speed-advanced-emitter`; packet 290 legacy id) |
 
 ### Speed / Initial layer speed
 | `slow_down_layers` | B | crates/slicer-gcode (per-entity slow-down blend in emit.rs over the feedrate.rs table) — **in packet 291** by ticket 65 |

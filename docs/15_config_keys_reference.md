@@ -451,6 +451,9 @@ is the authoritative catalog of their defaults and ranges.
 | `retraction_speed` | float | `30.0` | — | — | `path-optimization-default` |
 | `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `path-optimization-default` |
 | `z_hop` | float | `0.4` | [0.0, 5.0] | — | `path-optimization-default` |
+| `extrusion_rate_smoothing_external_perimeter_only` | bool | `false` | — | — | `pressure-equalizer` |
+| `max_volumetric_extrusion_rate_slope` | float | `0.0` | >= 0.0 | — | `pressure-equalizer` |
+| `max_volumetric_extrusion_rate_slope_segment_length` | float | `3.0` | [0.5, 5.0] | — | `pressure-equalizer` |
 | `raft_contact_distance` | float | `0.1` | >= 0.0 | — | `raft-default` |
 | `raft_expansion` | float | `1.5` | >= 0.0 | — | `raft-default` |
 | `raft_first_layer_expansion` | float | `2.0` | >= 0.0 | — | `raft-default` |
