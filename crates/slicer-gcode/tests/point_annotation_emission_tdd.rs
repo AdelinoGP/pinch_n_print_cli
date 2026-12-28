@@ -23,6 +23,8 @@ fn point(x: f32, y: f32) -> Point3WithWidth {
 /// Six-point closed entity: p0(0,0), p1(0,1), p2(1,1), p3(2,1), p4(2,0),
 /// p5(0,0). With simplification off all six points are kept; with the default
 /// resolution p2 (collinear on p1..p3) is pruned while p1, p3, p4, p5 stay.
+/// The default 10% seam-gap clip moves the closed loop's terminal vertex 0.04
+/// mm back along the closing edge: p5 lands at (0.04, 0).
 fn entity() -> PrintEntity {
     PrintEntity {
         entity_id: 1,
@@ -122,8 +124,8 @@ fn point_annotations_emit_mid_path_with_roll_forward() {
         .map(String::as_str)
         .filter(|token| !token.starts_with(';') && !token.starts_with("M73"))
         .collect();
-    let expected = vec!["M0", "M0", "A", "M1", "B", "M2", "M2", "M0", "C"];
-    // Moves: p0 (x=0), p1 (x=0), p2 (x=1), p3 (x=2), p4 (x=2), p5 (x=0).
+    let expected = vec!["M0", "M0", "A", "M1", "B", "M2", "M2", "M0.04", "C"];
+    // Moves: p0 (x=0), p1 (x=0), p2 (x=1), p3 (x=2), p4 (x=2), p5 (x=0.04, seam-gap clipped).
     // A sits before Move p2, B before Move p3, C after Move p5.
     assert_eq!(
         &filtered[..expected.len()],

@@ -79,9 +79,11 @@ display = "Top Surface Line Width"
 group   = "Infill"
 
 [config.schema.seam_gap]
+# Host-owned default since packet 31 promoted `seam_gap` into
+# `HOST_RUNTIME_KEYS` (host row default "10%"); keeping a module default here
+# would raise `RegistryWarning::ModuleDefaultForHostKey`.
 type    = "float_or_percent"
 base_key = "nozzle_diameter"
-default = "10%"
 min     = 0.0
 display = "Seam gap"
 group   = "Infill"

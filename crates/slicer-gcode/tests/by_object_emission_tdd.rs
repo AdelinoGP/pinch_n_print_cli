@@ -1842,11 +1842,11 @@ fn shared_entities_print_with_first_instance() {
     assert_eq!(
         entity_xs(&commands[..b_marker]),
         vec![
-            1.0, 2.0, 1.0, // brim at x = 1 (a closed loop)
+            1.0, 2.0, 1.04, // brim at x = 1 (closed loop, 0.04 mm default seam-gap clip)
             10.0, 11.0, // object A's own entity
-            5.0, 6.0, 5.0, // skirt at x = 5
-            3.0, 4.0, 3.0, // the shared-only row's brim
-            7.0, 8.0, 7.0, // the shared-only row's skirt
+            5.0, 6.0, 5.04, // skirt at x = 5 (closed loop, seam-gap clipped)
+            3.0, 4.0, 3.04, // the shared-only row's brim (seam-gap clipped)
+            7.0, 8.0, 7.04, // the shared-only row's skirt (seam-gap clipped)
             10.0, 11.0, // object A's second row
         ],
         "the first emitting instance carries every shared entity exactly once, \
@@ -1892,8 +1892,8 @@ fn shared_entities_print_with_first_instance() {
     assert_eq!(
         entity_xs(&by_layer.commands),
         vec![
-            1.0, 2.0, 1.0, 10.0, 11.0, 5.0, 6.0, 5.0, 20.0, 21.0, // row 0, in place
-            3.0, 4.0, 3.0, 7.0, 8.0, 7.0, // row 1, in place
+            1.0, 2.0, 1.04, 10.0, 11.0, 5.0, 6.0, 5.04, 20.0, 21.0, // row 0, in place
+            3.0, 4.0, 3.04, 7.0, 8.0, 7.04, // row 1, in place
             10.0, 11.0, 20.0, 21.0, // row 2, in place
         ],
         "by-layer keeps every entity in its global row position"

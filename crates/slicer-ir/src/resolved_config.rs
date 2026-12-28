@@ -5164,6 +5164,221 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_31: canonical scarf/slope seam emission,
+    // seam-gap loop clipping, loop/inward wipes, and role-based wipe speed.
+    // All seventeen are PrintRegionConfig declarations in canonical
+    // `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`), carried in
+    // `ResolvedConfig::extensions` with zero new typed fields and
+    // `VectorScope::None`. `has_scarf_joint_seam` is viewer-only
+    // (`GCodeProcessor::apply_config`) and deliberately stays undeclared.
+    HostRuntimeKey {
+        key: "seam_slope_type",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some("none"),
+        meta: HostKeyMeta {
+            display: Some("Scarf joint seam"),
+            group: Some("Quality"),
+            values: &["none", "external", "all"],
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "seam_slope_conditional",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "scarf_angle_threshold",
+        field_type: "int",
+        scope: SCOPE_PRINT,
+        default: Some("155"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(180.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "scarf_overhang_threshold",
+        field_type: "percent",
+        scope: SCOPE_PRINT,
+        default: Some("40"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "scarf_joint_speed",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("100%"),
+        meta: HostKeyMeta {
+            min: Some(1.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "scarf_joint_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "seam_slope_start_height",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            base_key: Some("layer_height"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "seam_slope_entire_loop",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "seam_slope_min_length",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("20.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "seam_slope_steps",
+        field_type: "int",
+        scope: SCOPE_PRINT,
+        default: Some("10"),
+        meta: HostKeyMeta {
+            min: Some(1.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "seam_slope_inner_walls",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "seam_gap",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("10%"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            base_key: Some("nozzle_diameter"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &["extruder", "tool"],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "role_based_wipe_speed",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("true"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "wipe_on_loops",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "wipe_before_external_loop",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "wipe_inward",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "wipe_inward_distance",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("50%"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(100.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and

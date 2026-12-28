@@ -1738,12 +1738,17 @@ impl DefaultGCodeEmitter {
     /// `Wipe::wipe`): current emitting role speed when `role_based_wipe_speed`
     /// is true, else `FeedrateConfig::wipe_speed`, floored at `10.0` mm/s.
     fn effective_wipe_speed_mm_s(&self, role: &ExtrusionRole) -> f32 {
-        let speed = if self.role_based_wipe_speed_enabled() {
-            self.role_base_speed_mm_per_s(role)
-        } else {
-            self.feedrate_config.wipe_speed
-        };
-        speed.max(10.0)
+        crate::scarf::effective_wipe_speed_mm_s(
+            self.role_base_speed_mm_per_s(role),
+            self.feedrate_config.wipe_speed,
+            self.role_based_wipe_speed_enabled(),
+        )
+    }
+
+    /// Active nozzle diameter in mm from the extension carrier (canonical
+    /// default 0.4 mm).
+    fn nozzle_diameter_mm(&self) -> f64 {
+        crate::scarf::nozzle_diameter_mm(&self.resolved_config)
     }
 
     /// `retract_lift_enforce` for `tool`: parsed surface gate, default
@@ -1988,8 +1993,14 @@ impl DefaultGCodeEmitter {
         width: f32,
         height_delta: f32,
         flow_factor: f32,
+        sloped_cfg: Option<&crate::scarf::SeamScarfConfig>,
     ) -> Result<f32, GCodeEmitError> {
-        let base_speed = self.role_base_speed_mm_per_s(role);
+        let mut base_speed = self.role_base_speed_mm_per_s(role);
+        if let Some(cfg) = sloped_cfg {
+            if matches!(role, ExtrusionRole::OuterWall | ExtrusionRole::InnerWall) {
+                base_speed = cfg.scarf_speed_cap_mm_s(base_speed);
+            }
+        }
         let adjusted_base = self.adjust_layer_speed(role, base_speed, layer_index);
         if base_speed != 0.0 || adjusted_base != 0.0 {
             // A nonzero base, or a first-layer / over-raft / skirt override
@@ -2710,6 +2721,10 @@ impl DefaultGCodeEmitter {
         // Fail-closed preflight for `z_hop_types` (packet 23), even on a
         // stream with no Z-hop.
         self.validate_z_hop_types()?;
+        // Fail-closed preflight for the seam/scarf/wipe key family (packet 31),
+        // even on a stream with no closed loops.
+        crate::scarf::SeamScarfConfig::from_resolved_config(&self.resolved_config)
+            .map_err(GCodeEmitError::Config)?;
         // Print order, read once (packet 58).
         let print_sequence = self.resolved_print_sequence()?;
 
@@ -3359,6 +3374,11 @@ impl DefaultGCodeEmitter {
         let flow_ratios =
             crate::flow_ratios::FlowRatioConfig::from_resolved_config(&self.resolved_config)
                 .map_err(GCodeEmitError::Config)?;
+        // Seam/scarf/wipe configuration (packet 31): validated once per
+        // instance; malformed values fail closed naming the key.
+        let seam_cfg = crate::scarf::SeamScarfConfig::from_resolved_config(&self.resolved_config)
+            .map_err(GCodeEmitError::Config)?;
+        let nozzle_diameter_mm = self.nozzle_diameter_mm();
         // Per-tool `filament_flow_ratio` cache, resolved lazily for the tools
         // that actually extrude.
         let mut tool_filament_flow_cache: BTreeMap<u32, f64> = BTreeMap::new();
@@ -3446,6 +3466,7 @@ impl DefaultGCodeEmitter {
             .resolved_config
             .spiral_vase_config()
             .map_err(GCodeEmitError::Config)?;
+        let spiral_mode_enabled = spiral_config.enabled;
         let mut spiral = if spiral_config.enabled {
             Some(
                 SpiralVase::new(spiral_config, self.resolved_config.resolution())
@@ -3509,6 +3530,37 @@ impl DefaultGCodeEmitter {
             // Wipe retrace source is per-layer: a layer with no prior extrusion
             // must emit no wipe move even when `wipe` is enabled.
             last_extrusion_path.clear();
+            // Packet 31: canonical `m_enable_loop_clipping = !spiral_vase_enable`
+            // and `!m_config.spiral_mode` gate the seam transforms on spiral
+            // vase layers.
+            let spiral_mode_layer = spiral_mode_enabled && self.spiral_layer_enabled(layer);
+            // Printed-prefix support for `wipe_inward`, scoped per region and
+            // reset each layer (canonical `extrude_perimeters`).
+            let mut wipe_support_by_region: HashMap<u64, crate::scarf::WipeInwardSupport> =
+                HashMap::new();
+            // Region perimeter polylines for `wipe_before_external_loop`'s
+            // touching-line test (`region_perimeters`).
+            let mut region_perimeters_by_region: HashMap<u64, Vec<Vec<(f64, f64)>>> =
+                HashMap::new();
+            for perimeter_entity in &layer.ordered_entities {
+                if matches!(
+                    perimeter_entity.path.role,
+                    ExtrusionRole::OuterWall | ExtrusionRole::InnerWall | ExtrusionRole::ThinWall
+                ) && perimeter_entity.path.points.len() >= 2
+                {
+                    region_perimeters_by_region
+                        .entry(perimeter_entity.region_key.region_id)
+                        .or_default()
+                        .push(
+                            perimeter_entity
+                                .path
+                                .points
+                                .iter()
+                                .map(|p| (f64::from(p.x), f64::from(p.y)))
+                                .collect(),
+                        );
+                }
+            }
 
             commands.push(GCodeCommand::Raw {
                 text: ";LAYER_CHANGE".to_string(),
@@ -3910,10 +3962,188 @@ impl DefaultGCodeEmitter {
                 // entity's last move, before the after-entity block.
                 let mut previous_kept_index: i64 = -1;
 
-                // Emit Move commands for each point in the path
-                let mut prev_point: Option<&slicer_ir::Point3WithWidth> = None;
+                // Packet 31 seam/scarf/wipe loop plan. `order_lock` paths
+                // (ADR-0062/0063) and spiral-vase layers bypass every seam
+                // transform; open paths and non-loop roles are left untouched.
+                let seam_transforms_active = entity.path.order_lock.is_none()
+                    && role.is_loop()
+                    && entity.path.is_closed()
+                    && points.len() >= 2
+                    && !spiral_mode_layer;
+                let loop_vertices: Vec<crate::scarf::LoopVertex> = kept_indices_buf
+                    .iter()
+                    .filter_map(|&i| {
+                        points.get(i).map(|p| crate::scarf::LoopVertex {
+                            point: *p,
+                            original_index: i,
+                        })
+                    })
+                    .collect();
+                let emit_vertices: Vec<crate::scarf::EmitVertex>;
+                let mut base_loop_points: Vec<slicer_ir::Point3WithWidth> = Vec::new();
+                let loop_xy: Vec<(f32, f32)>;
+                if seam_transforms_active {
+                    let first_width = loop_vertices
+                        .first()
+                        .map(|v| f64::from(v.point.width))
+                        .filter(|width| *width > 0.0)
+                        .unwrap_or(nozzle_diameter_mm);
+                    let area = crate::scarf::signed_area_2d(
+                        &loop_vertices.iter().map(|v| v.point).collect::<Vec<_>>(),
+                    );
+                    let is_hole = area < 0.0;
+                    // AC-3 gate: `external` ramps outer contours only; `all`
+                    // ramps contours and holes, and adds InnerWall only when
+                    // `seam_slope_inner_walls` is enabled.
+                    let role_and_type_eligible = match role {
+                        ExtrusionRole::OuterWall => match seam_cfg.seam_slope_type {
+                            crate::scarf::SeamSlopeType::None => false,
+                            crate::scarf::SeamSlopeType::External => !is_hole,
+                            crate::scarf::SeamSlopeType::All => true,
+                        },
+                        ExtrusionRole::InnerWall => {
+                            matches!(seam_cfg.seam_slope_type, crate::scarf::SeamSlopeType::All)
+                                && seam_cfg.seam_slope_inner_walls
+                        }
+                        _ => false,
+                    };
+                    let mut enable_seam_slope = role_and_type_eligible
+                        && !spiral_mode_enabled
+                        && layer.global_layer_index > 0;
+                    if enable_seam_slope && seam_cfg.seam_slope_conditional {
+                        let loop_points: Vec<slicer_ir::Point3WithWidth> =
+                            loop_vertices.iter().map(|v| v.point).collect();
+                        let angle_rad = seam_cfg.scarf_angle_threshold_deg.to_radians();
+                        let not_smooth = !crate::scarf::loop_is_smooth(
+                            &loop_points,
+                            angle_rad,
+                            nozzle_diameter_mm,
+                        );
+                        let overhanging = seam_cfg.scarf_overhang_threshold_pct > 0.0
+                            && crate::scarf::overhang_exceeds_threshold(
+                                &loop_points,
+                                first_width,
+                                seam_cfg.scarf_overhang_threshold_pct,
+                            );
+                        if not_smooth || overhanging {
+                            enable_seam_slope = false;
+                        }
+                    }
+                    if enable_seam_slope {
+                        emit_vertices = crate::scarf::build_sloped_loop(
+                            &loop_vertices,
+                            role,
+                            seam_cfg.seam_gap_mm,
+                            &seam_cfg,
+                            f64::from(height_delta),
+                        );
+                        base_loop_points = loop_vertices.iter().map(|v| v.point).collect();
+                    } else {
+                        let clipped =
+                            crate::scarf::clip_loop_end_mm(&loop_vertices, seam_cfg.seam_gap_mm);
+                        base_loop_points = clipped.iter().map(|v| v.point).collect();
+                        emit_vertices = clipped
+                            .into_iter()
+                            .map(crate::scarf::EmitVertex::flat)
+                            .collect();
+                    }
+                    loop_xy = emit_vertices
+                        .iter()
+                        .map(|v| (v.point.x, v.point.y))
+                        .collect();
+                } else {
+                    emit_vertices = kept_indices_buf
+                        .iter()
+                        .filter_map(|&i| {
+                            points.get(i).map(|p| crate::scarf::EmitVertex {
+                                point: *p,
+                                original_index: i,
+                                sloped: false,
+                                zero_e: false,
+                                e_ratio: 1.0,
+                                z_ratio: None,
+                            })
+                        })
+                        .collect();
+                    loop_xy = emit_vertices
+                        .iter()
+                        .map(|v| (v.point.x, v.point.y))
+                        .collect();
+                }
+
+                let mut suppress_retract_wipe = false;
+
+                // Canonical `GCode::extrude_loop` `wipe_before_external_loop`
+                // zero-extrusion inward lead-in before the loop's first move.
+                if seam_transforms_active
+                    && seam_cfg.wipe_before_external_loop
+                    && matches!(role, ExtrusionRole::OuterWall)
+                    && !base_loop_points.is_empty()
+                    && !emit_vertices.is_empty()
+                {
+                    let region_polylines = region_perimeters_by_region
+                        .get(&entity.region_key.region_id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    if region_polylines.len() > 1 {
+                        let width_front = f64::from(base_loop_points[0].width);
+                        if let Some((pt_x, pt_y)) = crate::scarf::wipe_before_external_loop_point(
+                            &base_loop_points,
+                            width_front,
+                            nozzle_diameter_mm,
+                            region_polylines,
+                        ) {
+                            let active_tool = state.current_tool;
+                            let tool_filament_flow_ratio =
+                                match tool_filament_flow_cache.get(&active_tool) {
+                                    Some(value) => *value,
+                                    None => {
+                                        let value = flow_ratios
+                                            .filament_flow_ratio_for_tool(
+                                                self.tool_configs.get(&active_tool),
+                                            )
+                                            .map_err(GCodeEmitError::Config)?;
+                                        tool_filament_flow_cache.insert(active_tool, value);
+                                        value
+                                    }
+                                };
+                            let lead_flow = flow_ratios.effective_flow_factor(
+                                f64::from(base_loop_points[0].flow_factor),
+                                role,
+                                tool_filament_flow_ratio,
+                                base_loop_points[0].overhang_quartile.is_some(),
+                                layer.global_layer_index == 0,
+                                0.0,
+                            ) as f32;
+                            let feedrate = self.resolve_extrusion_feedrate(
+                                role,
+                                active_tool,
+                                layer.global_layer_index,
+                                entity.path.speed_factor,
+                                base_loop_points[0].width,
+                                height_delta,
+                                lead_flow,
+                                None,
+                            )?;
+                            let (offset_x, offset_y) = self.extruder_offset_for_tool(active_tool);
+                            commands.push(GCodeCommand::Move {
+                                x: Some(pt_x as f32 - offset_x),
+                                y: Some(pt_y as f32 - offset_y),
+                                z: Some(layer_z + z_offset),
+                                e: None,
+                                f: Some(feedrate),
+                                role: role.clone(),
+                            });
+                            last_unshifted_xy = Some((pt_x as f32, pt_y as f32));
+                        }
+                    }
+                }
+
+                // Emit Move commands for each planned vertex.
+                let mut prev_point: Option<slicer_ir::Point3WithWidth> = None;
                 let mut verbose_comment_emitted = false;
-                for &original_index in &kept_indices_buf {
+                for vertex in &emit_vertices {
+                    let original_index = vertex.original_index;
                     for point_annotation in point_annotations {
                         let point_index = i64::from(point_annotation.point_index);
                         if point_index > previous_kept_index && point_index <= original_index as i64
@@ -3928,7 +4158,7 @@ impl DefaultGCodeEmitter {
                             }
                         }
                     }
-                    let point = &points[original_index];
+                    let point = &vertex.point;
                     // Calculate extrusion (E) based on travel distance and width
                     let active_tool = state.current_tool;
                     if active_tool != filament_area_tool {
@@ -3936,19 +4166,26 @@ impl DefaultGCodeEmitter {
                         filament_area_tool = active_tool;
                     }
                     let (distance, has_previous_point) = if let Some(prev) = prev_point {
-                        // Calculate 3D distance
                         let dx = point.x - prev.x;
                         let dy = point.y - prev.y;
-                        let dz = point.z - prev.z;
-                        ((dx * dx + dy * dy + dz * dz).sqrt(), true)
+                        if vertex.sloped {
+                            // Canonical sloped `_extrude` measures `d_xy` in 2D
+                            // XY (the Polyline3 ramp carries no Z), so the
+                            // Z-ramp length never double-counts into E.
+                            ((dx * dx + dy * dy).sqrt(), true)
+                        } else {
+                            // Calculate 3D distance
+                            let dz = point.z - prev.z;
+                            ((dx * dx + dy * dy + dz * dz).sqrt(), true)
+                        }
                     } else {
                         (0.0, false)
                     };
                     // Effective flow factor: the per-point `flow_factor`
                     // multiplied by the canonical `GCode::_extrude` role ratio
-                    // chain (print × filament × role × first-layer) and the
-                    // SAFC segment compensation. Locked paths keep the
-                    // producer's `flow_factor` untouched.
+                    // chain (print × filament × role × first-layer), the SAFC
+                    // segment compensation, and the sloped scarf flow branch.
+                    // Locked paths keep the producer's `flow_factor` untouched.
                     let effective_flow_factor = if flow_ratios_bypassed {
                         point.flow_factor
                     } else {
@@ -3972,6 +4209,10 @@ impl DefaultGCodeEmitter {
                             point.overhang_quartile.is_some(),
                             layer.global_layer_index == 0,
                             f64::from(distance),
+                        ) * crate::scarf::sloped_flow_factor_multiplier(
+                            role,
+                            vertex.sloped,
+                            &seam_cfg,
                         );
                         if !effective.is_finite() {
                             return Err(GCodeEmitError::Emit(format!(
@@ -3980,14 +4221,20 @@ impl DefaultGCodeEmitter {
                         }
                         effective as f32
                     };
-                    let e_delta = if has_previous_point {
+                    let e_delta = if has_previous_point && !vertex.zero_e {
                         // Volumetric E: extruded volume (width × layer-height ×
                         // length) divided by the filament cross-section gives the
                         // filament length to feed. `effective_flow_factor` is the
                         // per-path modulation (1.0 normally; e.g. ~0.1 for ironing)
                         // combined with the flow-ratio and SAFC multipliers.
-                        // OrcaSlicer: GCode.cpp `_extrude` → Flow::mm3_per_mm.
-                        distance * point.width * height_delta * effective_flow_factor
+                        // Sloped ramps additionally scale E by the path's
+                        // interpolated `e_ratio`. OrcaSlicer: GCode.cpp
+                        // `_extrude` → Flow::mm3_per_mm.
+                        distance
+                            * point.width
+                            * height_delta
+                            * effective_flow_factor
+                            * (vertex.e_ratio as f32)
                             / filament_area
                     } else {
                         0.0 // First point, no extrusion
@@ -4013,10 +4260,17 @@ impl DefaultGCodeEmitter {
                     }
 
                     let (offset_x, offset_y) = self.extruder_offset_for_tool(active_tool);
+                    let z_value = if let Some(z_ratio) = vertex.z_ratio {
+                        let z_low = f64::from(layer_z - height_delta);
+                        let z_high = f64::from(layer_z);
+                        (z_low + (z_high - z_low) * z_ratio) as f32 + z_offset
+                    } else {
+                        point.z + z_offset
+                    };
                     commands.push(GCodeCommand::Move {
                         x: Some(point.x - offset_x),
                         y: Some(point.y - offset_y),
-                        z: Some(point.z + z_offset),
+                        z: Some(z_value),
                         // Emit E for any non-zero delta. Negative deltas (retracts) were
                         // previously dropped, which made wipe-tower's `generate_purge_paths`
                         // retract entity invisible in the live gcode stream.
@@ -4040,13 +4294,14 @@ impl DefaultGCodeEmitter {
                                 point.width,
                                 height_delta,
                                 effective_flow_factor,
+                                if vertex.sloped { Some(&seam_cfg) } else { None },
                             )?,
                         ),
                         role: role.clone(),
                     });
 
                     last_unshifted_xy = Some((point.x, point.y));
-                    prev_point = Some(point);
+                    prev_point = Some(*point);
                     previous_kept_index = original_index as i64;
                 }
 
@@ -4065,9 +4320,145 @@ impl DefaultGCodeEmitter {
                     }
                 }
 
+                // Post-loop wipes (canonical `GCode::extrude_loop`):
+                // `wipe_on_loops_destination` then `wipe_inward`
+                // (`offset_wipe_path_toward_support`) over the printed-prefix
+                // inner walls, followed by support-prefix recording.
+                if seam_transforms_active && !emit_vertices.is_empty() {
+                    let loop_xy_f64: Vec<(f64, f64)> = loop_xy
+                        .iter()
+                        .map(|&(x, y)| (f64::from(x), f64::from(y)))
+                        .collect();
+                    let area = crate::scarf::signed_area_2d(&base_loop_points);
+                    let is_ccw = area > 0.0;
+                    let is_hole = area < 0.0;
+                    let active_tool = state.current_tool;
+                    let seam_end_f64 = *loop_xy_f64.last().expect("emit_vertices non-empty");
+                    let mut wipe_start = seam_end_f64;
+                    if seam_cfg.wipe_on_loops
+                        && matches!(role, ExtrusionRole::OuterWall)
+                        && self.resolved_config.wall_loops > 1
+                        && loop_xy_f64.len() >= 2
+                    {
+                        if let Some(destination) = crate::scarf::wipe_on_loops_destination(
+                            &loop_xy_f64,
+                            nozzle_diameter_mm,
+                            is_ccw,
+                            is_hole,
+                        ) {
+                            let (offset_x, offset_y) = self.extruder_offset_for_tool(active_tool);
+                            commands.push(GCodeCommand::Move {
+                                x: Some(destination.0 as f32 - offset_x),
+                                y: Some(destination.1 as f32 - offset_y),
+                                z: None,
+                                e: None,
+                                f: Some(self.effective_wipe_speed_mm_s(role) * 60.0),
+                                role: role.clone(),
+                            });
+                            last_unshifted_xy = Some((destination.0 as f32, destination.1 as f32));
+                            wipe_start = destination;
+                            suppress_retract_wipe = true;
+                        }
+                    }
+                    if seam_cfg.wipe_inward
+                        && seam_cfg.wipe_inward_distance.value > 0.0
+                        && matches!(role, ExtrusionRole::OuterWall)
+                        && self.wipe_for_tool(active_tool)
+                        && loop_xy_f64.len() >= 2
+                    {
+                        let wipe_distance = self.wipe_distance_for_tool(active_tool).max(0.0);
+                        if wipe_distance > 0.0 {
+                            if let Some(support) =
+                                wipe_support_by_region.get(&entity.region_key.region_id)
+                            {
+                                if !support.inner_lines.is_empty() {
+                                    let actual_width = base_loop_points
+                                        .first()
+                                        .map_or(0.0, |point| f64::from(point.width));
+                                    if actual_width > 0.0 {
+                                        let requested = if seam_cfg.wipe_inward_distance.is_percent
+                                        {
+                                            seam_cfg.wipe_inward_distance.value / 100.0
+                                                * actual_width
+                                        } else {
+                                            seam_cfg.wipe_inward_distance.value
+                                        };
+                                        let offset_dist = requested.min(actual_width);
+                                        if offset_dist > 1e-6 {
+                                            let seam_start = loop_xy_f64[0];
+                                            let dir = crate::scarf::wipe_offset_direction(
+                                                is_ccw, is_hole,
+                                            );
+                                            let max_support_distance =
+                                                nozzle_diameter_mm.max(actual_width);
+                                            if let Some(wipe_points) =
+                                                crate::scarf::offset_wipe_path_toward_support(
+                                                    &loop_xy_f64,
+                                                    seam_start,
+                                                    seam_end_f64,
+                                                    wipe_start,
+                                                    dir,
+                                                    offset_dist,
+                                                    f64::from(wipe_distance),
+                                                    support,
+                                                    max_support_distance,
+                                                )
+                                            {
+                                                let (offset_x, offset_y) =
+                                                    self.extruder_offset_for_tool(active_tool);
+                                                let feedrate =
+                                                    self.effective_wipe_speed_mm_s(role) * 60.0;
+                                                let mut last_pt = wipe_start;
+                                                for destination in wipe_points {
+                                                    commands.push(GCodeCommand::Move {
+                                                        x: Some(destination.0 as f32 - offset_x),
+                                                        y: Some(destination.1 as f32 - offset_y),
+                                                        z: None,
+                                                        e: None,
+                                                        f: Some(feedrate),
+                                                        role: ExtrusionRole::Custom(
+                                                            "Wipe".to_string(),
+                                                        ),
+                                                    });
+                                                    last_pt = destination;
+                                                }
+                                                last_unshifted_xy =
+                                                    Some((last_pt.0 as f32, last_pt.1 as f32));
+                                                suppress_retract_wipe = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if suppress_retract_wipe {
+                        last_extrusion_path.clear();
+                    }
+                    if matches!(
+                        role,
+                        ExtrusionRole::OuterWall
+                            | ExtrusionRole::InnerWall
+                            | ExtrusionRole::ThinWall
+                    ) {
+                        wipe_support_by_region
+                            .entry(entity.region_key.region_id)
+                            .or_default()
+                            .append(points, role);
+                    }
+                }
+
                 // Remember this entity's emitted extrusion polyline as the
                 // layer's wipe retrace source (`Wipe::path`).
-                if kept_indices_buf.len() >= 2
+                if seam_transforms_active {
+                    if !suppress_retract_wipe
+                        && loop_xy.len() >= 2
+                        && !matches!(role, ExtrusionRole::Custom(name) if name == "Travel")
+                    {
+                        last_extrusion_path.clear();
+                        last_extrusion_path.extend(loop_xy.iter().copied());
+                    }
+                } else if kept_indices_buf.len() >= 2
                     && !matches!(role, ExtrusionRole::Custom(name) if name == "Travel")
                 {
                     last_extrusion_path.clear();
@@ -4149,7 +4540,8 @@ impl DefaultGCodeEmitter {
                             let mode = self.effective_retract_mode(r.mode);
                             let path_len = polyline_xy_length(&last_extrusion_path);
                             let wipe_path_len = path_len.min(wipe_distance);
-                            let retrace = if wipe_enabled
+                            let retrace = if !suppress_retract_wipe
+                                && wipe_enabled
                                 && wipe_distance > 0.0
                                 && last_extrusion_path.len() >= 2
                                 && wipe_path_len > WIPE_EPSILON

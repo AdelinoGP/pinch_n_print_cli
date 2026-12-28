@@ -2167,7 +2167,13 @@ fn parse_config_field_entry(
     // schema shape (S9). A non-host key still requires a well-formed default.
     let host_owned = slicer_ir::resolved_config::ResolvedConfig::host_config_keys()
         .iter()
-        .any(|row| row.key == field_key && row.field_type == field_type);
+        .any(|row| row.key == field_key && row.field_type == field_type)
+        || slicer_ir::resolved_config::HOST_RUNTIME_KEYS
+            .iter()
+            .any(|row| row.key == field_key && row.field_type == field_type)
+        || slicer_ir::feedrate::SPEED_KEYS
+            .iter()
+            .any(|(key, _)| *key == field_key);
     // Retain the parsed percent default on the entry (packet 185 / DEV-100)
     // instead of discarding it, so the resolver can thread the
     // `Percent` / `FloatOrPercent` variant into `ResolvedConfig.extensions`.

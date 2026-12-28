@@ -245,6 +245,14 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
 /// narrower scopes and `tool`.
 const AC1_MODEL_ROTATION: &[&str] = &["model_rotation_deg"];
 
+/// Packet `orca-feature-gaps_31`: `seam_gap` is a canonical
+/// `PrintRegionConfig` key (object/region/layer statable) that is denied at
+/// both `extruder` and `tool` scopes. ADR-0075's whole-print denial rule
+/// requires `extruder` alongside `tool`, matching the `concentric-infill`
+/// module declaration's `denied_scopes = ["extruder", "tool"]`.
+const AC1_EXTRUDER_AND_TOOL_DENIED: &[&str] = &["seam_gap"];
+const EXTRUDER_AND_TOOL_DENIED_SCOPES: &[&str] = &["extruder", "tool"];
+
 /// The policy AC-1 authors for `key`, in canonical scope order.
 fn ac1_policy(key: &str) -> &'static [&'static str] {
     if AC1_WHOLE_PRINT_ONLY.contains(&key) {
@@ -253,6 +261,8 @@ fn ac1_policy(key: &str) -> &'static [&'static str] {
         TOOL_CAPABLE_SCOPES
     } else if AC1_MODEL_ROTATION.contains(&key) {
         MODEL_ROTATION_DENIED_SCOPES
+    } else if AC1_EXTRUDER_AND_TOOL_DENIED.contains(&key) {
+        EXTRUDER_AND_TOOL_DENIED_SCOPES
     } else {
         panic!("AC-1 oracle has no roster entry for {key}");
     }
@@ -361,6 +371,19 @@ fn assert_host_denial_roster_is_exact() {
         );
     }
 
+    // Packet orca-feature-gaps_31: the canonical PrintRegionConfig seam_gap
+    // key denies extruder and tool while keeping object/region/layer statable.
+    for key in AC1_EXTRUDER_AND_TOOL_DENIED {
+        let policy = policies
+            .get(*key)
+            .unwrap_or_else(|| panic!("AC-1 seam_gap key {key} is not declared"));
+        assert_eq!(
+            policy.as_slice(),
+            EXTRUDER_AND_TOOL_DENIED_SCOPES,
+            "{key} must deny extruder/tool in order and keep object scopes statable"
+        );
+    }
+
     // No spurious denials: a host key outside AC-1's roster (and outside the
     // 27 speed keys, which the feedrate table pins) is not denied.
     for (key, policy) in &policies {
@@ -372,7 +395,8 @@ fn assert_host_denial_roster_is_exact() {
             is_speed_key
                 || AC1_WHOLE_PRINT_ONLY.contains(&key.as_str())
                 || AC1_TOOL_CAPABLE.contains(&key.as_str())
-                || AC1_MODEL_ROTATION.contains(&key.as_str()),
+                || AC1_MODEL_ROTATION.contains(&key.as_str())
+                || AC1_EXTRUDER_AND_TOOL_DENIED.contains(&key.as_str()),
             "{key} carries authored denials but is absent from AC-1's roster"
         );
     }
@@ -455,7 +479,11 @@ fn authored_denial_roster_is_exact_across_all_declarers() {
         let document: toml::Value = toml::from_str(&text)
             .unwrap_or_else(|error| panic!("{} is not valid TOML: {error}", path.display()));
 
-        for key in AC1_WHOLE_PRINT_ONLY.iter().chain(AC1_TOOL_CAPABLE.iter()) {
+        for key in AC1_WHOLE_PRINT_ONLY
+            .iter()
+            .chain(AC1_TOOL_CAPABLE.iter())
+            .chain(AC1_EXTRUDER_AND_TOOL_DENIED.iter())
+        {
             let declared = document
                 .get("config")
                 .and_then(|config| config.get("schema"))
