@@ -2158,6 +2158,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "infill-gap-fill"
+version = "0.1.0"
+dependencies = [
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "infill-linker"
 version = "0.1.0"
 dependencies = [
@@ -4311,6 +4322,7 @@ dependencies = [
  "fuzzy-skin",
  "gyroid-infill",
  "hilbert-curve-infill",
+ "infill-gap-fill",
  "infill-linker",
  "lateral-honeycomb-infill",
  "lateral-lattice-infill",
@@ -4418,6 +4430,7 @@ dependencies = [
  "fuzzy-skin",
  "gyroid-infill",
  "hilbert-curve-infill",
+ "infill-gap-fill",
  "infill-linker",
  "lateral-honeycomb-infill",
  "lateral-lattice-infill",

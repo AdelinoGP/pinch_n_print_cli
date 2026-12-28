@@ -52,6 +52,7 @@ integrated-lateral-lattice-infill = ["slicer-integrated-modules/lateral-lattice-
 integrated-lateral-honeycomb-infill = ["slicer-integrated-modules/lateral-honeycomb-infill"]
 integrated-locked-zag-infill = ["slicer-integrated-modules/locked-zag-infill"]
 integrated-infill-linker = ["slicer-integrated-modules/infill-linker"]
+integrated-infill-gap-fill = ["slicer-integrated-modules/infill-gap-fill"]
 integrated-layer-planner-default = ["slicer-integrated-modules/layer-planner-default"]
 integrated-lightning-infill = ["slicer-integrated-modules/lightning-infill"]
 integrated-machine-gcode-emit = ["slicer-integrated-modules/machine-gcode-emit"]

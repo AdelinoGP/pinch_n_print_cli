@@ -29,6 +29,7 @@ lateral-lattice-infill = { path = "../../modules/core-modules/lateral-lattice-in
 lateral-honeycomb-infill = { path = "../../modules/core-modules/lateral-honeycomb-infill", optional = true }
 locked-zag-infill = { path = "../../modules/core-modules/locked-zag-infill", optional = true }
 infill-linker = { path = "../../modules/core-modules/infill-linker", optional = true }
+infill-gap-fill = { path = "../../modules/core-modules/infill-gap-fill", optional = true }
 layer-planner-default = { path = "../../modules/core-modules/layer-planner-default", optional = true }
 lightning-infill = { path = "../../modules/core-modules/lightning-infill", optional = true }
 overhang-classifier-default = { path = "../../modules/core-modules/overhang-classifier-default", optional = true }
@@ -69,6 +70,7 @@ integrated-all = [
     "fuzzy-skin",
     "gyroid-infill",
     "infill-linker",
+    "infill-gap-fill",
     "lateral-honeycomb-infill",
     "lateral-lattice-infill",
     "layer-planner-default",
@@ -124,6 +126,7 @@ lateral-lattice-infill = ["dep:lateral-lattice-infill"]
 lateral-honeycomb-infill = ["dep:lateral-honeycomb-infill"]
 locked-zag-infill = ["dep:locked-zag-infill"]
 infill-linker = ["dep:infill-linker"]
+infill-gap-fill = ["dep:infill-gap-fill"]
 layer-planner-default = ["dep:layer-planner-default"]
 lightning-infill = ["dep:lightning-infill"]
 overhang-classifier-default = ["dep:overhang-classifier-default"]

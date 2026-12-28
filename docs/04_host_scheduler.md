@@ -338,17 +338,24 @@ DAG edge moves.
 families:
 
 1. **`EdgeReason::IrWriteRead`** — a module's declared write path is read by a
-   same-stage peer. The four shared-path stages (`PrePass::SliceTransform`,
-   `PrePass::SlicePostProcess`, `PostPass::GCodePostProcess`,
+   same-stage peer. The shared-path stages (`PrePass::SliceTransform`,
+   `PrePass::SlicePostProcess`, `Layer::SupportPostProcess`,
+   `Layer::InfillPostProcess`, `PostPass::GCodePostProcess`,
    `PostPass::TextPostProcess`) are recognized by `stage_allows_shared_path_chain`
    and handled by `shared_path_chain_emits`
    (`crates/slicer-scheduler/src/dag.rs`) instead of the ordinary
-   per-direction edge: the two PrePass slice-mutator stages emit **no**
+   per-direction edge: the soft-ordered mutator stages
+   (`PrePass::SliceTransform`, `PrePass::SlicePostProcess`,
+   `Layer::SupportPostProcess`, `Layer::InfillPostProcess`) emit **no**
    synthetic edge between a mutual read-modify-write pair (soft ordering plus
    the priority tie-break own the order, so a transitive `after`/`before`
    chain with inverted priorities cannot deadlock), while the two PostPass
    filter stages keep one directed chain edge (core module first, then lexical
-   by module id).
+   by module id). `Layer::InfillPostProcess` joined the soft-ordered list in
+   packet 63: `com.core.infill-linker` and `com.core.infill-gap-fill` both
+   read and write `InfillIR`, and `infill-gap-fill`'s
+   `compatibility.after = ["com.core.infill-linker"]` supplies the one ordering
+   edge (ADR-0077 §Amendment).
 2. **`EdgeReason::ExplicitRequires`** — the consumer manifest lists the
    producer in `[compatibility].requires`.
 3. **`EdgeReason::SoftOrdering { declaration }`** — `[compatibility].after`

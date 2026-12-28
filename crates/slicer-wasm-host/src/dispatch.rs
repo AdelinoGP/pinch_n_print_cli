@@ -803,7 +803,7 @@ impl WasmRuntimeDispatcher {
                 let region_handles = if transport.models.is_empty() {
                     push_perimeter_regions(&mut store, transport, None, layer_index)
                 } else {
-                    push_infill_postprocess_regions(&mut store, transport)
+                    push_infill_postprocess_regions(&mut store, transport, layer_z)
                 }
                 .map_err(mk_ctx_err)?;
                 let prior_infill = infill_ir
@@ -1242,7 +1242,7 @@ impl WasmRuntimeDispatcher {
                 let region_handles = if transport.models.is_empty() {
                     push_perimeter_regions(&mut store, transport, None, layer_index)
                 } else {
-                    push_infill_postprocess_regions(&mut store, transport)
+                    push_infill_postprocess_regions(&mut store, transport, layer_z)
                 }
                 .map_err(mk_ctx_err)?;
                 let output = store
@@ -2827,6 +2827,7 @@ pub(crate) fn resolve_region_tool_index_with_selection(
 fn push_infill_postprocess_regions<T: LayerCallState>(
     store: &mut LayerCallStore<'_, T>,
     transport: &crate::marshal::transport::LayerTransport<'_>,
+    layer_z: f32,
 ) -> Result<Vec<Resource<host::PerimeterRegionData>>, wasmtime::Error> {
     let mut handles = Vec::with_capacity(transport.models.len());
     for view in &transport.models {
@@ -2846,6 +2847,10 @@ fn push_infill_postprocess_regions<T: LayerCallState>(
                 internal_solid_fill: Vec::new(),
                 bridge_areas: Vec::new(),
                 raft_fill: Vec::new(),
+                z: 0.0,
+                effective_layer_height: 0.0,
+                top_shell_index: None,
+                bottom_shell_index: None,
                 tool_index: 0,
                 wall_source_region_id: None,
                 variant_chain: Vec::new(),
@@ -2871,6 +2876,13 @@ fn push_infill_postprocess_regions<T: LayerCallState>(
             crate::marshal::ir_to_wit_expolygons(&region.internal_solid_fill);
         data.bridge_areas = crate::marshal::ir_to_wit_expolygons(&region.bridge_areas);
         data.raft_fill = crate::marshal::ir_to_wit_expolygons(&region.raft_fill);
+        // SliceIR-sourced accessors (packet 63): `z` comes from the current
+        // layer (the same value `slice-region-view.z` receives), the other
+        // three from the matching `SlicedRegion` — `SlicedRegion` has no `z`.
+        data.z = layer_z;
+        data.effective_layer_height = region.effective_layer_height;
+        data.top_shell_index = region.top_shell_index;
+        data.bottom_shell_index = region.bottom_shell_index;
         data.tool_index = region
             .variant_chain
             .iter()

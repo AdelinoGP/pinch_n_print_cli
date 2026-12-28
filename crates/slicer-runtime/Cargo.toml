@@ -40,6 +40,7 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "fuzzy-skin",
     "gyroid-infill",
     "infill-linker",
+    "infill-gap-fill",
     "layer-planner-default",
     "lightning-infill",
     "machine-gcode-emit",
@@ -192,6 +193,9 @@ path = "../../modules/core-modules/lightning-infill"
 # linker PAIR, so `infill_partitioned_input_tdd.rs` drives both.
 [dev-dependencies.infill-linker]
 path = "../../modules/core-modules/infill-linker"
+
+[dev-dependencies.infill-gap-fill]
+path = "../../modules/core-modules/infill-gap-fill"
 
 [dev-dependencies.classic-perimeters]
 path = "../../modules/core-modules/classic-perimeters"

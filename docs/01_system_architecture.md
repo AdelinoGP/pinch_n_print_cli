@@ -558,7 +558,10 @@ Layer::Infill
 Layer::InfillPostProcess
   Input:  InfillIR
   Output: InfillIR (modified)
-  Modules: `com.core.infill-linker` (holds `claim:infill-link`).
+  Modules: `com.core.infill-linker` (holds `claim:infill-link`),
+           `com.core.infill-gap-fill` (holds `claim:infill-gap-fill`, ordered
+           after the linker by its `compatibility.after`; fill-side gap fill
+           over the linked solid fill, gated by `gap_fill_target`).
   Purpose: Non-planar sine-wave infill modulation.
            Infill-wall interlocking.
             Infill-linker connects raw sparse segments into linked polylines.
@@ -875,7 +878,7 @@ declares reads/writes that contradict this table, the manifest is incorrect.
 | `Layer::Perimeters`                      | `SliceIR`, `PaintRegionLayerView`                                  | `PerimeterIR` (`feature_flags`, seam candidates, boundary metadata) |
 | `Layer::PerimetersPostProcess`           | `PerimeterIR`                                                      | `PerimeterIR` (seam/geometry refinements)                           |
 | `Layer::Infill`                          | `SliceIR` (infill areas and context)                               | `InfillIR`                                                          |
-| `Layer::InfillPostProcess`               | `InfillIR`, `PerimeterIR` (partitioned per-role fill polygons), `RegionMapIR` | `InfillIR` (linked sparse polylines from `com.core.infill-linker`)   |
+| `Layer::InfillPostProcess`               | `InfillIR`, `PerimeterIR` (partitioned per-role fill polygons), `RegionMapIR` | `InfillIR` (linked sparse polylines from `com.core.infill-linker`; `com.core.infill-gap-fill` then re-emits them and appends fill-side `GapFill` chains) |
 | `Layer::Support`                         | `SliceIR`, `SurfaceClassificationIR`, `PaintRegionLayerView`, `SupportPlanIR` (optional, declared per module) | `SupportIR`                                                         |
 | `Layer::SupportPostProcess`              | `SupportIR`, `SupportPlanIR` (read-only structural view; declared by `support-linker`) | `SupportIR`                                                         |
 | `Layer::AnchoredEvents`                  | `LayerCollectionIR` anchored-event context                          | `LayerCollectionIR`                                                 |

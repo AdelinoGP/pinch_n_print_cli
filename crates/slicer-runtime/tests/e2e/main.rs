@@ -17,6 +17,7 @@ mod calicat_internal_bridge_gating_e2e_tdd;
 mod cube_4color_modifier_part_e2e_tdd;
 mod cube_painted_e2e_tdd;
 mod cube_painted_overrides_e2e_tdd;
+mod gap_fill_target_e2e_tdd;
 mod generic_module_lifecycle_e2e_tdd;
 mod imex_acceptance_tdd;
 mod infill_overlap_changes_gcode_tdd;

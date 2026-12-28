@@ -102,6 +102,7 @@ fn native_postprocess_projects_slice_partitions_and_donor_identity() {
                     polygons: vec![expoly(0, 0, 100, 100)],
                     sparse_infill_area: vec![expoly(10, 10, 90, 90)],
                     top_solid_fill: vec![expoly(20, 20, 80, 80)],
+                    internal_solid_fill: vec![expoly(25, 25, 75, 75)],
                     bridge_areas: vec![expoly(30, 30, 70, 70)],
                     raft_fill: vec![expoly(40, 40, 60, 60)],
                     ..Default::default()
@@ -176,6 +177,26 @@ fn native_postprocess_projects_slice_partitions_and_donor_identity() {
             "view {i} bridge_areas"
         );
         assert_eq!(got.raft_fill(), &want.raft_fill, "view {i} raft_fill");
+        // Packet 63 (AC-N3): the internal-solid bucket was empty on this leg
+        // before the `set_internal_solid_fill` call, and the four SliceIR
+        // accessors must mirror the slice region (`z` from `SliceIR.z`).
+        assert_eq!(
+            got.internal_solid_fill(),
+            &want.internal_solid_fill,
+            "view {i} internal_solid_fill"
+        );
+        assert_eq!(got.z(), fixture.slice.z, "view {i} z");
+        assert_eq!(
+            got.effective_layer_height(),
+            want.effective_layer_height,
+            "view {i} effective_layer_height"
+        );
+        assert_eq!(got.top_shell_index(), want.top_shell_index, "view {i} top");
+        assert_eq!(
+            got.bottom_shell_index(),
+            want.bottom_shell_index,
+            "view {i} bottom"
+        );
     }
     assert_eq!(native[0].wall_source_region_id(), None);
     assert_eq!(native[1].wall_source_region_id(), Some(&2));
@@ -231,6 +252,56 @@ fn native_postprocess_partition_makes_the_linker_verdict_reachable() {
         native[0].infill_areas().len(),
         1,
         "the union boundary still arrives from the donor"
+    );
+}
+
+/// AC-N3 (packet 63): the four SliceIR-sourced scalar accessors and the
+/// internal-solid bucket on the native leg, with the packet's fixture values
+/// (`SliceIR.z = 0.6`, `effective_layer_height = 0.3`, `top_shell_index =
+/// Some(3)`, `bottom_shell_index = Some(1)`).
+#[test]
+fn native_postprocess_populates_slice_scalar_accessors() {
+    let mut slice = SliceIR {
+        global_layer_index: 0,
+        z: 0.6,
+        ..Default::default()
+    };
+    slice.regions.push(SlicedRegion {
+        object_id: "obj-0".to_owned(),
+        region_id: 0,
+        polygons: vec![expoly(0, 0, 100, 100)],
+        effective_layer_height: 0.3,
+        top_shell_index: Some(3),
+        bottom_shell_index: Some(1),
+        internal_solid_fill: vec![expoly(10, 10, 90, 90)],
+        ..Default::default()
+    });
+    let perimeter = PerimeterIR {
+        global_layer_index: 0,
+        regions: vec![PerimeterRegion {
+            object_id: "obj-0".to_owned(),
+            region_id: 0,
+            infill_areas: vec![expoly(0, 0, 100, 100)],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let fixture = Fixture {
+        slice,
+        perimeter,
+        region_map: None,
+        config: Arc::new(ConfigView::from_map(HashMap::new())),
+    };
+    let native = native_views(&fixture, "Layer::InfillPostProcess");
+    assert_eq!(native.len(), 1);
+    assert_eq!(native[0].z(), 0.6, "z comes from the current SliceIR layer");
+    assert_eq!(native[0].effective_layer_height(), 0.3);
+    assert_eq!(native[0].top_shell_index(), Some(3));
+    assert_eq!(native[0].bottom_shell_index(), Some(1));
+    assert_eq!(
+        native[0].internal_solid_fill(),
+        &fixture.slice.regions[0].internal_solid_fill,
+        "the internal-solid bucket must reach the native view"
     );
 }
 
@@ -379,6 +450,12 @@ fn native_postprocess_without_slice_falls_back_to_perimeter_views() {
         views[0].sparse_infill_area().is_empty(),
         "the fallback keeps the legacy ADR-0028-empty defaults"
     );
+    // AC-N3 off-stage defaults: the four new accessors stay at `0.0` / `None`
+    // wherever there is no SliceIR to enrich from.
+    assert_eq!(views[0].z(), 0.0);
+    assert_eq!(views[0].effective_layer_height(), 0.0);
+    assert_eq!(views[0].top_shell_index(), None);
+    assert_eq!(views[0].bottom_shell_index(), None);
 }
 
 /// The ordered-entities snapshot (ticket 47, second projection): the two

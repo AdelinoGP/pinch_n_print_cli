@@ -169,7 +169,16 @@ fn observation_with_alias_owner(
         slice.regions[0].top_solid_fill = vec![polygon.clone()];
         slice.regions[0].bottom_solid_fill = vec![polygon.clone()];
         slice.regions[0].bridge_areas = vec![polygon.clone()];
-        slice.regions[0].raft_fill = vec![polygon];
+        slice.regions[0].raft_fill = vec![polygon.clone()];
+        // Packet 63 (AC-N3): the four SliceIR-sourced scalar accessors and the
+        // internal-solid bucket must reach both legs with non-default values.
+        slice.regions[0].effective_layer_height = 0.3;
+        slice.regions[0].top_shell_index = Some(3);
+        slice.regions[0].bottom_shell_index = Some(1);
+        slice.regions[0].internal_solid_fill = vec![polygon];
+        // `z` has no SlicedRegion field: it is the layer's SliceIR.z, matched
+        // against the GlobalLayer z below.
+        slice.z = 0.6;
         let chain = vec![
             ("material".into(), PaintValue::ToolIndex(3)),
             ("custom".into(), PaintValue::Custom("payload".into())),
@@ -333,7 +342,9 @@ fn observation_with_alias_owner(
         "Layer::PathOptimization"
     };
     let layer = GlobalLayer {
-        z: 0.2,
+        // Must mirror `slice.z`: the WASM leg threads the layer z in, the
+        // native leg reads `SliceIR.z`.
+        z: slice.z,
         ..Default::default()
     };
     // Commit exact authority for every model identity in the selection snapshot.
@@ -585,6 +596,13 @@ fn actual_sdk_infill_postprocess_guest_and_native_observe_donor_projection() {
             && wasm.contains("bridge=[ExPolygon")
             && wasm.contains("raft=[ExPolygon"),
         "nonempty partition payloads: {wasm}"
+    );
+    // AC-N3: the four SliceIR-sourced accessors and the internal-solid bucket
+    // are populated identically on both legs (`z` from SliceIR.z, the rest
+    // from the matching SlicedRegion), with the fixture's non-default values.
+    assert!(
+        wasm.contains("z=0.6 eh=0.3 tsi=Some(3) bsi=Some(1) isf=[ExPolygon"),
+        "slice-sourced accessors must carry the fixture values: {wasm}"
     );
     assert_eq!(native, wasm, "real SDK infill-postprocess transport parity");
 }

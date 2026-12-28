@@ -816,6 +816,19 @@ pub struct PerimeterRegionView {
     /// Raft-substrate fill polygons mirrored from the corresponding
     /// `SliceRegionView` (packet 240a).
     raft_fill: Vec<ExPolygon>,
+    /// Layer Z in millimetres for this region (the matching `SliceIR.z`). The
+    /// host threads the current layer's value in at dispatch; every other
+    /// stage leaves it at `0.0` (packet 63).
+    z: f32,
+    /// Canonical `flow.height()` for this region, mirrored from
+    /// `SliceRegionView.effective_layer_height` (packet 63).
+    effective_layer_height: f32,
+    /// Top shell depth for this region, mirrored from
+    /// `SliceRegionView.top_shell_index` (packet 63).
+    top_shell_index: Option<u8>,
+    /// Bottom shell depth for this region, mirrored from
+    /// `SliceRegionView.bottom_shell_index` (packet 63).
+    bottom_shell_index: Option<u8>,
     /// Host-computed tool index: variant-chain material tool →
     /// `RegionMapIR.extensions["extruder"]` → `DEFAULT_TOOL(0)`
     /// (ADR-0028 §Amendment 2026-07-01).
@@ -919,6 +932,30 @@ impl PerimeterRegionView {
         self.internal_solid_fill = internal_solid_fill;
     }
 
+    /// Override the layer Z (host-only, for testing).
+    #[doc(hidden)]
+    pub fn set_z(&mut self, z: f32) {
+        self.z = z;
+    }
+
+    /// Override the effective layer height (host-only, for testing).
+    #[doc(hidden)]
+    pub fn set_effective_layer_height(&mut self, effective_layer_height: f32) {
+        self.effective_layer_height = effective_layer_height;
+    }
+
+    /// Override the top shell index (host-only, for testing).
+    #[doc(hidden)]
+    pub fn set_top_shell_index(&mut self, top_shell_index: Option<u8>) {
+        self.top_shell_index = top_shell_index;
+    }
+
+    /// Override the bottom shell index (host-only, for testing).
+    #[doc(hidden)]
+    pub fn set_bottom_shell_index(&mut self, bottom_shell_index: Option<u8>) {
+        self.bottom_shell_index = bottom_shell_index;
+    }
+
     /// Override the tool index (host-only, for testing).
     #[doc(hidden)]
     pub fn set_tool_index(&mut self, tool_index: u32) {
@@ -993,6 +1030,29 @@ impl PerimeterRegionView {
     /// bridge region).
     pub fn bridge_areas(&self) -> &[ExPolygon] {
         &self.bridge_areas
+    }
+
+    /// Returns this region's layer Z in millimetres (the matching
+    /// `SliceIR.z`), or `0.0` on stages that do not populate it.
+    pub fn z(&self) -> f32 {
+        self.z
+    }
+
+    /// Returns this region's canonical `flow.height()`, or `0.0` on stages
+    /// that do not populate it.
+    pub fn effective_layer_height(&self) -> f32 {
+        self.effective_layer_height
+    }
+
+    /// Returns this region's top shell depth (`None` outside any top shell).
+    pub fn top_shell_index(&self) -> Option<u8> {
+        self.top_shell_index
+    }
+
+    /// Returns this region's bottom shell depth (`None` outside any bottom
+    /// shell).
+    pub fn bottom_shell_index(&self) -> Option<u8> {
+        self.bottom_shell_index
     }
 
     /// Returns the host-computed tool index for this region.

@@ -711,6 +711,17 @@ Notable records/methods worth surfacing (not obvious from the resource names):
   `slice-region-view`; guests forward it through `begin_region`. The
   `prior-infill-region` record carries `variant-chain` as a field so the
   infill linker can re-attribute its re-emitted paths to the source variant.
+- `perimeter-region-view` also exposes `z: func() -> f32`,
+  `effective-layer-height: func() -> f32`, `top-shell-index: func() -> option<u8>`
+  and `bottom-shell-index: func() -> option<u8>` (packet 63), each mirroring the
+  matching `slice-region-view` accessor. The host fills them at the
+  `Layer::InfillPostProcess` enrichment points — `z` from the current layer's
+  `SliceIR.z` (a `SlicedRegion` carries no `z`), the other three from the
+  matching `SlicedRegion` — and every other stage leaves them at `0.0` /
+  `None`. `infill-gap-fill` is the concrete consumer: `z` stamps the appended
+  paths, `effective-layer-height` is canonical `Flow::height()` for the band and
+  width conversions, and the shell indices distinguish `stTop` / `stBottom`
+  from `stInternalSolid`.
 - `slice-region-view` and `perimeter-region-view` both expose
   `raft-fill: func() -> list<ex-polygon>` (packet 240a), mirroring
   `SlicedRegion.raft_fill`. The `raft-default` module writes raft polygons through
@@ -1375,6 +1386,7 @@ requires = []                     # claim slots that MUST be held by another mod
 | Claim ID                 | Kind     | Dedup          | Owner                                                                    |
 |--------------------------|----------|----------------|--------------------------------------------------------------------------|
 | `claim:infill-link`      | non-fill | first-winner   | `infill-linker` (`Layer::InfillPostProcess`, packet 130; ADR-0025)       |
+| `claim:infill-gap-fill`  | non-fill | first-winner   | `infill-gap-fill` (`Layer::InfillPostProcess`, packet 63; ADR-0028 §Amendment) |
 | `claim:support-link`     | non-fill | first-winner   | `support-linker` (`Layer::SupportPostProcess`, packet orca-feature-gaps_61; ADR-0025) |
 
 ### Support-family claims (Normative — packet 220)
