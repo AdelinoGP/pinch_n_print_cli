@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_72_fast-purge-prime-volume-mode
-status: draft
+status: implemented
 ---
 
 # Fast-purge and `prime_volume_mode` control
@@ -217,3 +217,80 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log` (AGENTS.
 
 - `docs/15_config_keys_reference.md`: regenerate via `cargo xtask gen-config-docs` (adds `prime_volume_mode`, `flush_multiplier_fast`, and `filament_flush_temp_fast` under their owners). Check: `cargo xtask gen-config-docs --check && rg -q 'prime_volume_mode' docs/15_config_keys_reference.md && rg -q 'flush_multiplier_fast' docs/15_config_keys_reference.md && rg -q 'filament_flush_temp_fast' docs/15_config_keys_reference.md`.
 - `docs/DEVIATION_LOG.md`: append rows for the recorded divergences above at closure (re-derive next free `DEV-###` IDs via `rg -o '^\| DEV-[0-9]{3}' docs/DEVIATION_LOG.md | sort -u | tail -1`).
+
+## Implementation closure record (2026-12-28)
+
+Implemented on branch `pkt/72-fast-purge-prime-volume-mode` off `master`.
+
+### Files changed
+
+- `modules/core-modules/wipe-tower/wipe-tower.toml`: declared `prime_volume_mode` (`enum` `["Default", "Saving", "Fast"]`, default `"Default"`, `vector_scope = "none"`, `config_block = false`, `advanced = true`, `WHOLE_PRINT_ONLY`) and `flush_multiplier_fast` (`float`, default `1.2`, `min = 0.0`, `vector_scope = "extruder"`, `config_block = false`, denied scopes `["object", "layer_range", "modifier", "paint_semantic", "tool"]`).
+- `modules/core-modules/wipe-tower/src/lib.rs`: added `PrimeVolumeMode`, `DEFAULT_FLUSH_MULTIPLIER_FAST = 1.2`, `SAVING_PRIME_VOLUME_MM3 = 15.0`; reads `prime_volume_mode` (fatal error naming the key on unknown/wrong-typed values) and per-extruder `flush_multiplier_fast` in `WipeTower::from_config`; `purge_volume_for` now selects `Saving` prime fallback `15.0`, `Fast` matrix multiplier via `extruder_for_tool(to_tool)` (falling back to first entry then `1.2`), and leaves `flush_multiplier`, `grab_length` subtraction, flush-into absorption, and `minimal_purge` floor unchanged.
+- `modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml`: co-declared `prime_volume_mode` identically and declared `filament_flush_temp_fast` (`int`, default `0`, min `0`, max `1500`, `vector_scope = "tool"`, `config_block = false`, `TOOL_CAPABLE`).
+- `modules/core-modules/machine-gcode-emit/src/lib.rs`: added `filament_flush_temp_fast` to `TOOL_VECTOR_KEYS`; `build_vector_lookup` now builds derived `flush_temperatures` over `0..tool_count().max(1)`, reading `filament_flush_temp` or `filament_flush_temp_fast` when `prime_volume_mode == "Fast"` with per-tool `0` -> `nozzle_temperature_range_high(t)` fallback; raw `[filament_flush_temp]` and its existing zero fallback are unchanged, and raw `[filament_flush_temp_fast]` / `[i]` resolve through the vector sweep.
+- Tests: new `modules/core-modules/wipe-tower/tests/fast_purge_config_schema_tdd.rs` and `modules/core-modules/machine-gcode-emit/tests/fast_purge_config_schema_tdd.rs`; extended `modules/core-modules/wipe-tower/tests/wipe_tower_tdd.rs` (AC-2/3/4/N2/N3), `modules/core-modules/machine-gcode-emit/tests/machine_gcode_emit_tdd.rs` (AC-5/N3 + raw fast placeholders), `crates/slicer-config/tests/registry_assembly_tdd.rs::fast_purge_keys_reconcile` (AC-1), `crates/slicer-scheduler/tests/integration/config_bounds_enforcement_tdd.rs::p95_fast_purge_bounds` (AC-N1), and `crates/slicer-runtime/tests/integration/machine_start_end_gcode_emission_tdd.rs::fast_purge_keys_omitted_from_config_block` (AC-6).
+- `docs/15_config_keys_reference.md`: regenerated (`563 module keys, 125 host keys, 32 Orca deviation(s)`).
+- `docs/DEVIATION_LOG.md`: appended `DEV-230`..`DEV-233` for the four recorded divergences (IDs re-derived at write time as next free after `DEV-229`).
+- Guest WASM rebuilt for `wipe-tower` and `machine-gcode-emit` (all stale guests rebuilt after lockfile sync).
+
+### Implementation notes
+
+- **`flush_multiplier_fast` tool-scope denial (AC-N1 vs AC-1 shorthand):** `wipe-tower.toml` denies `["object", "layer_range", "modifier", "paint_semantic", "tool"]` for `flush_multiplier_fast` (extruder/global only), adding `"tool"` to the spec's four-scope `EXTRUDER_CAPABLE` shorthand so AC-N1's `tool_config:0:flush_multiplier_fast` rejection holds. Recorded as `DEV-232`.
+- **Default byte-identity:** all three keys use `config_block = false` (`omit_from_config_block = true`); `run_slice` AC-6 verifies they are absent from `CONFIG_BLOCK` and `prime_volume_mode = "Default"` output is byte-identical to an explicit-default slice.
+- **Guest parity:** `integrated_parity_wipe_tower_tdd` and `integrated_parity_machine_gcode_emit_tdd` pass after rebuilding the in-tree guests.
+
+### Verification results (closing tree)
+
+- `cargo xtask gen-config-docs` and `cargo xtask gen-config-docs --check` — exit 0 (`563 module keys, 125 host keys, 32 Orca deviation(s)`); `rg -q` checks for `prime_volume_mode`, `flush_multiplier_fast`, `filament_flush_temp_fast` all match.
+- `cargo xtask build-guests --sync-locks` — exit 0 (51 lockfiles synced, 27 root-workspace members skipped).
+- `cargo xtask build-guests` — exit 0 (68 guests built); `cargo xtask build-guests --check` — exit 0 (`EXIT_FRESH`).
+- `cargo build --workspace` — exit 0.
+- `cargo check --workspace --all-targets` — exit 0.
+- `cargo check --target wasm32-unknown-unknown -p pnp-wasm` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (`0 violation(s) in 0 file(s) (watchlist: 243 types)`).
+- `cargo xtask check-test-quality` — exit 0 (`0 finding(s) in 0 file(s) [enforce mode]`).
+- `cargo xtask check-fmt` — exit 0 (`84 package(s) clean`).
+- `cargo test -p wipe-tower` — 99 passed across 9 binaries (14 + 13 + 1 + 11 + 1 + 15 + 5 + 32 + 7), 0 failed.
+- `cargo test -p machine-gcode-emit` — 82 passed across 11 binaries (5 + 10 + 1 + 2 + 43 + 1 + 2 + 4 + 1 + 3 + 10), 0 failed.
+- `cargo test -p slicer-config --test registry_assembly_tdd -- fast_purge_keys_reconcile` — 1 passed, 0 failed.
+- `cargo test -p slicer-scheduler --test scheduler_integration -- config_bounds_enforcement_tdd::p95_fast_purge_bounds` — 1 passed (113 filtered), 0 failed.
+- `cargo test -p slicer-runtime --test integration -- machine_start_end_gcode_emission_tdd gcode_header_thumbnail_config_blocks_tdd` — 48 passed (368 filtered), 0 failed.
+- `cargo test -p slicer-runtime --test contract -- integrated_parity_wipe_tower_tdd integrated_parity_machine_gcode_emit_tdd` — 2 passed (327 filtered), 0 failed.
+- `cargo test -p slicer-runtime --test e2e -- slice_end_to_end_tdd` — 34 passed (170 filtered), 0 failed.
+- `cargo xtask check-deviations` — exit 0 (`105 open`); the generated `docs/07_implementation_status.md` refresh was reverted so this branch does not touch that file.
+
+### Rule 8 live differential against installed OrcaSlicer
+
+- **Installed binary:** `C:\Program Files\OrcaSlicer\orca-slicer.exe`; all G-code artifacts carry `; generated by OrcaSlicer 2.5.1` (2026-12-28).
+- **Oracle checkout:** `D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented`, HEAD `3e1daccd7c`.
+- **Presets:** `target/orca-vendor` materialized via `prepare_orca_vendor.ps1` (`BBL.json` version `02.08.00.16`). Scratch, uncommitted presets added under ignored `target/orca-vendor/BBL/` and registered in the target `BBL.json`: filaments `P72 A` / `P72 B` (`filament_flush_temp` 220/0, `filament_flush_temp_fast` 265/0, `nozzle_temperature_range_high` 240/250), `P72 Z A` / `P72 Z B` (fast flush temp 0/0, range high 240/250), dual scratch machine `P72 Dual 0.4 nozzle` (H2D-derived, `physical_extruder_map = ["0","1"]`, `printer_model = "P72 Dual"`) + `P72 Dual 0.20mm Standard`, and non-BBL Type2 machine `P72 Custom X1C 0.4 nozzle` + `P72 Custom 0.20mm Standard` (`printer_model = "P72 Custom"`).
+- **Model:** `target/scratch/orca-diff-69/d6_both_clean.3mf` (synthetic two-cube plate, model_settings extruders 1/2; cube A/B). For all runs the prime tower is `wipe_tower_x=30`, `wipe_tower_y=150`, `prime_tower_width=60`, `wipe_tower_wall_type=rectangle`; Orca uses `--arrange=0 --enable-prime-tower=1 --single-extruder-multi-material=0 --layer-change-gcode=G92 E0` and custom `--change-filament-gcode=CHANGE ; {flush_temperatures[0]} {flush_temperatures[1]} {filament_flush_temp[0]} {filament_flush_temp_fast[0]}`; port uses `target/debug/pnp_cli.exe slice --model <model> --module-dir modules/core-modules --no-default-module-paths --config <case>/config.json --output <case>/port.gcode --no-progress-events` with the equivalent `CHANGE ; [flush_temperatures[0]] [flush_temperatures[1]] [filament_flush_temp] [filament_flush_temp_fast]` template.
+- **Driver/evidence:** `target/scratch/orca-diff-72/run_diff72.py` and `target/scratch/orca-diff-72/final/results.json` (ignored under `target/`), with per-case `orca_<case>/plate_1.gcode` and `port_<case>/port.gcode`. Tower metrics are positive-E sums over the tower region `x 28..92, y 145..250` multiplied by filament cross-section 2.4053 mm² (mm³), plus max tower-region Y reached; Orca Type1 has a narrower classic tower than the port's 60 mm body, so absolute tower volumes differ while per-engine case deltas compare.
+- **Orca command shape:** `orca-slicer.exe --slice 0 --load-settings <machine>;<process> --load-filaments <P72 A;B or P72 Z A;B> --arrange 0 --outputdir <dir> --enable-prime-tower=1 --wipe-tower-x=30 --wipe-tower-y=150 --prime-tower-width=60 --wipe-tower-wall-type=rectangle --layer-change-gcode=G92 E0 --change-filament-gcode=<template> [--single-extruder-multi-material=0|1] [per-case overrides] <model>`.
+
+| Case | Overrides (both sides) | OrcaSlicer 2.5.1 measured | Port measured | Verdict |
+|---|---|---|---|---|
+| D1 Default | matrix `0,200,200,0`, `flush_multiplier=0.3`, mode `Default` | flush placeholders `220 250 220 265`; all 3 fast keys absent from `CONFIG_BLOCK`; `; flush_volumes_matrix = 0,60,60,0`; tower 2923.3 mm³, maxY 156.12 | placeholders `220 250 220 265`; all 3 fast keys absent from `CONFIG_BLOCK`; `; flush_volumes_matrix = 0,200,200,0` (raw, pre-dump scaling deferred); planned purge 60.0 mm³ (`13` rows, depth 7.8 mm); tower 7783.1 mm³, maxY 159.59 | Placeholder + CONFIG_BLOCK omission match; matrix dump and tower geometry diverge (`DEV-169` / Rule 9 append_full_config scaling) |
+| D2a Saving no matrix | `prime_volume=45`, matrix zero / absent | placeholders `220 250 220 265`; tower 2174.2 mm³ (vs 2923.3 Default) | placeholders `220 250 220 265`; planned purge 15.0 mm³ (`4` rows, depth 2.4 mm vs Default 45.0 / `10` rows / 6.0 mm); tower 3422.7 mm³ (vs 6329.6 Default) | Both engines lower prime purge to 15 mm³; placeholders unchanged |
+| D2b Saving matrix | matrix `0,200,200,0`, `flush_multiplier=0.3` | Type1 placeholders unchanged; tower 2174.2 mm³ (classic Type1 consumes `wipe_volume_ec = 15`); Type2 `SEMM=1` matrix run unchanged at 18321.7 mm³ (Default 18321.7 mm³) | placeholders unchanged; matrix path stays 60.0 mm³ / tower 7783.1 mm³ identical to D1 | Matrix `flush_multiplier` unchanged in both (Type2 matrix branch matches port); Type1 classic tower prime-15 delta is the recorded `DEV-230` single-channel divergence |
+| D3a Fast 1.2 | mode `Fast`, `flush_multiplier_fast=1.2` | placeholders `265 250 220 265`; `; flush_volumes_matrix = 0,240,240,0`; tower 2923.3 mm³ / maxY 156.12 unchanged | placeholders `265 250 220 265`; planned purge 240.0 mm³ (`51` rows, depth 30.6 mm); tower 15286.4 mm³, maxY 182.38 | CONFIG_BLOCK matrix scaling matches 200×1.2=240; port also applies it to tower geometry (AC-3); installed Type1 tower wipe geometry ignores `volume_to_purge` (classic `WipeTower::plan_toolchange` uses prime `wipe_volume`) — recorded observation |
+| D3b Fast 1.5 | mode `Fast`, `flush_multiplier_fast=1.5` | `; flush_volumes_matrix = 0,300,300,0`; tower unchanged 2923.3 mm³ | planned purge 300.0 mm³ (`63` rows, depth 37.8 mm); tower 18547.9 mm³, maxY 189.59 | Matrix 200×1.5=300 matches; port tower scales, Orca tower body unchanged as D3a |
+| D3c Fast no matrix | mode `Fast`, `prime_volume=45`, matrix zero / absent | placeholders `265 250 220 265`; tower 2923.3 mm³ unchanged | planned purge 45.0 mm³ unchanged; tower 6329.6 mm³ identical to D2a Default | Fast scales matrix entries only; prime fallback unchanged in both |
+| D4 dual 1.0,1.5 | dual machine / 2 extruders, `filament_map=1,2`, `flush_multiplier_fast=1.0,1.5` | `; flush_volumes_matrix = 0,200,200,0,0,300,300,0` (extruder 0 block ×1.0, extruder 1 block ×1.5); with `1.0,1.0` → `0,200,200,0,0,200,200,0`; single-extruder `1.5` → `0,300,300,0` | dual `filament_map=[1,2]` tool 1 → extruder 1 ×1.5: tower 18547.9 mm³ / maxY 189.59; `[1.0,1.0]` tower 12782.6 mm³ / maxY 176.99; single-extruder scalar 1.5 tower 18547.9 mm³; dual `filament_map=[1,1]` tower 12782.6 mm³ (extruder 0 ×1.0); AC-4 unit test 100→150 mm³ | Per-extruder indexing via `extruder_for_tool` matches Orca's extruder-block matrix scaling and port's live per-map tower delta |
+| D5 Fast flush temps | mode `Fast`, `filament_flush_temp_fast` 265/0 (A/B presets) | `265 250 220 265` (`[0]=265`, `[1]` 0→`nozzle_temperature_range_high[1]=250`, raw `filament_flush_temp[0]=220`, raw fast `265`) | `265 250 220 265` (tool 0 fast 265, tool 1 fast 0→250, raw flush temp 220, raw fast 265) at PrintStart / FilamentChange / PrintEnd | Match |
+| D6 Fast zero | mode `Fast`, `flush_multiplier_fast=0`, fast flush temps 0/0 (Z presets) | `; flush_volumes_matrix = 0,0,0,0`; placeholders `240 250 220 0` (zero fast temps fall back to range high, never 0); tower 2923.3 mm³ unchanged | planned purge 0.0 mm³ floored to 15.0 mm³ minimal (4 rows); placeholders `240 250 220 0`; tower 3422.7 mm³ identical to D2a Saving 15 mm³ floor | Zero fast multiplier floors at minimal purge; zero fast flush temps fall back to `nozzle_temperature_range_high`; placeholders match |
+
+Live observations beyond the recorded rows:
+
+- **Installed 2.5.1 fast-multiplier tower geometry:** both `Print.cpp::Print::_make_wipe_tower` Type1 (`volume_to_purge *= flush_multiplier_fast.get_at(extruder_id)`) and `GCode.cpp::GCode::append_full_config` (pre-dump matrix scaling) read `flush_multiplier_fast`, but classic Type1 `WipeTower::plan_toolchange` uses `wipe_volume_ec`/`wipe_volume_nc` (prime volume) for tower depth while the Type2 branch multiplies `wipe_volumes` by `flush_multiplier.get_at(0)` rather than `flush_multiplier_fast`. Consequently installed Orca's live tower volume did not change in Fast mode; its observable Fast matrix effect was the scaled `CONFIG_BLOCK` `flush_volumes_matrix` line, while the port applies the fast multiplier to tower purge volume per AC-3. Recorded as a Rule 9 follow-up candidate alongside `append_full_config` pre-dump matrix scaling.
+- **Default matrix dump:** even in Default, Orca dumps the matrix already multiplied by `flush_multiplier` (`0,60,60,0` vs raw `0,200,200,0`); port's `CONFIG_BLOCK` stays raw (out-of-scope `append_full_config` pre-dump scaling; Rule 9 candidate).
+- **`filament_flush_temp_fast` multi-nozzle indexing:** AC-5 live runs on two single-nozzle tools match (`265 250 220 265`); variant-slot indexing (`fi = get_filament_config_index(idx)`) remains deferred (`DEV-233`).
+
+### Rule 9 deferral candidates (returned unnumbered — orchestrator assigns IDs)
+
+1. Align existing `flush_multiplier` to `vector_scope = "extruder"` and support `E` blocks of `N*N` in `flush_volumes_matrix` (out-of-scope; `DEV-231`, draft returned with ticket 233).
+2. `ToolOrdering::reorder_extruders_for_minimum_flush_volume`, `PresetBundle::get_full_flush_matrix`, and `GCode::append_full_config` pre-dump `flush_volumes_matrix` scaling (observed live: Orca dumps `0,60,60,0` Default / `0,240,240,0` Fast vs port raw matrix).
+3. Dual-channel `wipe_volume_ec` / `wipe_volume_nc` + `volume_to_purge` tower planning (`WipeTower::plan_toolchange`) and `WipeTowerEstimate::estimate_wipe_tower_footprint` (covers `DEV-230` Saving single-channel divergence and the Type1 classic-tower `wipe_volume` vs `volume_to_purge` split).
+4. Multi-nozzle variant-slot indexing (`fi = get_filament_config_index(idx)`) for `filament_flush_temp_fast` (depends on ticket 235 / P97; `DEV-233`).
+5. Live tower geometry for `flush_multiplier_fast` beyond CONFIG_BLOCK scaling: installed Orca 2.5.1's Type2 `Print.cpp` branch uses `flush_multiplier.get_at(0)` rather than `flush_multiplier_fast` and classic Type1 ignores `volume_to_purge` for depth; reconcile port AC-3 tower scaling with the upstream Type1/Type2 fast-multiplier read sites once the Type1/Type2 selector packet lands.

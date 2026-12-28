@@ -1619,3 +1619,351 @@ fn extra_flow_scales_width_flow_pitch_and_halves_row_count() {
         "rows x width must be conserved: {span_100} vs {span_200}"
     );
 }
+
+// ── Packet 72: fast-purge / prime_volume_mode ───────────────────────────────
+
+fn mode_config(mode: &str, extras: &[(&str, ConfigValue)]) -> ConfigView {
+    let mut all = vec![("prime_volume_mode", ConfigValue::String(mode.to_string()))];
+    all.extend_from_slice(extras);
+    packet20_config(&all)
+}
+
+/// AC-2: `Saving` caps the prime-volume fallback at canonical `15.0` mm^3
+/// (`Print.cpp::Print::_make_wipe_tower` `pvmSaving`; also
+/// `GCode/WipeTowerEstimate.cpp::estimate_wipe_tower_footprint`), without
+/// changing the matrix `flush_multiplier` path.
+#[test]
+fn prime_volume_mode_saving_caps_prime_volume_and_keeps_matrix_multiplier() {
+    let layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+
+    // No matrix: hand arithmetic cross_section = 0.4 * 0.2 * 60 = 4.8,
+    //   Default 45 mm^3 -> trunc(45 / 4.8) + 1 = 10 rows * 0.6 = 6.0 mm
+    //   Saving  15 mm^3 -> trunc(15 / 4.8) + 1 = 4 rows * 0.6 = 2.4 mm
+    let default_cfg = mode_config("Default", &[("prime_volume", ConfigValue::Float(45.0))]);
+    let default_tower = WipeTower::from_config(&default_cfg).expect("default mode config");
+    assert_eq!(default_tower.purge_volume_for(0, 1), 45.0);
+    let default_plan = plan_for_layers(&default_tower, &layers);
+    assert!(
+        (default_plan.tool_change_depths[0][0] - 6.0).abs() < 1e-3,
+        "Default 45 mm^3 must plan 10 rows * 0.6 = 6.0 mm, got {:?}",
+        default_plan.tool_change_depths[0]
+    );
+
+    let saving_cfg = mode_config("Saving", &[("prime_volume", ConfigValue::Float(45.0))]);
+    let saving_tower = WipeTower::from_config(&saving_cfg).expect("saving mode config");
+    assert_eq!(saving_tower.purge_volume_for(0, 1), 15.0);
+    let saving_plan = plan_for_layers(&saving_tower, &layers);
+    assert!(
+        (saving_plan.tool_change_depths[0][0] - 2.4).abs() < 1e-3,
+        "Saving 15 mm^3 must plan 4 rows * 0.6 = 2.4 mm, got {:?}",
+        saving_plan.tool_change_depths[0]
+    );
+
+    // `filament_prime_volume` is overridden too: Saving ignores the 90 mm^3
+    // per-filament override in favour of the 15.0 mm^3 cap.
+    let override_cfg = mode_config(
+        "Saving",
+        &[
+            ("prime_volume", ConfigValue::Float(45.0)),
+            (
+                "filament_prime_volume",
+                ConfigValue::List(vec![ConfigValue::Float(30.0), ConfigValue::Float(90.0)]),
+            ),
+        ],
+    );
+    let override_tower = WipeTower::from_config(&override_cfg).expect("saving override config");
+    assert_eq!(override_tower.purge_volume_for(0, 1), 15.0);
+    let default_override_cfg = mode_config(
+        "Default",
+        &[
+            ("prime_volume", ConfigValue::Float(45.0)),
+            (
+                "filament_prime_volume",
+                ConfigValue::List(vec![ConfigValue::Float(30.0), ConfigValue::Float(90.0)]),
+            ),
+        ],
+    );
+    let default_override_tower =
+        WipeTower::from_config(&default_override_cfg).expect("default override config");
+    assert_eq!(default_override_tower.purge_volume_for(0, 1), 90.0);
+
+    // Matrix present: Saving keeps matrix * flush_multiplier (200 * 0.3 = 60).
+    let matrix = list_floats(&[0.0, 200.0, 200.0, 0.0]);
+    let matrix_default_cfg = mode_config(
+        "Default",
+        &[
+            ("flush_volumes_matrix", matrix.clone()),
+            ("flush_multiplier", ConfigValue::Float(0.3)),
+        ],
+    );
+    let matrix_saving_cfg = mode_config(
+        "Saving",
+        &[
+            ("flush_volumes_matrix", matrix),
+            ("flush_multiplier", ConfigValue::Float(0.3)),
+        ],
+    );
+    let matrix_default = WipeTower::from_config(&matrix_default_cfg).expect("matrix default");
+    let matrix_saving = WipeTower::from_config(&matrix_saving_cfg).expect("matrix saving");
+    assert!((matrix_default.purge_volume_for(0, 1) - 60.0).abs() < 1e-3);
+    assert!((matrix_saving.purge_volume_for(0, 1) - 60.0).abs() < 1e-3);
+
+    // grab_length subtracts 1.0 * 2.4 = 2.4 from the 15.0 mm^3 Saving base:
+    // purge_volume_for = 12.6; the default 15.0 mm^3 minimal purge floors the
+    // effective volume back to 15.0, while a 5.0 mm^3 floor keeps 12.6.
+    let grab_cfg = mode_config(
+        "Saving",
+        &[
+            ("prime_volume", ConfigValue::Float(45.0)),
+            ("grab_length", ConfigValue::Float(1.0)),
+        ],
+    );
+    let grab_tower = WipeTower::from_config(&grab_cfg).expect("saving grab config");
+    assert!(
+        (grab_tower.purge_volume_for(0, 1) - 12.6).abs() < 1e-4,
+        "grab_length = 1.0 must reduce 15.0 by 2.4, got {}",
+        grab_tower.purge_volume_for(0, 1)
+    );
+    assert_eq!(grab_tower.effective_purge_volume(0, 1, 0.0), 15.0);
+
+    let low_min_cfg = mode_config(
+        "Saving",
+        &[
+            ("prime_volume", ConfigValue::Float(45.0)),
+            ("grab_length", ConfigValue::Float(1.0)),
+            ("filament_minimal_purge_on_wipe_tower", list_floats(&[5.0])),
+        ],
+    );
+    let low_min_tower = WipeTower::from_config(&low_min_cfg).expect("saving low min config");
+    assert!(
+        (low_min_tower.effective_purge_volume(0, 1, 0.0) - 12.6).abs() < 1e-4,
+        "with minimal_purge = 5.0 the 12.6 mm^3 volume survives"
+    );
+}
+
+/// AC-3 + AC-N3: `Fast` selects `flush_multiplier_fast` (default 1.2) on
+/// matrix entries (`Print.cpp::Print::_make_wipe_tower`,
+/// `ToolOrdering.cpp::prepare_flush_matrices`), leaves the prime-volume
+/// fallback unchanged, and a zero fast multiplier yields a zero planned purge.
+#[test]
+fn prime_volume_mode_fast_scales_matrix_with_flush_multiplier_fast() {
+    let layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+    let matrix = list_floats(&[0.0, 200.0, 200.0, 0.0]);
+
+    // Hand arithmetic: cross_section 4.8, pitch 0.6.
+    //   Default: 200 * 0.3 = 60 -> 13 rows * 0.6 = 7.8 mm
+    //   Fast 1.2: 200 * 1.2 = 240 -> 51 rows * 0.6 = 30.6 mm
+    //   Fast 1.5: 200 * 1.5 = 300 -> 63 rows * 0.6 = 37.8 mm
+    let default_cfg = mode_config(
+        "Default",
+        &[
+            ("flush_volumes_matrix", matrix.clone()),
+            ("flush_multiplier", ConfigValue::Float(0.3)),
+        ],
+    );
+    let fast_default_mult_cfg = mode_config(
+        "Fast",
+        &[
+            ("flush_volumes_matrix", matrix.clone()),
+            ("flush_multiplier", ConfigValue::Float(0.3)),
+        ],
+    );
+    let fast_15_cfg = mode_config(
+        "Fast",
+        &[
+            ("flush_volumes_matrix", matrix),
+            ("flush_multiplier", ConfigValue::Float(0.3)),
+            ("flush_multiplier_fast", ConfigValue::Float(1.5)),
+        ],
+    );
+    let default_tower = WipeTower::from_config(&default_cfg).expect("default config");
+    let fast_default_mult =
+        WipeTower::from_config(&fast_default_mult_cfg).expect("fast default config");
+    let fast_15 = WipeTower::from_config(&fast_15_cfg).expect("fast 1.5 config");
+
+    assert!((default_tower.purge_volume_for(0, 1) - 60.0).abs() < 1e-3);
+    assert!(
+        (fast_default_mult.purge_volume_for(0, 1) - 240.0).abs() < 1e-3,
+        "Fast default multiplier 1.2 -> 240 mm^3, got {}",
+        fast_default_mult.purge_volume_for(0, 1)
+    );
+    assert!(
+        (fast_15.purge_volume_for(0, 1) - 300.0).abs() < 1e-3,
+        "Fast multiplier 1.5 -> 300 mm^3, got {}",
+        fast_15.purge_volume_for(0, 1)
+    );
+
+    let default_depth = plan_for_layers(&default_tower, &layers).tool_change_depths[0][0];
+    let fast_depth = plan_for_layers(&fast_default_mult, &layers).tool_change_depths[0][0];
+    let fast_15_depth = plan_for_layers(&fast_15, &layers).tool_change_depths[0][0];
+    assert!((default_depth - 7.8).abs() < 1e-3, "60 -> 13 rows * 0.6");
+    assert!((fast_depth - 30.6).abs() < 1e-3, "240 -> 51 rows * 0.6");
+    assert!((fast_15_depth - 37.8).abs() < 1e-3, "300 -> 63 rows * 0.6");
+
+    // No matrix: Fast leaves the prime-volume fallback equal to Default.
+    let no_matrix_default = mode_config("Default", &[("prime_volume", ConfigValue::Float(45.0))]);
+    let no_matrix_fast = mode_config("Fast", &[("prime_volume", ConfigValue::Float(45.0))]);
+    assert_eq!(
+        WipeTower::from_config(&no_matrix_default)
+            .expect("default")
+            .purge_volume_for(0, 1),
+        45.0
+    );
+    assert_eq!(
+        WipeTower::from_config(&no_matrix_fast)
+            .expect("fast")
+            .purge_volume_for(0, 1),
+        45.0
+    );
+
+    // AC-N3: fast multiplier 0.0 yields a 0.0 planned purge (floored by the
+    // minimal purge inside effective_purge_volume).
+    let zero_cfg = mode_config(
+        "Fast",
+        &[
+            (
+                "flush_volumes_matrix",
+                list_floats(&[0.0, 200.0, 200.0, 0.0]),
+            ),
+            ("flush_multiplier", ConfigValue::Float(0.3)),
+            ("flush_multiplier_fast", ConfigValue::Float(0.0)),
+        ],
+    );
+    let zero_tower = WipeTower::from_config(&zero_cfg).expect("fast zero config");
+    assert_eq!(zero_tower.purge_volume_for(0, 1), 0.0);
+    assert_eq!(zero_tower.effective_purge_volume(0, 1, 0.0), 15.0);
+
+    // Composition: grab_length subtracts 2.4 before the minimal-purge floor.
+    let grab_cfg = mode_config(
+        "Fast",
+        &[
+            (
+                "flush_volumes_matrix",
+                list_floats(&[0.0, 200.0, 200.0, 0.0]),
+            ),
+            ("flush_multiplier_fast", ConfigValue::Float(1.2)),
+            ("grab_length", ConfigValue::Float(1.0)),
+        ],
+    );
+    let grab_tower = WipeTower::from_config(&grab_cfg).expect("fast grab config");
+    assert!(
+        (grab_tower.purge_volume_for(0, 1) - 237.6).abs() < 1e-2,
+        "240 - 2.4 = 237.6, got {}",
+        grab_tower.purge_volume_for(0, 1)
+    );
+    assert!(
+        (grab_tower.effective_purge_volume(0, 1, 0.0) - 237.6).abs() < 1e-2,
+        "237.6 stays above the default 15.0 floor"
+    );
+}
+
+/// AC-4: `flush_multiplier_fast` is per-extruder; incoming tool `to_tool`
+/// resolves its physical extruder via `extruder_for_tool` (matching
+/// `Print.cpp::Print::_make_wipe_tower`'s `flush_multiplier_fast.get_at(extruder_id)`).
+#[test]
+fn flush_multiplier_fast_indexes_by_extruder() {
+    use slicer_sdk::host::{with_tool_topology, ToolTopology};
+
+    // 3 tools on 2 extruders, filament_map [0, 0, 1]. Row 0 of the 3x3 matrix
+    // carries 100 mm^3 into tool 1 and tool 2.
+    let dual_matrix = list_floats(&[0.0, 100.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let mut root = HashMap::new();
+    root.insert("enable_prime_tower".to_string(), ConfigValue::Bool(true));
+    root.insert("wipe_tower_x".to_string(), ConfigValue::Float(10.0));
+    root.insert("wipe_tower_y".to_string(), ConfigValue::Float(10.0));
+    root.insert("prime_tower_width".to_string(), ConfigValue::Float(60.0));
+    root.insert("prime_volume".to_string(), ConfigValue::Float(45.0));
+    root.insert("line_width".to_string(), ConfigValue::Float(0.4));
+    root.insert("retract_length".to_string(), ConfigValue::Float(2.0));
+    root.insert("layer_height".to_string(), ConfigValue::Float(0.2));
+    root.insert(
+        "prime_volume_mode".to_string(),
+        ConfigValue::String("Fast".to_string()),
+    );
+    root.insert("flush_volumes_matrix".to_string(), dual_matrix);
+    let extruder_views = BTreeMap::from([
+        (
+            0,
+            ConfigView::from_map(HashMap::from([(
+                "flush_multiplier_fast".to_string(),
+                ConfigValue::Float(1.0),
+            )])),
+        ),
+        (
+            1,
+            ConfigView::from_map(HashMap::from([(
+                "flush_multiplier_fast".to_string(),
+                ConfigValue::Float(1.5),
+            )])),
+        ),
+    ]);
+    let cfg = ConfigView::from_map(root).with_scoped_views(BTreeMap::new(), extruder_views);
+    with_tool_topology(
+        ToolTopology {
+            tool_count: 3,
+            extruder_count: 2,
+            filament_map: vec![0, 0, 1],
+        },
+        || {
+            let tower = WipeTower::from_config(&cfg).expect("dual-extruder fast config");
+            // Tool 1 maps to extruder 0 (multiplier 1.0): 100 * 1.0 = 100.
+            assert!(
+                (tower.purge_volume_for(0, 1) - 100.0).abs() < 1e-4,
+                "tool 1 maps to extruder 0 (1.0) -> 100, got {}",
+                tower.purge_volume_for(0, 1)
+            );
+            // Tool 2 maps to extruder 1 (multiplier 1.5): 100 * 1.5 = 150.
+            assert!(
+                (tower.purge_volume_for(0, 2) - 150.0).abs() < 1e-4,
+                "tool 2 maps to extruder 1 (1.5) -> 150, got {}",
+                tower.purge_volume_for(0, 2)
+            );
+        },
+    );
+
+    // Single extruder, two tools: both tools share extruder 0's multiplier
+    // (root scalar fallback 1.5); matrix 100 * 1.5 = 150 for either tool.
+    let single_cfg = mode_config(
+        "Fast",
+        &[
+            (
+                "flush_volumes_matrix",
+                list_floats(&[0.0, 100.0, 100.0, 0.0]),
+            ),
+            ("flush_multiplier_fast", ConfigValue::Float(1.5)),
+        ],
+    );
+    with_tool_topology(
+        ToolTopology {
+            tool_count: 2,
+            extruder_count: 1,
+            filament_map: vec![0, 0],
+        },
+        || {
+            let tower = WipeTower::from_config(&single_cfg).expect("single-extruder config");
+            assert!(
+                (tower.purge_volume_for(0, 1) - 150.0).abs() < 1e-4,
+                "tool 1 shares extruder 0's 1.5 multiplier -> 150"
+            );
+            assert!(
+                (tower.purge_volume_for(1, 0) - 150.0).abs() < 1e-4,
+                "tool 0 shares extruder 0's 1.5 multiplier -> 150"
+            );
+        },
+    );
+}
+
+/// AC-N2: an unknown `prime_volume_mode` string is rejected fatally by
+/// `WipeTower::from_config` naming `prime_volume_mode`.
+#[test]
+fn invalid_prime_volume_mode_errors() {
+    let cfg = mode_config("Turbo", &[("prime_volume", ConfigValue::Float(45.0))]);
+    let err = WipeTower::from_config(&cfg)
+        .err()
+        .expect("unknown prime_volume_mode must be a fatal config error");
+    assert!(
+        err.message.contains("prime_volume_mode"),
+        "error must name prime_volume_mode, got {}",
+        err.message
+    );
+}

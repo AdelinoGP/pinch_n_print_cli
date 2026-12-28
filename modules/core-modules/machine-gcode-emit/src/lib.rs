@@ -87,6 +87,7 @@ const TOOL_VECTOR_KEYS: &[&str] = &[
     "during_print_exhaust_fan_speed",
     "complete_print_exhaust_fan_speed",
     "filament_cooling_before_tower",
+    "filament_flush_temp_fast",
 ];
 
 /// Injection sites recognized by the registry.
@@ -1657,7 +1658,7 @@ fn wait_target_temperature(config: &ConfigView, tool: u32, on_first_layer: bool)
 /// `during_print_exhaust_fan_speed_num`, and the vector aliases
 /// (`temperature`, `first_layer_temperature`).
 fn build_vector_lookup(config: &ConfigView) -> HashMap<String, Vec<String>> {
-    let tool_count = slicer_sdk::host::tool_count();
+    let tool_count = slicer_sdk::host::tool_count().max(1);
     let mut vector_lookup: HashMap<String, Vec<String>> = HashMap::new();
     for &key in TOOL_VECTOR_KEYS {
         let mut values = Vec::with_capacity(tool_count as usize);
@@ -1674,6 +1675,42 @@ fn build_vector_lookup(config: &ConfigView) -> HashMap<String, Vec<String>> {
         if complete && !values.is_empty() {
             vector_lookup.insert(key.to_string(), values);
         }
+    }
+    // Canonical `GCode::update_placeholder_parser_with_variant_params`,
+    // `GCode::set_extruder`, and `WipeTowerIntegration::append_tcr`: the
+    // derived `flush_temperatures` vector switches to `filament_flush_temp_fast`
+    // under `prime_volume_mode = Fast`; a zero entry falls back to
+    // `nozzle_temperature_range_high(t)`.
+    let use_fast_flush = matches!(
+        config.get("prime_volume_mode"),
+        Some(ConfigValue::String(mode)) if mode == "Fast"
+    );
+    let flush_key = if use_fast_flush {
+        "filament_flush_temp_fast"
+    } else {
+        "filament_flush_temp"
+    };
+    let mut flush_temperatures = Vec::with_capacity(tool_count as usize);
+    let mut flush_complete = true;
+    for tool in 0..tool_count {
+        let selected = tool_config_value(config, tool, flush_key)
+            .and_then(format_placeholder_value)
+            .filter(|value| !placeholder_is_zero(value));
+        let value = selected.or_else(|| {
+            tool_config_value(config, tool, "nozzle_temperature_range_high")
+                .and_then(format_placeholder_value)
+                .filter(|value| !placeholder_is_zero(value))
+        });
+        match value {
+            Some(value) => flush_temperatures.push(value),
+            None => {
+                flush_complete = false;
+                break;
+            }
+        }
+    }
+    if flush_complete && !flush_temperatures.is_empty() {
+        vector_lookup.insert("flush_temperatures".to_string(), flush_temperatures);
     }
     // Canonical `GCode::_do_export`: the whole `during_print_exhaust_fan_speed`
     // vector is published pre-scaled as `during_print_exhaust_fan_speed_num`.

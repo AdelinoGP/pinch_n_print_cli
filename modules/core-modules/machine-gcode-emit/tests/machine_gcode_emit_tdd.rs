@@ -1977,3 +1977,168 @@ fn timelapse_gate_reads_extruder_count_not_the_command_stream() {
         raw_texts(&one_extruder)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Packet 72: fast-purge `flush_temperatures` placeholder switching
+// ---------------------------------------------------------------------------
+
+const FLUSH_TEMP_TEMPLATE: &str =
+    "; [flush_temperatures] [flush_temperatures[0]] [flush_temperatures[1]] [filament_flush_temp]";
+
+fn flush_temp_config(
+    mode: &str,
+    flush_temp: ConfigValue,
+    flush_temp_fast: ConfigValue,
+    range_high: ConfigValue,
+) -> Vec<(String, ConfigValue)> {
+    vec![
+        (
+            "machine_start_gcode".to_string(),
+            ConfigValue::String(format!("START {FLUSH_TEMP_TEMPLATE}")),
+        ),
+        (
+            "change_filament_gcode".to_string(),
+            ConfigValue::String(format!("CHANGE {FLUSH_TEMP_TEMPLATE}")),
+        ),
+        (
+            "machine_end_gcode".to_string(),
+            ConfigValue::String(format!("END {FLUSH_TEMP_TEMPLATE}")),
+        ),
+        (
+            "prime_volume_mode".to_string(),
+            ConfigValue::String(mode.to_string()),
+        ),
+        ("filament_flush_temp".to_string(), flush_temp),
+        ("filament_flush_temp_fast".to_string(), flush_temp_fast),
+        ("nozzle_temperature_range_high".to_string(), range_high),
+    ]
+}
+
+fn run_tool_pairs(pairs: &[(String, ConfigValue)], tool_count: u32) -> Vec<String> {
+    let borrowed: Vec<(&str, ConfigValue)> = pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    slicer_sdk::host::with_tool_topology(
+        slicer_sdk::host::ToolTopology {
+            tool_count,
+            extruder_count: tool_count.max(1),
+            filament_map: (0..tool_count.max(1)).collect(),
+        },
+        || {
+            let output = run(
+                &borrowed,
+                &[GCodeCommand::ToolChange {
+                    after_entity_index: 0,
+                    from: 0,
+                    to: 1,
+                }],
+            );
+            raw_texts(&output)
+        },
+    )
+}
+
+/// AC-5: `flush_temperatures` / `flush_temperatures[i]` switch from
+/// `filament_flush_temp` to `filament_flush_temp_fast` under `Saving`/`Default`
+/// parity and `Fast` (`GCode::update_placeholder_parser_with_variant_params`,
+/// `GCode::set_extruder`, `WipeTowerIntegration::append_tcr`), with `0`
+/// falling back to `nozzle_temperature_range_high(t)` and raw
+/// `[filament_flush_temp]` staying invariant.
+#[test]
+fn flush_temperatures_fast_mode_switches_and_keeps_raw_flush_temp() {
+    let flush_temp = || ConfigValue::List(vec![ConfigValue::Int(220), ConfigValue::Int(0)]);
+    let flush_temp_fast = || ConfigValue::List(vec![ConfigValue::Int(265), ConfigValue::Int(0)]);
+    let range_high = || ConfigValue::List(vec![ConfigValue::Int(240), ConfigValue::Int(250)]);
+
+    for mode in ["Default", "Saving"] {
+        let pairs = flush_temp_config(mode, flush_temp(), flush_temp_fast(), range_high());
+        let texts = run_tool_pairs(&pairs, 2);
+        for expected in [
+            "START ; 220 220 250 220",
+            "CHANGE ; 220 220 250 220",
+            "END ; 220 220 250 220",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "{mode}: expected {expected:?} at its site; got {texts:?}"
+            );
+        }
+    }
+
+    let fast_pairs = flush_temp_config("Fast", flush_temp(), flush_temp_fast(), range_high());
+    let fast_texts = run_tool_pairs(&fast_pairs, 2);
+    for expected in [
+        "START ; 265 265 250 220",
+        "CHANGE ; 265 265 250 220",
+        "END ; 265 265 250 220",
+    ] {
+        assert!(
+            fast_texts.iter().any(|text| text == expected),
+            "Fast: expected {expected:?} at its site; got {fast_texts:?}"
+        );
+    }
+}
+
+/// AC-N3: in `Fast` mode a zero `filament_flush_temp_fast` falls back to
+/// `nozzle_temperature_range_high(t)` and never emits `0`; raw
+/// `[filament_flush_temp_fast]` / `[filament_flush_temp_fast[i]]` still expose
+/// the raw authored values.
+#[test]
+fn flush_temperatures_fast_mode_zero_fallback_and_raw_fast_placeholders() {
+    let range_high = ConfigValue::List(vec![ConfigValue::Int(240), ConfigValue::Int(250)]);
+    let flush_temp = ConfigValue::List(vec![ConfigValue::Int(220), ConfigValue::Int(0)]);
+
+    // Per-tool fast vector [0, 0]: both entries fall back to range high.
+    let zero_vec_pairs = flush_temp_config(
+        "Fast",
+        flush_temp.clone(),
+        ConfigValue::List(vec![ConfigValue::Int(0), ConfigValue::Int(0)]),
+        range_high.clone(),
+    );
+    let zero_vec_texts = run_tool_pairs(&zero_vec_pairs, 2);
+    assert!(
+        zero_vec_texts
+            .iter()
+            .any(|text| text == "START ; 240 240 250 220"),
+        "zero fast flush temps must fall back to [240, 250]; got {zero_vec_texts:?}"
+    );
+
+    // Scalar 0 on a two-tool print: per-tool lookup falls back to each tool's
+    // range-high entry ([240, 250]).
+    let zero_scalar_pairs = flush_temp_config("Fast", flush_temp, ConfigValue::Int(0), range_high);
+    let zero_scalar_texts = run_tool_pairs(&zero_scalar_pairs, 2);
+    assert!(
+        zero_scalar_texts
+            .iter()
+            .any(|text| text == "START ; 240 240 250 220"),
+        "scalar zero fast flush temp must fall back per tool; got {zero_scalar_texts:?}"
+    );
+
+    // Raw fast placeholders resolve from the tool vector without the derived
+    // zero fallback rewriting them.
+    let raw_pairs = vec![
+        (
+            "machine_start_gcode".to_string(),
+            ConfigValue::String(
+                "RAW [filament_flush_temp_fast] [filament_flush_temp_fast[0]] [filament_flush_temp_fast[1]]"
+                    .to_string(),
+            ),
+        ),
+        (
+            "prime_volume_mode".to_string(),
+            ConfigValue::String("Fast".to_string()),
+        ),
+        (
+            "filament_flush_temp_fast".to_string(),
+            ConfigValue::List(vec![ConfigValue::Int(265), ConfigValue::Int(0)]),
+        ),
+    ];
+    let raw_texts_out = run_tool_pairs(&raw_pairs, 2);
+    assert!(
+        raw_texts_out
+            .iter()
+            .any(|text| text == "RAW 265 265 0"),
+        "raw [filament_flush_temp_fast] placeholders must resolve authored values; got {raw_texts_out:?}"
+    );
+}

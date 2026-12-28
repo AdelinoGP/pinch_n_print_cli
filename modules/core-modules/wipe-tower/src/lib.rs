@@ -149,7 +149,31 @@ pub struct WipeTower {
     rotation_angle: f32,
     /// `wipe_tower_extra_flow` percent (canonical default 100.0).
     extra_flow_percent: f32,
+    /// `prime_volume_mode` (canonical default `Default`).
+    prime_volume_mode: PrimeVolumeMode,
+    /// Per-extruder `flush_multiplier_fast` values (canonical default 1.2).
+    flush_multiplier_fast: Vec<f32>,
 }
+
+/// Canonical `prime_volume_mode` enum (`PrintConfig.hpp::PrimeVolumeMode`,
+/// `s_keys_map_PrimeVolumeMode` in `PrintConfig.cpp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrimeVolumeMode {
+    /// Default purge volumes.
+    Default,
+    /// Cap the prime-volume fallback at `SAVING_PRIME_VOLUME_MM3`.
+    Saving,
+    /// Scale matrix entries by `flush_multiplier_fast`.
+    Fast,
+}
+
+/// Canonical `flush_multiplier_fast` default (`PrintConfig.cpp`).
+const DEFAULT_FLUSH_MULTIPLIER_FAST: f32 = 1.2;
+
+/// Canonical `Saving` mode prime-volume cap (`Print.cpp::Print::_make_wipe_tower`
+/// `wipe_volume_ec` / `wipe_volume_nc = 15.f`, and
+/// `GCode/WipeTowerEstimate.cpp::estimate_wipe_tower_footprint`), in mm^3.
+const SAVING_PRIME_VOLUME_MM3: f32 = 15.0;
 
 /// Planned tower depths for one print.
 #[derive(Debug, Clone, PartialEq)]
@@ -295,6 +319,33 @@ const DEFAULT_EXTRA_RIB_LENGTH: f32 = 0.0;
 
 /// Canonical `wipe_tower_extra_flow` default (`PrintConfig.cpp`), in percent.
 const DEFAULT_EXTRA_FLOW_PERCENT: f32 = 100.0;
+
+/// Parse `prime_volume_mode` (`Default` / `Saving` / `Fast`, default `Default`).
+///
+/// Any unknown string or wrong-typed value is a fatal config error naming the
+/// key, matching `manifest.rs`'s enum validation.
+fn parse_prime_volume_mode(config: &ConfigView) -> Result<PrimeVolumeMode, ModuleError> {
+    match config.get("prime_volume_mode") {
+        None => Ok(PrimeVolumeMode::Default),
+        Some(ConfigValue::String(text)) => match text.as_str() {
+            "Default" => Ok(PrimeVolumeMode::Default),
+            "Saving" => Ok(PrimeVolumeMode::Saving),
+            "Fast" => Ok(PrimeVolumeMode::Fast),
+            other => Err(ModuleError::fatal(
+                6,
+                format!(
+                    "prime_volume_mode = {other:?} is invalid; expected \"Default\", \"Saving\", or \"Fast\""
+                ),
+            )),
+        },
+        Some(other) => Err(ModuleError::fatal(
+            6,
+            format!(
+                "prime_volume_mode has unsupported value {other:?}; expected \"Default\", \"Saving\", or \"Fast\""
+            ),
+        )),
+    }
+}
 
 /// Parse `wipe_tower_wall_type` (`rectangle` / `cone` / `rib`, default `rib`).
 fn parse_wall_type(config: &ConfigView) -> Result<WallType, ModuleError> {
@@ -853,6 +904,20 @@ impl WipeTower {
             .unwrap_or(0.0);
         let extra_flow_percent =
             read_percent(config, "wipe_tower_extra_flow", DEFAULT_EXTRA_FLOW_PERCENT);
+        let prime_volume_mode = parse_prime_volume_mode(config)?;
+        // `flush_multiplier_fast` is per-extruder (`VectorScope::Extruder`):
+        // collect over the host topology, reading each extruder child view and
+        // falling back to the root value (scalar fixtures / global-only input).
+        let flush_multiplier_fast: Vec<f32> = (0..slicer_sdk::host::extruder_count().max(1))
+            .map(|extruder| {
+                config
+                    .for_extruder(extruder)
+                    .and_then(|view| view.get("flush_multiplier_fast"))
+                    .or_else(|| config.get("flush_multiplier_fast"))
+                    .and_then(config_value_f32)
+                    .unwrap_or(DEFAULT_FLUSH_MULTIPLIER_FAST)
+            })
+            .collect();
 
         Ok(Self {
             tower_x,
@@ -897,6 +962,8 @@ impl WipeTower {
             fillet_wall,
             rotation_angle,
             extra_flow_percent,
+            prime_volume_mode,
+            flush_multiplier_fast,
         })
     }
 
@@ -1726,18 +1793,44 @@ impl WipeTower {
     pub fn purge_volume_for(&self, from_tool: u32, to_tool: u32) -> f32 {
         let (from, to) = (from_tool as usize, to_tool as usize);
         let base = match self.flush_volumes.get(from).and_then(|row| row.get(to)) {
-            Some(v) => v * self.flush_multiplier,
-            None => self
-                .filament_prime_volume
-                .get(&to_tool)
-                .copied()
-                .unwrap_or(self.purge_volume),
+            Some(v) => {
+                let multiplier = match self.prime_volume_mode {
+                    PrimeVolumeMode::Fast => self.flush_multiplier_fast_for(to_tool),
+                    PrimeVolumeMode::Default | PrimeVolumeMode::Saving => self.flush_multiplier,
+                };
+                v * multiplier
+            }
+            None => match self.prime_volume_mode {
+                PrimeVolumeMode::Saving => SAVING_PRIME_VOLUME_MM3,
+                PrimeVolumeMode::Default | PrimeVolumeMode::Fast => self.prime_volume_for(to_tool),
+            },
         };
         // During the filament change, the extruder extrudes an extra length of
         // `grab_length` for the corresponding detection, so the purge can
         // reduce this length (canonical `GCode.cpp` toolchange path:
         // `wipe_volume = std::max(0.f, wipe_volume - grab_purge_volume)`).
         (base - self.grab_length * GRAB_CROSS_SECTION).max(0.0)
+    }
+
+    /// `flush_multiplier_fast` for the incoming tool's mapped extruder
+    /// (`Print.cpp::Print::_make_wipe_tower` indexes it by `extruder_id`),
+    /// falling back to the first entry, then the canonical default `1.2`.
+    fn flush_multiplier_fast_for(&self, to_tool: u32) -> f32 {
+        let extruder = slicer_sdk::host::extruder_for_tool(to_tool).unwrap_or(0) as usize;
+        self.flush_multiplier_fast
+            .get(extruder)
+            .or_else(|| self.flush_multiplier_fast.first())
+            .copied()
+            .unwrap_or(DEFAULT_FLUSH_MULTIPLIER_FAST)
+    }
+
+    /// Prime volume fallback for `tool`: its `filament_prime_volume` override
+    /// when authored, else the flat `prime_volume`.
+    fn prime_volume_for(&self, to_tool: u32) -> f32 {
+        self.filament_prime_volume
+            .get(&to_tool)
+            .copied()
+            .unwrap_or(self.purge_volume)
     }
 
     /// Per-tool `filament_prime_volume` override for `tool`, if authored.
