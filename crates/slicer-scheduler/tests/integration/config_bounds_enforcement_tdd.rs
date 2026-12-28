@@ -1768,3 +1768,85 @@ fn p95_fast_purge_bounds() {
     )
     .expect("tool_config:1:filament_flush_temp_fast = 1500 must be accepted");
 }
+
+fn real_top_surface_ironing_bounds_index() -> ConfigBoundsIndex {
+    let core =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/core-modules");
+    let top_manifest = core.join("top-surface-ironing/top-surface-ironing.toml");
+    let top_wasm = top_manifest.with_extension("wasm");
+    let top = load_module_from_paths(&top_manifest, &top_wasm)
+        .unwrap_or_else(|error| panic!("real top-surface-ironing manifest must load: {error:?}"));
+    let rect_manifest = core.join("rectilinear-infill/rectilinear-infill.toml");
+    let rect_wasm = rect_manifest.with_extension("wasm");
+    let rect = load_module_from_paths(&rect_manifest, &rect_wasm)
+        .unwrap_or_else(|error| panic!("real rectilinear-infill manifest must load: {error:?}"));
+    // Pairing the top module with rectilinear-infill proves the co-declared
+    // `infill_direction` table reconciles with the existing declarer.
+    ConfigBoundsIndex::try_from_modules([&rect, &top])
+        .expect("top + rectilinear schemas must reconcile including infill_direction")
+}
+
+#[test]
+fn top_surface_ironing_p14_enum_and_bounds_enforced() {
+    let bounds = real_top_surface_ironing_bounds_index();
+
+    let source = HashMap::from([(
+        "ironing_type".to_string(),
+        ConfigValue::String("sideways".to_string()),
+    )]);
+    let err = resolve_global_config(&source, &bounds)
+        .expect_err("unknown ironing_type enum value must reject");
+    match err {
+        ConfigResolutionError::TypeMismatch {
+            key,
+            expected,
+            actual,
+        } => {
+            assert_eq!(key, "ironing_type");
+            assert_eq!(expected, "one of the manifest-declared enum values");
+            assert!(
+                actual.contains("sideways"),
+                "enum rejection must quote the rejected value, got {actual}"
+            );
+        }
+        other => panic!("expected enum TypeMismatch, got {other:?}"),
+    }
+
+    for (key, value) in [("ironing_angle", -1.0_f64), ("ironing_inset", -1.0_f64)] {
+        let source = HashMap::from([(key.to_string(), ConfigValue::Float(value))]);
+        let err = resolve_global_config(&source, &bounds)
+            .expect_err("below-min ironing value must reject");
+        assert_out_of_range(err, key, value, None);
+    }
+
+    let source = HashMap::from([
+        (
+            "ironing_type".to_string(),
+            ConfigValue::String("topmost".to_string()),
+        ),
+        ("ironing_angle".to_string(), ConfigValue::Float(359.0)),
+        ("ironing_inset".to_string(), ConfigValue::Float(100.0)),
+    ]);
+    let resolved = resolve_global_config(&source, &bounds)
+        .expect("ironing_type=topmost, ironing_angle=359, ironing_inset=100 must resolve");
+    assert_eq!(
+        resolved.extensions.get("ironing_type"),
+        Some(&ConfigValue::String("topmost".to_string()))
+    );
+    assert_eq!(
+        resolved.extensions.get("ironing_angle"),
+        Some(&ConfigValue::Float(359.0))
+    );
+    assert_eq!(
+        resolved.extensions.get("ironing_inset"),
+        Some(&ConfigValue::Float(100.0))
+    );
+
+    let source = HashMap::from([("infill_direction".to_string(), ConfigValue::Float(361.0))]);
+    let err = resolve_global_config(&source, &bounds)
+        .expect_err("infill_direction above both declarers' max must reject");
+    assert_out_of_range(err, "infill_direction", 361.0, None);
+    let source = HashMap::from([("infill_direction".to_string(), ConfigValue::Float(360.0))]);
+    resolve_global_config(&source, &bounds)
+        .expect("infill_direction=360 boundary must resolve across both declarers");
+}

@@ -51,8 +51,24 @@ fn non_empty_slice() -> SliceIR {
 fn integrated_parity_top_surface_ironing() {
     let config = Arc::new(ConfigView::from_map(std::collections::HashMap::from([
         (
-            "ironing_enabled".to_string(),
-            slicer_ir::ConfigValue::Bool(true),
+            "ironing_type".to_string(),
+            slicer_ir::ConfigValue::String("topmost".into()),
+        ),
+        (
+            "ironing_angle".to_string(),
+            slicer_ir::ConfigValue::Float(0.0),
+        ),
+        (
+            "ironing_angle_fixed".to_string(),
+            slicer_ir::ConfigValue::Bool(false),
+        ),
+        (
+            "ironing_inset".to_string(),
+            slicer_ir::ConfigValue::Float(0.0),
+        ),
+        (
+            "infill_direction".to_string(),
+            slicer_ir::ConfigValue::Float(45.0),
         ),
         (
             "ironing_spacing".to_string(),

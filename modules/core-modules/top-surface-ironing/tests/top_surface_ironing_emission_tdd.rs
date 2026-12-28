@@ -34,17 +34,35 @@ fn config_with(pairs: &[(&str, ConfigValue)]) -> ConfigView {
     ConfigView::from_map(map)
 }
 
-fn default_config() -> ConfigView {
-    config_with(&[
-        ("ironing_enabled", ConfigValue::Bool(true)),
-        ("ironing_speed", ConfigValue::Float(20.0)),
-        ("ironing_flow", ConfigValue::Float(10.0)),
-        ("ironing_spacing", ConfigValue::Float(0.1)),
+/// Canonical manifest-default map, with top ironing active via the canonical
+/// `topmost` mode so existing emission fixtures keep exercising the active
+/// path. Overrides replace or add individual keys.
+fn config_with_overrides(overrides: &[(&str, ConfigValue)]) -> ConfigView {
+    let mut map: HashMap<String, ConfigValue> = HashMap::from([
         (
-            "ironing_pattern",
+            "ironing_type".to_string(),
+            ConfigValue::String("topmost".to_string()),
+        ),
+        ("ironing_angle".to_string(), ConfigValue::Float(0.0)),
+        ("ironing_angle_fixed".to_string(), ConfigValue::Bool(false)),
+        ("ironing_inset".to_string(), ConfigValue::Float(0.0)),
+        ("infill_direction".to_string(), ConfigValue::Float(45.0)),
+        ("ironing_speed".to_string(), ConfigValue::Float(20.0)),
+        ("ironing_flow".to_string(), ConfigValue::Float(10.0)),
+        ("ironing_spacing".to_string(), ConfigValue::Float(0.1)),
+        (
+            "ironing_pattern".to_string(),
             ConfigValue::String("rectilinear".to_string()),
         ),
-    ])
+    ]);
+    for (k, v) in overrides {
+        map.insert((*k).to_string(), v.clone());
+    }
+    ConfigView::from_map(map)
+}
+
+fn default_config() -> ConfigView {
+    config_with_overrides(&[])
 }
 
 /// U-shaped polygon: 10×10 square with a 4×6 rectangular notch cut into the
@@ -185,44 +203,43 @@ fn interior_top_shell_layers_emit_no_ironing() {
 }
 
 #[test]
-fn absent_ironing_enabled_is_a_config_defect_not_a_default() {
-    // Packet-06 fail-closed contract: `ironing_enabled` is a declared key
-    // (top-surface-ironing.toml, default false), so a bound view always
-    // carries it — the host seeds the registry default at resolution
-    // (`seed_registry_defaults`). A view that omits it is a host-side
-    // contract violation, not a "default to off" case: the module must
-    // abort rather than silently pick a value. (The old absent-key
-    // fallback is gone; a missing key can no longer select OFF.)
-    let cfg = config_with(&[
-        // deliberately NO ironing_enabled key
-        ("ironing_speed", ConfigValue::Float(20.0)),
-        ("ironing_flow", ConfigValue::Float(10.0)),
-        ("ironing_spacing", ConfigValue::Float(0.1)),
+fn absent_required_ironing_key_is_a_config_defect_not_a_default() {
+    // Packet-06 fail-closed contract: the declared P14 geometry keys are
+    // required reads, so a view that omits `ironing_angle` is a host-side
+    // contract violation and the module must abort naming the key.
+    let mut map = HashMap::from([
         (
-            "ironing_pattern",
+            "ironing_type".to_string(),
+            ConfigValue::String("topmost".to_string()),
+        ),
+        ("ironing_angle_fixed".to_string(), ConfigValue::Bool(false)),
+        ("ironing_inset".to_string(), ConfigValue::Float(0.0)),
+        ("infill_direction".to_string(), ConfigValue::Float(45.0)),
+        ("ironing_speed".to_string(), ConfigValue::Float(20.0)),
+        ("ironing_flow".to_string(), ConfigValue::Float(10.0)),
+        ("ironing_spacing".to_string(), ConfigValue::Float(0.1)),
+        (
+            "ironing_pattern".to_string(),
             ConfigValue::String("rectilinear".to_string()),
         ),
     ]);
+    map.remove("ironing_angle_fixed");
+    map.insert("ironing_angle".to_string(), ConfigValue::Float(0.0));
+    let cfg = ConfigView::from_map(map);
     let err = TopSurfaceIroning::from_config(&cfg)
-        .expect_err("a view omitting declared key ironing_enabled must fail closed");
+        .expect_err("a view omitting declared key ironing_angle_fixed must fail closed");
     assert!(
-        err.to_string().contains("ironing_enabled"),
+        err.to_string().contains("ironing_angle_fixed"),
         "the failure must name the missing key, got: {err}"
     );
 }
 
 #[test]
 fn disabled_config_emits_no_ironing() {
-    let cfg = config_with(&[
-        ("ironing_enabled", ConfigValue::Bool(false)),
-        ("ironing_speed", ConfigValue::Float(20.0)),
-        ("ironing_flow", ConfigValue::Float(10.0)),
-        ("ironing_spacing", ConfigValue::Float(0.1)),
-        (
-            "ironing_pattern",
-            ConfigValue::String("rectilinear".to_string()),
-        ),
-    ]);
+    let cfg = config_with_overrides(&[(
+        "ironing_type",
+        ConfigValue::String("no ironing".to_string()),
+    )]);
     let module = TopSurfaceIroning::from_config(&cfg).unwrap();
     let region = region_with(Some(0), None, vec![square_polygon(0.0, 0.0, 10.0)]);
     let mut output = InfillOutputBuilder::new();
@@ -283,16 +300,7 @@ fn bottom_only_region_emits_no_ironing() {
 
 #[test]
 fn zero_flow_config_rejected_at_from_config() {
-    let cfg = config_with(&[
-        ("ironing_enabled", ConfigValue::Bool(true)),
-        ("ironing_speed", ConfigValue::Float(20.0)),
-        ("ironing_flow", ConfigValue::Float(0.0)),
-        ("ironing_spacing", ConfigValue::Float(0.1)),
-        (
-            "ironing_pattern",
-            ConfigValue::String("rectilinear".to_string()),
-        ),
-    ]);
+    let cfg = config_with_overrides(&[("ironing_flow", ConfigValue::Float(0.0))]);
     let err =
         TopSurfaceIroning::from_config(&cfg).expect_err("ironing_flow = 0.0 must be rejected");
     let msg = err.message.to_string();
@@ -314,16 +322,7 @@ fn ironing_flow_percent_magnitude_resolves_at_consumption() {
     // for this same emission, and `slice --config` files authoring canonical
     // percent magnitudes (the Orca project wire) were rejected as out of
     // range.
-    let cfg = config_with(&[
-        ("ironing_enabled", ConfigValue::Bool(true)),
-        ("ironing_speed", ConfigValue::Float(20.0)),
-        ("ironing_flow", ConfigValue::Float(10.0)),
-        ("ironing_spacing", ConfigValue::Float(0.1)),
-        (
-            "ironing_pattern",
-            ConfigValue::String("rectilinear".to_string()),
-        ),
-    ]);
+    let cfg = default_config();
     let module = TopSurfaceIroning::from_config(&cfg).unwrap();
     let region = region_with(Some(0), None, vec![square_polygon(0.0, 0.0, 10.0)]);
     let mut output = InfillOutputBuilder::new();
@@ -348,16 +347,10 @@ fn ironing_flow_percent_magnitude_resolves_at_consumption() {
 
 #[test]
 fn unsupported_pattern_rejected_at_from_config() {
-    let cfg = config_with(&[
-        ("ironing_enabled", ConfigValue::Bool(true)),
-        ("ironing_speed", ConfigValue::Float(20.0)),
-        ("ironing_flow", ConfigValue::Float(10.0)),
-        ("ironing_spacing", ConfigValue::Float(0.1)),
-        (
-            "ironing_pattern",
-            ConfigValue::String("concentric".to_string()),
-        ),
-    ]);
+    let cfg = config_with_overrides(&[(
+        "ironing_pattern",
+        ConfigValue::String("concentric".to_string()),
+    )]);
     let err =
         TopSurfaceIroning::from_config(&cfg).expect_err("non-rectilinear pattern must be rejected");
     let msg = err.message.to_string();
@@ -552,16 +545,7 @@ fn hole_crossing_regression_no_ironing_segment_enters_the_hole() {
     use slicer_sdk::test_support::property_testing::domains::BoundaryRule;
     use slicer_sdk::test_support::property_testing::oracles::segment_in_region;
 
-    let cfg = config_with(&[
-        ("ironing_enabled", ConfigValue::Bool(true)),
-        ("ironing_speed", ConfigValue::Float(20.0)),
-        ("ironing_flow", ConfigValue::Float(10.0)),
-        ("ironing_spacing", ConfigValue::Float(1.0)),
-        (
-            "ironing_pattern",
-            ConfigValue::String("rectilinear".to_string()),
-        ),
-    ]);
+    let cfg = config_with_overrides(&[("ironing_spacing", ConfigValue::Float(1.0))]);
     let module = TopSurfaceIroning::from_config(&cfg).unwrap();
     let poly = holed_square();
     let region = region_with(Some(0), None, vec![poly.clone()]);
@@ -672,16 +656,7 @@ fn configured_ironing_speed_emits_exact_feedrates() {
             .collect()
     }
 
-    let config = config_with(&[
-        ("ironing_enabled", ConfigValue::Bool(true)),
-        ("ironing_speed", ConfigValue::Float(30.0)),
-        ("ironing_flow", ConfigValue::Float(10.0)),
-        ("ironing_spacing", ConfigValue::Float(0.1)),
-        (
-            "ironing_pattern",
-            ConfigValue::String("rectilinear".to_string()),
-        ),
-    ]);
+    let config = config_with_overrides(&[("ironing_speed", ConfigValue::Float(30.0))]);
     let module = TopSurfaceIroning::from_config(&config).unwrap();
     let region = region_with(Some(0), None, vec![square_polygon(0.0, 0.0, 10.0)]);
     let mut output = InfillOutputBuilder::new();
@@ -721,5 +696,424 @@ fn configured_ironing_speed_emits_exact_feedrates() {
     assert!(
         overridden.iter().all(|feed| *feed == 2400.0),
         "filament_ironing_speed=40 must emit F2400, got {overridden:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Packet 18: canonical ironing_type / ironing_angle / ironing_inset invariants
+// ---------------------------------------------------------------------------
+
+fn run_with(cfg: &ConfigView, regions: &[SliceRegionView]) -> InfillOutputBuilder {
+    let module = TopSurfaceIroning::from_config(cfg).expect("module config must parse");
+    let mut output = InfillOutputBuilder::new();
+    module
+        .run_infill(0, regions, &empty_paint_view(), &mut output, cfg)
+        .expect("run_infill must succeed");
+    output
+}
+
+fn region_with_fills(
+    top_shell_index: Option<u8>,
+    bottom_shell_index: Option<u8>,
+    top_solid_fill: Vec<ExPolygon>,
+    bottom_solid_fill: Vec<ExPolygon>,
+    internal_solid_fill: Vec<ExPolygon>,
+) -> SliceRegionView {
+    let mut region = region_with(top_shell_index, bottom_shell_index, top_solid_fill);
+    region.set_bottom_solid_fill(bottom_solid_fill);
+    region.set_internal_solid_fill(internal_solid_fill);
+    region
+}
+
+/// Five regions at disjoint 20 mm X bands:
+/// band 0 = exposed top (top_shell_index Some(0)) with top_solid_fill,
+/// band 1 = deeper top shell (Some(1)) with top_solid_fill,
+/// band 2 = bottom solid fill, band 3 = internal solid fill,
+/// band 4 = bridge-only region with no solid fills.
+fn banded_surface_regions() -> Vec<SliceRegionView> {
+    let mut bridge_only = SliceRegionView::default();
+    bridge_only.set_object_id("obj-bridge".to_string());
+    bridge_only.set_region_id(0);
+    bridge_only.set_z(1.0);
+    bridge_only.set_is_bridge(true);
+    bridge_only.set_bridge_areas(vec![square_polygon(90.0, 0.0, 8.0)]);
+    vec![
+        region_with_fills(
+            Some(0),
+            None,
+            vec![square_polygon(10.0, 0.0, 8.0)],
+            vec![],
+            vec![],
+        ),
+        region_with_fills(
+            Some(1),
+            None,
+            vec![square_polygon(30.0, 0.0, 8.0)],
+            vec![],
+            vec![],
+        ),
+        region_with_fills(
+            None,
+            Some(0),
+            vec![],
+            vec![square_polygon(50.0, 0.0, 8.0)],
+            vec![],
+        ),
+        region_with_fills(
+            None,
+            None,
+            vec![],
+            vec![],
+            vec![square_polygon(70.0, 0.0, 8.0)],
+        ),
+        bridge_only,
+    ]
+}
+
+fn emitted_bands(paths: &[slicer_ir::ExtrusionPath3D]) -> std::collections::BTreeSet<i32> {
+    let mut bands = std::collections::BTreeSet::new();
+    for path in paths {
+        let first = path.points.first().expect("an emitted path carries points");
+        let band = (first.x / 20.0).floor() as i32;
+        for point in &path.points {
+            assert_eq!(
+                (point.x / 20.0).floor() as i32,
+                band,
+                "an emitted path must stay inside one surface-fill band"
+            );
+        }
+        bands.insert(band);
+    }
+    bands
+}
+
+fn assert_all_paths_ironing(paths: &[slicer_ir::ExtrusionPath3D]) {
+    assert!(!paths.is_empty(), "fixture must emit at least one path");
+    for path in paths {
+        assert_eq!(
+            path.role,
+            ExtrusionRole::Ironing,
+            "every emitted path must carry ExtrusionRole::Ironing"
+        );
+    }
+}
+
+#[test]
+fn ironing_type_no_ironing_emits_no_paths() {
+    let cfg = config_with_overrides(&[(
+        "ironing_type",
+        ConfigValue::String("no ironing".to_string()),
+    )]);
+    let output = run_with(&cfg, &banded_surface_regions());
+    assert!(
+        output.ironing_paths().is_empty(),
+        "ironing_type = no ironing must emit no ironing paths"
+    );
+}
+
+#[test]
+fn ironing_type_topmost_emits_only_exposed_top_shell_region() {
+    let cfg =
+        config_with_overrides(&[("ironing_type", ConfigValue::String("topmost".to_string()))]);
+    let output = run_with(&cfg, &banded_surface_regions());
+    assert_all_paths_ironing(output.ironing_paths());
+    assert_eq!(
+        emitted_bands(output.ironing_paths()),
+        std::collections::BTreeSet::from([0]),
+        "topmost must select only the top_shell_index == Some(0) region"
+    );
+}
+
+#[test]
+fn ironing_type_top_also_emits_deeper_top_shell_regions() {
+    let cfg = config_with_overrides(&[("ironing_type", ConfigValue::String("top".to_string()))]);
+    let output = run_with(&cfg, &banded_surface_regions());
+    assert_all_paths_ironing(output.ironing_paths());
+    assert_eq!(
+        emitted_bands(output.ironing_paths()),
+        std::collections::BTreeSet::from([0, 1]),
+        "top must include deeper top-shell regions but not bottom/internal fills"
+    );
+}
+
+#[test]
+fn ironing_type_solid_emits_solid_fills_and_excludes_bridge_only() {
+    let cfg = config_with_overrides(&[("ironing_type", ConfigValue::String("solid".to_string()))]);
+    let output = run_with(&cfg, &banded_surface_regions());
+    assert_all_paths_ironing(output.ironing_paths());
+    assert_eq!(
+        emitted_bands(output.ironing_paths()),
+        std::collections::BTreeSet::from([0, 1, 2, 3]),
+        "solid must emit top, bottom, and internal solid fills and skip the bridge-only region"
+    );
+}
+
+#[test]
+fn ironing_type_unknown_value_is_rejected() {
+    let cfg =
+        config_with_overrides(&[("ironing_type", ConfigValue::String("sideways".to_string()))]);
+    let err =
+        TopSurfaceIroning::from_config(&cfg).expect_err("unknown ironing_type must be rejected");
+    assert!(
+        err.to_string().contains("ironing_type"),
+        "rejection must name ironing_type, got: {err}"
+    );
+}
+
+fn segment_angles_deg(paths: &[slicer_ir::ExtrusionPath3D]) -> Vec<f64> {
+    let mut angles = Vec::new();
+    for path in paths {
+        for pair in path.points.as_chunks::<2>().0 {
+            let dx = f64::from(pair[1].x - pair[0].x);
+            let dy = f64::from(pair[1].y - pair[0].y);
+            if dx.hypot(dy) < 1.0e-6 {
+                continue;
+            }
+            angles.push(dy.atan2(dx).to_degrees().rem_euclid(180.0));
+        }
+    }
+    angles
+}
+
+fn assert_all_segments_at(paths: &[slicer_ir::ExtrusionPath3D], expected_deg: f64) {
+    let angles = segment_angles_deg(paths);
+    assert!(!angles.is_empty(), "fixture must emit scan segments");
+    for angle in &angles {
+        let delta = (angle - expected_deg).abs();
+        let wrapped = delta.min(180.0 - delta);
+        assert!(
+            wrapped < 0.5,
+            "expected every scan segment at {expected_deg} deg, found {angle} deg"
+        );
+    }
+}
+
+#[test]
+fn ironing_angle_non_fixed_uses_infill_direction_plus_offset() {
+    // Canonical `Layer::make_ironing`: non-fixed angle = base solid-fill
+    // direction + `ironing_angle`; base here is the shared `infill_direction`.
+    let cfg = config_with_overrides(&[
+        ("infill_direction", ConfigValue::Float(30.0)),
+        ("ironing_angle", ConfigValue::Float(15.0)),
+        ("ironing_angle_fixed", ConfigValue::Bool(false)),
+    ]);
+    let region = region_with(Some(0), None, vec![square_polygon(0.0, 0.0, 10.0)]);
+    let output = run_with(&cfg, &[region]);
+    assert_all_paths_ironing(output.ironing_paths());
+    assert_all_segments_at(output.ironing_paths(), 45.0);
+}
+
+#[test]
+fn ironing_angle_fixed_is_absolute_and_ignores_infill_direction() {
+    let fixed_with_direction = |direction: f64| {
+        config_with_overrides(&[
+            ("infill_direction", ConfigValue::Float(direction)),
+            ("ironing_angle", ConfigValue::Float(90.0)),
+            ("ironing_angle_fixed", ConfigValue::Bool(true)),
+        ])
+    };
+    let out_30 = run_with(
+        &fixed_with_direction(30.0),
+        &[region_with(
+            Some(0),
+            None,
+            vec![square_polygon(0.0, 0.0, 10.0)],
+        )],
+    );
+    let out_0 = run_with(
+        &fixed_with_direction(0.0),
+        &[region_with(
+            Some(0),
+            None,
+            vec![square_polygon(0.0, 0.0, 10.0)],
+        )],
+    );
+    assert_all_paths_ironing(out_30.ironing_paths());
+    assert_all_segments_at(out_30.ironing_paths(), 90.0);
+    let points_30: Vec<(f32, f32)> = out_30
+        .ironing_paths()
+        .iter()
+        .flat_map(|path| path.points.iter().map(|point| (point.x, point.y)))
+        .collect();
+    let points_0: Vec<(f32, f32)> = out_0
+        .ironing_paths()
+        .iter()
+        .flat_map(|path| path.points.iter().map(|point| (point.x, point.y)))
+        .collect();
+    assert_eq!(
+        points_30, points_0,
+        "fixed angle must not move when infill_direction changes"
+    );
+
+    // The same polygon with fixed = false uses base + offset (120 deg), so the
+    // two angle configurations are observably different.
+    let non_fixed = config_with_overrides(&[
+        ("infill_direction", ConfigValue::Float(30.0)),
+        ("ironing_angle", ConfigValue::Float(90.0)),
+        ("ironing_angle_fixed", ConfigValue::Bool(false)),
+    ]);
+    let out_non_fixed = run_with(
+        &non_fixed,
+        &[region_with(
+            Some(0),
+            None,
+            vec![square_polygon(0.0, 0.0, 10.0)],
+        )],
+    );
+    assert_all_segments_at(out_non_fixed.ironing_paths(), 120.0);
+    let fixed_angle = segment_angles_deg(out_30.ironing_paths())[0];
+    let non_fixed_angle = segment_angles_deg(out_non_fixed.ironing_paths())[0];
+    assert!(
+        (fixed_angle - non_fixed_angle).abs() > 1.0,
+        "fixed and non-fixed configurations must produce different directions"
+    );
+}
+
+fn point_bounds(paths: &[slicer_ir::ExtrusionPath3D]) -> (f32, f32, f32, f32) {
+    let mut bounds = (
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    );
+    for path in paths {
+        for point in &path.points {
+            bounds.0 = bounds.0.min(point.x);
+            bounds.1 = bounds.1.min(point.y);
+            bounds.2 = bounds.2.max(point.x);
+            bounds.3 = bounds.3.max(point.y);
+        }
+    }
+    bounds
+}
+
+#[test]
+fn ironing_inset_shrinks_points_inside_offset_polygon() {
+    let angle_zero = [
+        ("ironing_angle_fixed", ConfigValue::Bool(true)),
+        ("ironing_angle", ConfigValue::Float(0.0)),
+    ];
+    let inset_cfg = config_with_overrides(&[
+        angle_zero[0].clone(),
+        angle_zero[1].clone(),
+        ("ironing_inset", ConfigValue::Float(1.0)),
+    ]);
+    let zero_inset_cfg = config_with_overrides(&[
+        angle_zero[0].clone(),
+        angle_zero[1].clone(),
+        ("ironing_inset", ConfigValue::Float(0.0)),
+    ]);
+    let out_inset = run_with(
+        &inset_cfg,
+        &[region_with(
+            Some(0),
+            None,
+            vec![square_polygon(0.0, 0.0, 10.0)],
+        )],
+    );
+    let out_zero = run_with(
+        &zero_inset_cfg,
+        &[region_with(
+            Some(0),
+            None,
+            vec![square_polygon(0.0, 0.0, 10.0)],
+        )],
+    );
+    assert_all_paths_ironing(out_inset.ironing_paths());
+    assert_all_paths_ironing(out_zero.ironing_paths());
+    let eps = 1.0e-4_f32;
+    for path in out_inset.ironing_paths() {
+        for point in &path.points {
+            assert!(
+                point.x >= -4.0 - eps
+                    && point.x <= 4.0 + eps
+                    && point.y >= -4.0 - eps
+                    && point.y <= 4.0 + eps,
+                "point ({}, {}) lies outside the 1 mm inward offset [-4, 4]^2",
+                point.x,
+                point.y
+            );
+        }
+    }
+    let (zero_min_x, zero_min_y, zero_max_x, zero_max_y) = point_bounds(out_zero.ironing_paths());
+    assert!(
+        zero_min_x < -4.0 - eps
+            || zero_min_y < -4.0 - eps
+            || zero_max_x > 4.0 + eps
+            || zero_max_y > 4.0 + eps,
+        "un-inset run bounds ({zero_min_x}, {zero_min_y}, {zero_max_x}, {zero_max_y}) must include a point outside the 1 mm offset"
+    );
+}
+
+#[test]
+fn ironing_inset_zero_uses_half_line_width_inset() {
+    let cfg_for_inset = |inset: f64| {
+        config_with_overrides(&[
+            ("ironing_angle_fixed", ConfigValue::Bool(true)),
+            ("ironing_angle", ConfigValue::Float(0.0)),
+            ("ironing_inset", ConfigValue::Float(inset)),
+        ])
+    };
+    let make_region = || region_with(Some(0), None, vec![square_polygon(0.0, 0.0, 10.0)]);
+    let out_zero = run_with(&cfg_for_inset(0.0), &[make_region()]);
+    let out_explicit = run_with(&cfg_for_inset(0.2), &[make_region()]);
+    assert_all_paths_ironing(out_zero.ironing_paths());
+    let points_zero: Vec<(f32, f32)> = out_zero
+        .ironing_paths()
+        .iter()
+        .flat_map(|path| path.points.iter().map(|point| (point.x, point.y)))
+        .collect();
+    let points_explicit: Vec<(f32, f32)> = out_explicit
+        .ironing_paths()
+        .iter()
+        .flat_map(|path| path.points.iter().map(|point| (point.x, point.y)))
+        .collect();
+    assert_eq!(
+        points_zero, points_explicit,
+        "zero inset must equal the half-line-width (0.2 mm) inset"
+    );
+    let (min_x, min_y, max_x, max_y) = point_bounds(out_zero.ironing_paths());
+    let eps = 1.0e-4_f32;
+    assert!(
+        (min_x + 4.8).abs() < eps
+            && (min_y + 4.8).abs() < eps
+            && max_x <= 4.8 + eps
+            && max_y <= 4.8 + eps
+            && (max_x - 4.8).abs() < 0.11
+            && (max_y - 4.8).abs() < 0.11,
+        "effective 0.2 mm inset must shrink the centered 10 mm square to [-4.8, 4.8]^2, got ({min_x}, {min_y}, {max_x}, {max_y})"
+    );
+}
+
+#[test]
+fn legacy_ironing_enabled_is_not_a_top_mode() {
+    let cfg = config_with(&[
+        ("ironing_enabled", ConfigValue::Bool(true)),
+        ("ironing_angle", ConfigValue::Float(0.0)),
+        ("ironing_angle_fixed", ConfigValue::Bool(false)),
+        ("ironing_inset", ConfigValue::Float(0.0)),
+        ("infill_direction", ConfigValue::Float(45.0)),
+        ("ironing_speed", ConfigValue::Float(20.0)),
+        ("ironing_flow", ConfigValue::Float(10.0)),
+        ("ironing_spacing", ConfigValue::Float(0.1)),
+        (
+            "ironing_pattern",
+            ConfigValue::String("rectilinear".to_string()),
+        ),
+    ]);
+    let module = TopSurfaceIroning::from_config(&cfg)
+        .expect("a view without ironing_type must default to no ironing");
+    assert!(
+        !module.enabled(),
+        "legacy ironing_enabled must not enable the canonical top module"
+    );
+    let region = region_with(Some(0), None, vec![square_polygon(0.0, 0.0, 10.0)]);
+    let mut output = InfillOutputBuilder::new();
+    module
+        .run_infill(0, &[region], &empty_paint_view(), &mut output, &cfg)
+        .expect("run_infill with canonical default mode");
+    assert!(
+        output.ironing_paths().is_empty(),
+        "legacy ironing_enabled=true must emit no ironing path"
     );
 }

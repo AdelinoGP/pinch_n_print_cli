@@ -9,7 +9,7 @@
 //!
 //! Three assertions:
 //!   1. At least one `;TYPE:Ironing` line appears in the produced G-code
-//!      when `ironing_enabled = true`.
+//!      when `ironing_type = "topmost"`.
 //!   2. Every `G1 X… Y…` line within a `;TYPE:Ironing` block has its
 //!      (X, Y) within the staircase's known top-step footprint (with a
 //!      generous tolerance for extrusion-width clipping).
@@ -45,7 +45,7 @@ fn shared_staircase_paths() -> (&'static Path, &'static Path) {
         std::fs::write(
             &cfg,
             "{\n  \
-                \"ironing_enabled\": true,\n  \
+                \"ironing_type\": \"topmost\",\n  \
                 \"ironing_spacing\": 0.2,\n  \
                 \"ironing_speed\": 15.0,\n  \
                 \"ironing_flow\": 15,\n  \
@@ -171,13 +171,13 @@ fn config_path(tmp: &tempfile::TempDir) -> PathBuf {
     let p = tmp.path().join("staircase_ironing.json");
     std::fs::write(
         &p,
-        // ironing_enabled = true with conservative defaults so the module
+        // ironing_type = topmost with conservative defaults so the module
         // actually fires on the staircase top surfaces. `ironing_flow` = 15
         // is coPercent magnitude (15 = 15%) — canonical `ironing_flow`
         // domain, `PrintConfigDef::init_fff_params`
         // (`OrcaSlicerDocumented/src/libslic3r/PrintConfig.cpp`).
         "{\n  \
-            \"ironing_enabled\": true,\n  \
+            \"ironing_type\": \"topmost\",\n  \
             \"ironing_spacing\": 0.2,\n  \
             \"ironing_speed\": 15.0,\n  \
             \"ironing_flow\": 15,\n  \

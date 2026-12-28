@@ -79,11 +79,12 @@ fn slice_fixture_file(model_path: &PathBuf) -> SliceOutcome {
         model_label: model_path.to_string_lossy().into_owned(),
         module_dirs: vec![module_dir],
         no_default_module_paths: true,
-        // Ironing defaults to OFF (OrcaSlicer parity, commit d11f9ff8), so this
-        // per-painted-color ironing regression must enable it explicitly.
+        // Ironing defaults to OFF (canonical `ironing_type = no ironing`), so
+        // this per-painted-color ironing regression must select a mode
+        // explicitly.
         config_overrides: std::collections::HashMap::from([(
-            "ironing_enabled".to_string(),
-            ConfigValue::Bool(true),
+            "ironing_type".to_string(),
+            ConfigValue::String("topmost".to_string()),
         )]),
         ..Default::default()
     };
@@ -177,7 +178,7 @@ fn cube_4color_ironing_per_painted_top_color() {
         "cube_4color must emit at least one `;TYPE:Ironing` block (ironing enabled via config override); \
          found 0. Pre-fix a single `;TYPE:Ironing` block was emitted for only one of the two \
          top-surface colors; if the assertion is failing for the opposite reason (zero ironing \
-         at all) check that top-surface-ironing is loaded and ironing_enabled is true."
+         at all) check that top-surface-ironing is loaded and ironing_type is topmost."
     );
 
     // The two top-surface tools are T0 (orange) and T3 (red). T1 and T2 are
