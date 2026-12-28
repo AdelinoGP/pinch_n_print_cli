@@ -16,7 +16,11 @@ use std::sync::Arc;
 
 use slicer_config::resolution::{query_z_grid, resolve_scope_stack};
 use slicer_config::{ExpansionContext, ResolutionTarget};
-use slicer_ir::{ConfigKey, ConfigValue, RegionKey, RegionPlan, ResolvedConfig};
+use slicer_ir::{
+    BoundingBox3, ConfigKey, ConfigValue, FacetPaintData, IndexedTriangleSet, MeshIR, ObjectMesh,
+    PaintLayer, PaintSemantic, PaintValue, Point3, RegionKey, RegionPlan, ResolvedConfig,
+    Transform3d,
+};
 use slicer_model_io::load_model;
 use slicer_runtime::pipeline::{
     run_pipeline_with_raw_config, PipelineConfig, PipelineError, PipelineStageRunners,
@@ -434,8 +438,8 @@ fn count_occurrences(haystack: &str, needle: &str) -> usize {
 // POSITIVE TESTS (10)
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-/// AC-1: default config; out.gcode contains M190 S60, M109 S215, and
-/// PRINT_START EXTRUDER=215 BED=60 each exactly once.
+/// AC-1: default config; out.gcode contains M190 S60, M109 S200, and
+/// PRINT_START EXTRUDER=200 BED=60 each exactly once.
 #[test]
 fn start_gcode_default_substitutes() {
     let gcode = slice_default();
@@ -447,14 +451,14 @@ fn start_gcode_default_substitutes() {
         &gcode[..gcode.len().min(600)]
     );
     assert_eq!(
-        count_occurrences(&gcode, "M109 S215"),
+        count_occurrences(&gcode, "M109 S200"),
         1,
-        "M109 S215 must appear exactly once"
+        "M109 S200 must appear exactly once"
     );
     assert_eq!(
-        count_occurrences(&gcode, "PRINT_START EXTRUDER=215 BED=60"),
+        count_occurrences(&gcode, "PRINT_START EXTRUDER=200 BED=60"),
         1,
-        "PRINT_START EXTRUDER=215 BED=60 must appear exactly once"
+        "PRINT_START EXTRUDER=200 BED=60 must appear exactly once"
     );
 }
 
@@ -858,13 +862,13 @@ fn substitution_uses_overridden_temp_values() {
         "default bed temp must not appear in M190 when overridden to 65"
     );
     assert_eq!(
-        count_occurrences(&gcode, "M109 S215"),
+        count_occurrences(&gcode, "M109 S200"),
         0,
         "default nozzle temp must not appear in M109 when overridden to 220"
     );
     assert!(
-        !gcode.contains("EXTRUDER=215"),
-        "default EXTRUDER=215 must NOT appear when overridden"
+        !gcode.contains("EXTRUDER=200"),
+        "default EXTRUDER=200 must NOT appear when overridden"
     );
     assert!(
         !gcode.contains("BED=60"),
@@ -973,8 +977,8 @@ fn module_manifest_registers_five_keys_with_expected_types_and_defaults() {
         "CONFIG_BLOCK must contain '; bed_temperature_initial_layer_single = 60'"
     );
     assert!(
-        config_block.contains("; nozzle_temperature_initial_layer = 215"),
-        "CONFIG_BLOCK must contain '; nozzle_temperature_initial_layer = 215'"
+        config_block.contains("; nozzle_temperature_initial_layer = 200"),
+        "CONFIG_BLOCK must contain '; nozzle_temperature_initial_layer = 200'"
     );
     assert!(
         config_block.contains("; nozzle_diameter = 0.4"),
@@ -1001,7 +1005,7 @@ fn new_keys_appear_in_config_block() {
         "; machine_start_gcode =",
         "; machine_end_gcode =",
         "; bed_temperature_initial_layer_single = 60",
-        "; nozzle_temperature_initial_layer = 215",
+        "; nozzle_temperature_initial_layer = 200",
         "; nozzle_diameter = 0.4",
     ] {
         assert_eq!(
@@ -1282,4 +1286,239 @@ fn multi_extruder_machine_injects_time_lapse_on_a_non_i3_printer() {
         one_nozzle, 0,
         "a one-nozzle corexy print is neither i3 nor multi-extruder, so the          gate must stay closed"
     );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Packet 66 (P92) AC-9: full run_slice + CONFIG_BLOCK + rebuilt guest WASM
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn p92_identity_transform() -> Transform3d {
+    Transform3d {
+        matrix: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+    }
+}
+
+fn p92_cube(origin_x: f32, origin_y: f32, extent: f32) -> IndexedTriangleSet {
+    let x0 = origin_x;
+    let x1 = origin_x + extent;
+    let y0 = origin_y;
+    let y1 = origin_y + extent;
+    let z0 = 0.0_f32;
+    let z1 = extent;
+    let point = |x: f32, y: f32, z: f32| Point3 { x, y, z };
+    IndexedTriangleSet {
+        vertices: vec![
+            point(x0, y0, z0),
+            point(x1, y0, z0),
+            point(x1, y1, z0),
+            point(x0, y1, z0),
+            point(x0, y0, z1),
+            point(x1, y0, z1),
+            point(x1, y1, z1),
+            point(x0, y1, z1),
+        ],
+        indices: vec![
+            0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7,
+            6, 3, 0, 4, 3, 4, 7,
+        ],
+    }
+}
+
+fn p92_mesh_object(id: &str, origin_x: f32, tool_one: bool) -> ObjectMesh {
+    let mesh = p92_cube(origin_x, 0.0, 4.0);
+    let paint_data = tool_one.then(|| FacetPaintData {
+        layers: vec![PaintLayer {
+            semantic: PaintSemantic::Material,
+            facet_values: vec![Some(PaintValue::ToolIndex(1)); mesh.indices.len() / 3],
+            strokes: vec![],
+        }],
+    });
+    ObjectMesh {
+        id: id.to_string(),
+        mesh,
+        transform: p92_identity_transform(),
+        world_z_extent: Some((0.0, 4.0)),
+        paint_data,
+        ..Default::default()
+    }
+}
+
+fn p92_two_tool_mesh() -> Arc<MeshIR> {
+    Arc::new(MeshIR {
+        objects: vec![
+            p92_mesh_object("p92-tool-zero", 0.0, false),
+            p92_mesh_object("p92-tool-one", 10.0, true),
+        ],
+        build_volume: BoundingBox3 {
+            min: Point3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            max: Point3 {
+                x: 200.0,
+                y: 200.0,
+                z: 200.0,
+            },
+        },
+        ..Default::default()
+    })
+}
+
+fn p92_list(values: &[&str]) -> ConfigValue {
+    ConfigValue::List(
+        values
+            .iter()
+            .map(|value| ConfigValue::String((*value).to_string()))
+            .collect(),
+    )
+}
+
+fn p92_run_slice(mesh: Arc<MeshIR>, overrides: HashMap<String, ConfigValue>) -> String {
+    run_slice(SliceRunOptions {
+        mesh,
+        model_label: String::from("p92-thermal-end-to-end"),
+        module_dirs: vec![core_modules_dir()],
+        no_default_module_paths: true,
+        config_overrides: overrides,
+        ..Default::default()
+    })
+    .expect("run_slice must succeed")
+    .gcode_text
+}
+
+#[test]
+fn two_tool_thermal_chamber_and_exhaust_end_to_end() {
+    let overrides: HashMap<String, ConfigValue> = HashMap::from([
+        (
+            "machine_start_gcode".to_string(),
+            ConfigValue::String("START_MARKER_TWO_TOOL".to_string()),
+        ),
+        (
+            "machine_end_gcode".to_string(),
+            ConfigValue::String("END_MARKER_TWO_TOOL".to_string()),
+        ),
+        ("nozzle_temperature".to_string(), p92_list(&["210", "235"])),
+        ("chamber_temperature".to_string(), p92_list(&["0", "45"])),
+        (
+            "activate_chamber_temp_control".to_string(),
+            p92_list(&["false", "true"]),
+        ),
+        (
+            "activate_air_filtration".to_string(),
+            p92_list(&["true", "false"]),
+        ),
+        (
+            "during_print_exhaust_fan_speed".to_string(),
+            p92_list(&["40", "80"]),
+        ),
+        (
+            "activate_air_filtration_on_completion".to_string(),
+            p92_list(&["false", "false"]),
+        ),
+    ]);
+    let gcode = p92_run_slice(p92_two_tool_mesh(), overrides);
+
+    // Start: M191 S45 before the start G-code, then M106 P3 S102 after it.
+    let m191 = "M191 S45 ;set chamber_temperature and wait for it to be reached";
+    let start_p3 = "M106 P3 S102 ; enable exhaust fan ";
+    let m191_at = gcode.find(m191).unwrap_or_else(|| {
+        panic!(
+            "M191 S45 must be emitted; gcode head:\n{}",
+            &gcode[..gcode.len().min(1200)]
+        )
+    });
+    let start_at = gcode
+        .find("START_MARKER_TWO_TOOL")
+        .expect("custom start marker must execute");
+    let start_p3_at = gcode.find(start_p3).unwrap_or_else(|| {
+        panic!(
+            "start M106 P3 S102 must be emitted; gcode head:\n{}",
+            &gcode[..gcode.len().min(1200)]
+        )
+    });
+    assert!(
+        m191_at < start_at && start_at < start_p3_at,
+        "expected M191 < START < M106 P3 S102, got indices {m191_at}, {start_at}, {start_p3_at}"
+    );
+    assert_eq!(
+        count_occurrences(&gcode, m191),
+        1,
+        "M191 S45 must appear exactly once"
+    );
+    assert_eq!(
+        count_occurrences(&gcode, start_p3),
+        1,
+        "start M106 P3 S102 must appear exactly once"
+    );
+
+    // Layer-2 M104 for each used tool differing from the 200 default.
+    assert_eq!(
+        count_occurrences(&gcode, "M104 T0 S210"),
+        1,
+        "tool 0 must emit M104 T0 S210 once on layer 2"
+    );
+    assert_eq!(
+        count_occurrences(&gcode, "M104 T1 S235"),
+        1,
+        "tool 1 must emit M104 T1 S235 once on layer 2"
+    );
+
+    // End: M141 S0 after end G-code, with no trailing P3 (on_completion false).
+    let end_marker = gcode
+        .find("END_MARKER_TWO_TOOL")
+        .expect("custom end marker must execute");
+    let m141 = "M141 S0;set chamber_temperature";
+    let m141_at = gcode.find(m141).unwrap_or_else(|| {
+        panic!(
+            "M141 S0 must be emitted; gcode tail:\n{}",
+            &gcode[gcode.len().saturating_sub(1200)..]
+        )
+    });
+    assert!(
+        end_marker < m141_at,
+        "M141 S0 ({m141_at}) must follow end G-code ({end_marker})"
+    );
+    assert_eq!(
+        count_occurrences(&gcode, m141),
+        1,
+        "M141 S0 must appear exactly once"
+    );
+    let tail_after_m141 = &gcode[m141_at..];
+    assert!(
+        !tail_after_m141.contains("M106 P3"),
+        "on_completion = false must leave no trailing M106 P3 after M141 S0"
+    );
+
+    // CONFIG_BLOCK carries comma-separated per-tool vectors.
+    let config_start = gcode
+        .find("; CONFIG_BLOCK_START")
+        .expect("CONFIG_BLOCK_START must be present");
+    let config_end = gcode
+        .find("; CONFIG_BLOCK_END")
+        .expect("CONFIG_BLOCK_END must be present");
+    let block = &gcode[config_start..config_end];
+    assert!(
+        block.contains("; nozzle_temperature = 210,235"),
+        "CONFIG_BLOCK must contain comma-separated nozzle_temperature 210,235"
+    );
+    assert!(
+        block.contains("; chamber_temperature = 0,45"),
+        "CONFIG_BLOCK must contain comma-separated chamber_temperature 0,45"
+    );
+}
+
+#[test]
+fn single_tool_default_slice_stays_silent_on_p92_commands() {
+    let mesh = Arc::new(load_model(&stl_fixture_path()).expect("fixture STL load must succeed"));
+    let gcode = p92_run_slice(mesh, HashMap::new());
+    for forbidden in ["M104 ", "M104 T", "M191", "M141", "M106 P2", "M106 P3"] {
+        assert!(
+            !gcode.contains(forbidden),
+            "single-tool default slice must stay silent on {forbidden:?}; gcode head:\n{}",
+            &gcode[..gcode.len().min(1200)]
+        );
+    }
 }

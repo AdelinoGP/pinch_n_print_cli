@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_66_per-filament-nozzle-chamber-temperature
-status: draft
+status: implemented
 ---
 
 # Per-filament nozzle, chamber, vitrification, and exhaust-fan control
@@ -221,3 +221,80 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log` (AGENTS.
 
 - `docs/15_config_keys_reference.md`: regenerate via `cargo xtask gen-config-docs` (adds all 12 new keys under `machine-gcode-emit` and removes the pre-existing `nozzle_temperature_initial_layer` `215` vs `200.0` deviation row). Check: `cargo xtask gen-config-docs --check && rg -q 'chamber_minimal_temperature' docs/15_config_keys_reference.md && rg -q 'temperature_vitrification' docs/15_config_keys_reference.md`
 - `docs/specs/orca-feature-gap/map.md` (orchestrator commit, outside concurrent authoring): retire `DIV-A` in `## Out of scope`, record ticket `173` resolved, and note ticket `209` unblocked.
+
+## Implementation closure record (2026-12-27)
+
+Implemented on branch `pkt/66-per-filament-nozzle-chamber-temperature`.
+
+### Files changed
+
+- `modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml`: declared the 12 new keys and aligned `nozzle_temperature_initial_layer` to canonical `200 / [0, 1500] / vector_scope = "tool" / TOOL_CAPABLE`.
+- `modules/core-modules/machine-gcode-emit/src/lib.rs`: used-tool tracking, `[key[i]]` vector placeholders, derived scalars (`overall_chamber_temperature`, `min_vitrification_temperature`, `temperature` / `first_layer_temperature`, `during_print_exhaust_fan_speed_num`), toolchange `old_filament_temp` / `new_filament_temp`, `PrintStart` chamber (`M191` + `auxiliary_fan` bracket + `custom_gcode_sets_temperature` suppression) and `PrintStart`/`PrintEnd` exhaust (`M106 P3`), and `PrintEnd` chamber-off (`M141 S0`).
+- `crates/slicer-gcode/src/emit.rs`: `DefaultGCodeEmitter::tool_extension_i64`, used-tool collection from instance rows, per-instance `second_layer_things_done`, and the layer-2 `GCodeCommand::Temperature` transition.
+- `crates/slicer-gcode/src/serialize.rs`: Rule 8 D10 parity fix — `ConfigValue::List` of `Bool` now serializes in `CONFIG_BLOCK` with comma separators (`0,1`) matching canonical `ConfigOptionBoolsTempl::serialize` / installed OrcaSlicer 2.5.1 (previously `;`-joined). New unit test `config_block_joins_bool_list_values_with_commas`.
+- Tests:
+  - `modules/core-modules/machine-gcode-emit/tests/thermal_and_exhaust_config_schema_tdd.rs` (new, AC-1 / AC-N1 schema)
+  - `modules/core-modules/machine-gcode-emit/tests/thermal_and_exhaust_emission_tdd.rs` (new, AC-3..AC-7, AC-N2, AC-N3)
+  - `modules/core-modules/machine-gcode-emit/tests/machine_gcode_emit_tdd.rs`, `by_object_transition_tdd.rs`, `src/property_tests.rs`: legacy `215` default fixtures aligned to canonical `200`.
+  - `crates/slicer-gcode/tests/gcode_emit_tdd.rs`: four `second_layer_nozzle_temperature_*` tests (AC-2).
+  - `crates/slicer-gcode/tests/by_object_emission_tdd.rs`: `second_layer_temperature_resets_per_object` (AC-2).
+  - `crates/slicer-config/tests/registry_assembly_tdd.rs`: `shared_auxiliary_fan_reconciles` (AC-8).
+  - `crates/slicer-scheduler/tests/integration/config_bounds_enforcement_tdd.rs`: `p92_thermal_and_exhaust_bounds` (AC-N1).
+  - `crates/slicer-runtime/tests/integration/machine_start_end_gcode_emission_tdd.rs`: `two_tool_thermal_chamber_and_exhaust_end_to_end` and `single_tool_default_slice_stays_silent_on_p92_commands` (AC-9); legacy `215` expectations aligned to `200`.
+  - `crates/slicer-runtime/tests/contract/integrated_parity_machine_gcode_emit_tdd.rs` and `crates/slicer-runtime/tests/e2e/by_object_emission_e2e_tdd.rs`: legacy `215` expectations aligned to `200`.
+- `docs/15_config_keys_reference.md`: regenerated via `cargo xtask gen-config-docs` (480 module keys, 82 host keys, 33 Orca deviations; the `nozzle_temperature_initial_layer` `215` vs `200.0` deviation row is gone and all 12 new keys appear under `machine-gcode-emit`).
+
+### Deviations from the authored plan
+
+- **AC-N1 non-bool fixture:** installed repo validation intentionally accepts canonical CLI bool spellings (`"yes"`/`"no"`/`"on"`/`"off"`/`"1"`/`"0"` via `cli_bool_spelling` in `slicer_ir::slice_ir`, and `validate_extension` in `slicer_config`), so `activate_chamber_temp_control = "yes"` normalizes to a valid bool rather than failing. `p92_thermal_and_exhaust_bounds` therefore exercises the rejection with a value outside that documented roster (`"maybe"`), while still asserting the key-naming `TypeMismatch`. No validation behavior was weakened.
+- **Rule 8 D10 bool-vector `CONFIG_BLOCK` separator:** fixed in `crates/slicer-gcode/src/serialize.rs` as noted above; the closed tree matches OrcaSlicer's `; activate_chamber_temp_control = 0,1` representation.
+- **Rule 9 deferral drafts:** returned unnumbered below; no numbered issue files created.
+
+### Verification results (closing tree)
+
+- `cargo build --workspace` — exit 0.
+- `cargo check --workspace --all-targets` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (`0 violation(s) in 0 file(s)`).
+- `cargo xtask check-fmt` — exit 0 (`80 package(s) clean`).
+- `cargo xtask check-test-quality` — exit 0 (`0 finding(s) in 0 file(s)`).
+- `cargo xtask gen-config-docs --check` — exit 0 (`OK: doc 15 generated sections current`); `rg -q chamber_minimal_temperature` and `rg -q temperature_vitrification` both match `docs/15_config_keys_reference.md`.
+- `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` — all exit 0 (lockfiles synced; guests rebuilt; final check fresh).
+- `cargo test -p machine-gcode-emit` — all green: `by_object_transition_tdd` 9, `flush_keys_config_schema_tdd` 2, `machine_gcode_emit_tdd` 39, `manual_filament_change_config_schema_tdd` 1, `pressure_advance_config_schema_tdd` 2, `slicer_module_binding_tdd` 1, `thermal_and_exhaust_config_schema_tdd` 3, `thermal_and_exhaust_emission_tdd` 10; 0 failed.
+- `cargo test -p slicer-gcode --test gcode_emit_tdd --test by_object_emission_tdd` — 47 + 21 passed; `cargo test -p slicer-gcode --lib -- config_block_joins_bool_list_values_with_commas` — 1 passed.
+- `cargo test -p slicer-config --test registry_assembly_tdd` — 29 passed.
+- `cargo test -p slicer-scheduler --test scheduler_integration -- config_bounds_enforcement_tdd` — 36 passed.
+- `cargo test -p slicer-runtime --test integration -- machine_start_end_gcode_emission_tdd gcode_header_thumbnail_config_blocks_tdd` — 47 passed (21 + 26), including AC-9.
+- `cargo test -p slicer-runtime --test contract -- integrated_parity_machine_gcode_emit` — 1 passed.
+- `cargo test -p slicer-runtime --test e2e -- by_object_emission_e2e_tdd` — 5 passed.
+
+### Rule 8 live differential
+
+- OrcaSlicer: installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`, artifact header `; generated by OrcaSlicer 2.5.1`.
+- Presets: `target/orca-vendor` materialized by `prepare_orca_vendor.ps1` (`Bambu Lab X1 Carbon 0.4 nozzle.json`, `0.20mm Standard @BBL X1C.json`, `Bambu PLA Basic @BBL X1C.json`). For deterministic per-filament values, two scratch filament presets (`P92 Filament A/B`) derived from `Bambu PLA Basic @BBL X1C.json` were registered in the scratch `target/orca-vendor/BBL.json` bundle.
+- Models: `target/scratch/orca-diff-66/models/cube20.stl` (20×20×10 mm synthetic cube, single-tool D1–D9) and `target/scratch/orca-diff-66/models/two_tool.3mf` (two 10 mm synthetic cubes, sidecar `extruder` 1/2, multi-tool D10; generated by `make_two_tool_3mf.py`).
+- Driver/evidence: `target/scratch/orca-diff-66/run_diff66.py`, `diff66_results.json`, `diff66_summary.md`, per-case `out/orca_*` and `out/port_*` outputs.
+- Orca command shape: `orca-slicer.exe --slice 0 --load-settings <machine>;<process> --load-filaments <filament A[;B]> --arrange 0 --enable-prime-tower=0 --auxiliary-fan=<0|1> --additional-cooling-fan-speed 0 --machine-start-gcode <template> --machine-end-gcode END --change-filament-gcode CHANGE [per-case overrides] --outputdir <dir> <model>`.
+- Port command shape: `target/debug/pnp_cli.exe slice --model <model> --module-dir modules/core-modules --no-default-module-paths --config <per-case JSON> --output <out.gcode> --no-progress-events` with matching thermal/start/end values and `additional_cooling_fan_speed = 0`.
+- Both engines used `filament_start_gcode = FSTART` / `filament_end_gcode = FEND` to remove vendor-boilerplate fan lines from comparison; neither changes any of the 13 keys under test.
+
+| Case | CLI / preset overrides | OrcaSlicer 2.5.1 | Port | Verdict |
+|---|---|---|---|---|
+| D1 default (200/200) | shared baseline, `auxiliary_fan=0`, `activate_chamber_temp_control=0` | zero layer-2 `M104`; no `M191`/`M141`; no `M106 P2`/`P3` | same | Match |
+| D2 `nozzle_temperature=220` (init 200) | same | one layer-2 `M104 S220 ; set nozzle temperature` | one layer-2 `M104 T0 S220` | Match on value/position; formatting/comment divergence is the deferred `GcodeFlavor::set_temperature` Rule 9 item |
+| D3 `nozzle_temperature=0` (init 200) | same | zero layer-2 `M104` (`> 0` guard) | zero layer-2 `M104` | Match |
+| D4 chamber 50 | `activate_chamber_temp_control=1`, `chamber_temperature=50` | `M191 S50 ;set chamber_temperature and wait for it to be reached` before `START`; `M141 S0;set chamber_temperature` after `END` | identical lines and order | Match |
+| D5 D4 + auxiliary fan | `auxiliary_fan=1` | `M106 P2 S255` immediately before `M191 S50`; `M106 P2 S0` immediately after; no `P2` around end `M141 S0` | identical bracket and adjacency; no `P2` around `M141 S0` | Match (extra standalone `P2 S0` part-cooling lines are outside the chamber bracket on both engines) |
+| D6 D4 + start template `M191 S45` | `machine_start_gcode=M191 S45` | synthesized `M191 S50` suppressed; end `M141 S0` still emitted | same | Match |
+| D7 air filtration | `activate_air_filtration=1`, `during_print_exhaust_fan_speed=90`, `complete_print_exhaust_fan_speed=98` | `M106 P3 S229` after `START`; `M106 P3 S249` after `END` | `M106 P3 S229 ; enable exhaust fan` after `START`; `M106 P3 S249 ; enable exhaust fan` after `END` | Match on numeric PWM/order (229/249 prove truncation); comment-text difference is the packet's recorded `full_gcode_comment` divergence |
+| D8 D7 + during-print off | `activate_air_filtration_during_print=0` | no start `M106 P3`; end `M106 P3 S249` emitted | same | Match |
+| D9 placeholder template | `P92 CM=[chamber_minimal_temperature] OC=[overall_chamber_temperature] MV=[min_vitrification_temperature] EX=[during_print_exhaust_fan_speed_num]` with CM 33, chamber 50, vitrification 60, speed 40 | `P92 CM=33 OC=50 MV=60 EX=102` | `P92 CM=33 OC=50 MV=60 EX=102` | Match |
+| D10 2-tool | presets A/B: `nozzle_temperature` 210/235 (init 200/200), `chamber_temperature` 0/45, `activate_chamber_temp_control` 0/1, `temperature_vitrification` 60/100, `during_print_exhaust_fan_speed` 40/80, `activate_air_filtration` 1/0, `during` 1/1, `completion` 0/0; template `P92D N=[nozzle_temperature_0]…` (Orca legacy syntax) vs `[nozzle_temperature[0]]…` (port AC-3 syntax) | `M191 S45`; template `P92D N=210,235 C=0,45 V=60,100 E=102,204 OC=45 MV=60`; start `M106 P3 S102`; end `M141 S0` with no trailing `P3`; `M104 S210`/`M104 S235` emitted on layer 2 (and additionally at each toolchange); `CONFIG_BLOCK`: `nozzle_temperature = 210,235`, `chamber_temperature = 0,45`, `temperature_vitrification = 60,100`, `during_print_exhaust_fan_speed = 40,80`, `complete_print_exhaust_fan_speed = 40,98`, `activate_chamber_temp_control = 0,1`, `activate_air_filtration = 1,0`, `activate_air_filtration_during_print = 1,1`, `activate_air_filtration_on_completion = 0,0` | `M191 S45`; identical template values; start `M106 P3 S102 ; enable exhaust fan`; end `M141 S0` with no trailing `P3`; layer-2 transition emits `M104 T0 S210` and `M104 T1 S235`; identical comma-separated `CONFIG_BLOCK` values for all listed keys | Match on all packet parity points. Notes: (a) installed Orca 2.5.1 rejects literal numeric `[key[0]]` (its parser expects legacy `[key_0]` or a symbol index); port implements AC-3 numeric indexing and matched values against Orca's equivalent legacy syntax; (b) extra Orca per-toolchange `M104` lines belong to deferred `single_extruder_multi_material` / toolchange behavior (Rule 9 item 2); (c) port comments on `M106 P3` are the packet's recorded full-comment divergence |
+
+Unrecorded divergences found: none. The D10 bool-vector `CONFIG_BLOCK` separator divergence uncovered during the differential was fixed in-tree (`crates/slicer-gcode/src/serialize.rs`) and pinned by `config_block_joins_bool_list_values_with_commas`.
+
+### Rule 9 deferral drafts (unnumbered — orchestrator assigns IDs)
+
+1. **Reconcile `GcodeFlavor::set_temperature` with canonical `GCodeWriter::set_temperature`.** `crates/slicer-gcode/src/flavor.rs` emits `M104 T<tool> S<celsius>` while canonical `GCodeWriter::set_temperature` orders `S` before `T`, suppresses `T` for single-extruder prints, formats integer temperatures without a decimal suffix, and appends ` ; set nozzle temperature` (currently pinned by `crates/slicer-gcode/tests/gcode_flavor_dialect_tdd.rs::rrf_temperature_uses_g10_and_m116`). Observed live in D2/D10.
+2. **Wire `single_extruder_multi_material` gating on the layer-2 transition and non-prime-tower toolchange `M104`.** `GCode::process_layer` / `GCode::set_extruder` skip non-current extruder transitions under `single_extruder_multi_material || m_ooze_prevention.enable` and emit toolchange temperatures on the single-nozzle multi-material path; `single_extruder_multi_material` is currently only a residual entry in `ORCA_CONFIG_PADDING`, and `ooze_prevention` is owned by ticket 139. Observed live in D10 (extra per-toolchange `M104` lines in OrcaSlicer 2.5.1).
+3. **Expose `GCodeProcessorResult::filament_vitrification_temperature` preview/statistics metadata.** Canonical `GCodeProcessor::apply_config` (`OrcaSlicerDocumented/src/libslic3r/GCode/GCodeProcessor.cpp`) populates `m_result.filament_vitrification_temperature[i]`; PnP has no `GCodeProcessor` equivalent, so the placeholder/emission half is implemented here and the preview metadata half remains deferred.

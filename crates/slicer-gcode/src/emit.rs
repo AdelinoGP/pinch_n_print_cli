@@ -16,7 +16,7 @@
 //! - OrcaSlicerDocumented/tests/fff_print/test_gcodewriter.cpp — test patterns
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rayon::prelude::*;
 use slicer_ir::feedrate::resolve_internal_bridge_speed_mm;
@@ -425,6 +425,27 @@ impl DefaultGCodeEmitter {
         per_tool.unwrap_or_else(|| match self.resolved_config.extensions.get(key) {
             Some(ConfigValue::Float(value)) => *value as f32,
             _ => default,
+        })
+    }
+
+    /// Resolves an integer config key for `tool`: the per-tool overlay's
+    /// `extensions[key]`, else the global `resolved_config.extensions[key]`,
+    /// or `None` when neither bucket carries an `Int` value.
+    ///
+    /// Mirrors [`Self::tool_extension_f32`] for the per-filament thermal keys
+    /// read by canonical `GCode::process_layer`'s first-to-second-layer
+    /// transition (`nozzle_temperature` / `nozzle_temperature_initial_layer`).
+    fn tool_extension_i64(&self, tool: u32, key: &str) -> Option<i64> {
+        let per_tool =
+            self.tool_configs
+                .get(&tool)
+                .and_then(|config| match config.extensions.get(key) {
+                    Some(ConfigValue::Int(value)) => Some(*value),
+                    _ => None,
+                });
+        per_tool.or_else(|| match self.resolved_config.extensions.get(key) {
+            Some(ConfigValue::Int(value)) => Some(*value),
+            _ => None,
         })
     }
 
@@ -1494,6 +1515,19 @@ impl DefaultGCodeEmitter {
 
         let mut summary = InstanceSummary::default();
 
+        // Every tool that owns at least one entity in this instance, matching
+        // canonical `m_writer.extruders()` as read by `GCode::process_layer`'s
+        // first-to-second-layer transition.
+        let used_tools: BTreeSet<u32> = rows
+            .iter()
+            .flat_map(|layer| layer.ordered_entities.iter())
+            .map(|entity| entity.tool_index)
+            .collect();
+        // Local to the instance: sequential `by object` prints reset canonical
+        // `GCode::_do_export`'s `m_second_layer_things_done = false` for every
+        // object instance.
+        let mut second_layer_things_done = false;
+
         // Walk layers in order (already Z-sorted by LayerFinalization)
         for layer in rows {
             let layer_z = layer.z;
@@ -1548,6 +1582,28 @@ impl DefaultGCodeEmitter {
                     format_xyz(height_delta, self.gcode_xy_decimals)
                 ),
             });
+
+            // Canonical `GCode::process_layer`: once per object instance, on
+            // the second emitted layer, switch every used extruder whose
+            // other-layer nozzle temperature is positive and differs from the
+            // initial-layer temperature.
+            if summary.emitted_rows == 2 && !second_layer_things_done {
+                for &tool in &used_tools {
+                    if let (Some(temp), Some(init_temp)) = (
+                        self.tool_extension_i64(tool, "nozzle_temperature"),
+                        self.tool_extension_i64(tool, "nozzle_temperature_initial_layer"),
+                    ) {
+                        if temp > 0 && temp != init_temp {
+                            commands.push(GCodeCommand::Temperature {
+                                tool,
+                                celsius: temp as f32,
+                                wait: false,
+                            });
+                        }
+                    }
+                }
+                second_layer_things_done = true;
+            }
 
             // Cross-layer tool reset: path-optimization-default only records
             // intra-layer tool transitions, so layer N+1's first cluster

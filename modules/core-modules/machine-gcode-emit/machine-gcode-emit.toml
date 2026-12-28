@@ -129,13 +129,179 @@ max     = 120
 display = "Bed Temperature (Initial Layer)"
 group   = "Machine G-code"
 
+# Canonical `PrintConfig.cpp` `init_fff_params` / `filament_options_with_variant`
+# (`max_temp = 1500`): initial-layer nozzle temperature is a per-filament (`coInts`)
+# vector; default 200 matches `nozzle_temperature` so canonical default slices
+# emit no layer-2 transition (P92 / packet 66).
 [config.schema.nozzle_temperature_initial_layer]
-type    = "int"
-default = 215
-min     = 0
-max     = 300
-display = "Nozzle Temperature (Initial Layer)"
-group   = "Machine G-code"
+type         = "int"
+default      = 200
+min          = 0
+max          = 1500
+vector_scope = "tool"
+display      = "Nozzle Temperature (Initial Layer)"
+group        = "Machine G-code"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`: `nozzle_temperature` is the
+# after-initial-layer filament temperature (`coInts`, default 200, max 1500).
+# Consumed by `GCode::process_layer`'s first-to-second-layer transition,
+# `GCode::set_extruder`, and the `temperature` placeholder alias.
+[config.schema.nozzle_temperature]
+type         = "int"
+default      = 200
+min          = 0
+max          = 1500
+vector_scope = "tool"
+display      = "Nozzle Temperature"
+group        = "Machine G-code"
+description  = "OrcaSlicer coInts key nozzle_temperature (other layers); drives the first-to-second-layer M104/G10 transition and the temperature placeholder."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`: chamber target temperature
+# (`coInts`, default 0, max 1500). `GCode::_do_export` takes the max across used
+# extruders and emits `M191` at print start and `M141 S0` at print end when
+# `activate_chamber_temp_control` is set.
+[config.schema.chamber_temperature]
+type         = "int"
+default      = 0
+min          = 0
+max          = 1500
+vector_scope = "tool"
+display      = "Chamber Temperature"
+group        = "Machine G-code"
+description  = "OrcaSlicer coInts key chamber_temperature; max across used tools drives M191 at start and M141 S0 at end."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`: `chamber_minimal_temperature`
+# (`coInts`, default 0, max 1500). Placeholder-only: `GCode::_do_export` exposes
+# `[chamber_minimal_temperature]` / `[chamber_minimal_temperature[i]]` and its
+# tooltip states it emits no `M141`/`M191` by itself.
+[config.schema.chamber_minimal_temperature]
+type         = "int"
+default      = 0
+min          = 0
+max          = 1500
+vector_scope = "tool"
+display      = "Chamber Minimal Temperature"
+group        = "Machine G-code"
+description  = "OrcaSlicer coInts key chamber_minimal_temperature (placeholder only; emits no M141/M191)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`: `temperature_vitrification`
+# (`coInts`, default 100, no bounds). `GCode::_do_export` exposes the minimum
+# across used extruders as `min_vitrification_temperature`.
+[config.schema.temperature_vitrification]
+type         = "int"
+default      = 100
+vector_scope = "tool"
+display      = "Temperature Vitrification"
+group        = "Machine G-code"
+description  = "OrcaSlicer coInts key temperature_vitrification; min across used tools drives min_vitrification_temperature."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`: `activate_chamber_temp_control`
+# (`coBools`, default false). OR across used extruders gates the M191/M141 pair
+# in `GCode::_do_export`.
+[config.schema.activate_chamber_temp_control]
+type         = "bool"
+default      = false
+vector_scope = "tool"
+display      = "Activate Chamber Temperature Control"
+group        = "Machine G-code"
+description  = "OrcaSlicer coBools key activate_chamber_temp_control; any used tool true enables M191/M141 chamber emission."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`: `support_air_filtration`
+# (`coBool`, default true). Master enable for both `M106 P3` exhaust-fan writes
+# in `GCode::_do_export`.
+[config.schema.support_air_filtration]
+type         = "bool"
+default      = true
+vector_scope = "none"
+display      = "Support Air Filtration"
+group        = "Machine G-code"
+description  = "OrcaSlicer coBool key support_air_filtration; outer master enable for M106 P3 exhaust-fan emission."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`: `activate_air_filtration`
+# (`coBools`, default false). Per-tool enable for both `M106 P3` writes.
+[config.schema.activate_air_filtration]
+type         = "bool"
+default      = false
+vector_scope = "tool"
+display      = "Activate Air Filtration"
+group        = "Machine G-code"
+description  = "OrcaSlicer coBools key activate_air_filtration; per-tool enable for M106 P3 exhaust-fan emission."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`:
+# `activate_air_filtration_during_print` (`coBools`, default true). Gates the
+# start-of-print `M106 P3` write (retires legacy DIV-A collapse).
+[config.schema.activate_air_filtration_during_print]
+type         = "bool"
+default      = true
+vector_scope = "tool"
+display      = "Activate Air Filtration During Print"
+group        = "Machine G-code"
+description  = "OrcaSlicer coBools key activate_air_filtration_during_print; per-tool gate for the start-of-print M106 P3."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`:
+# `activate_air_filtration_on_completion` (`coBools`, default true). Gates the
+# end-of-print `M106 P3` write (retires legacy DIV-A collapse).
+[config.schema.activate_air_filtration_on_completion]
+type         = "bool"
+default      = true
+vector_scope = "tool"
+display      = "Activate Air Filtration On Completion"
+group        = "Machine G-code"
+description  = "OrcaSlicer coBools key activate_air_filtration_on_completion; per-tool gate for the end-of-print M106 P3."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`: `during_print_exhaust_fan_speed`
+# (`coInts` percent, default 60, bounds [0, 100]). `GCode::_do_export` takes the
+# max across matching tools and `GCodeWriter::set_exhaust_fan` scales it by
+# `trunc(speed / 100.0 * 255)`.
+[config.schema.during_print_exhaust_fan_speed]
+type         = "int"
+default      = 60
+min          = 0
+max          = 100
+vector_scope = "tool"
+display      = "During Print Exhaust Fan Speed"
+group        = "Machine G-code"
+description  = "OrcaSlicer coInts key during_print_exhaust_fan_speed (percent); max across matching tools drives the start-of-print M106 P3."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`: `complete_print_exhaust_fan_speed`
+# (`coInts` percent, default 80, bounds [0, 100]). Drives the end-of-print
+# `M106 P3` through `GCodeWriter::set_exhaust_fan`.
+[config.schema.complete_print_exhaust_fan_speed]
+type         = "int"
+default      = 80
+min          = 0
+max          = 100
+vector_scope = "tool"
+display      = "Complete Print Exhaust Fan Speed"
+group        = "Machine G-code"
+description  = "OrcaSlicer coInts key complete_print_exhaust_fan_speed (percent); max across matching tools drives the end-of-print M106 P3."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Canonical `PrintConfig.cpp` `init_fff_params`: `auxiliary_fan` (`coBool`,
+# default false). `GCodeWriter::set_chamber_temperature` brackets `M191` with
+# `M106 P2 S255` / `M106 P2 S0` when true. Intentionally shared with draft
+# packet `orca-feature-gaps_62_part-cooling-fan-family-and-fan-mover`
+# (`type = "bool"`, `default = false`, `vector_scope = "none"`) so
+# `assemble_registry` reconciles both declarations cleanly.
+[config.schema.auxiliary_fan]
+type         = "bool"
+default      = false
+vector_scope = "none"
+display      = "Auxiliary Fan"
+group        = "Machine G-code"
+description  = "OrcaSlicer coBool key auxiliary_fan; brackets M191 with M106 P2 S255/S0 at print start."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
 [config.schema.nozzle_diameter]
 type        = "float"

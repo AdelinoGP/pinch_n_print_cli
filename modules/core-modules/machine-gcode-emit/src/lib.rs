@@ -60,10 +60,33 @@ pub struct MachineGcodeEmit;
 /// "first_layer_temperature is a legacy alias of nozzle_temperature_initial_layer".
 /// Applied *after* the `config.keys()` sweep, so a real config key of the same
 /// name would win if one ever appeared. These are not manifest keys.
-const PLACEHOLDER_ALIASES: &[(&str, &str)] = &[(
-    "first_layer_temperature",
+const PLACEHOLDER_ALIASES: &[(&str, &str)] = &[
+    (
+        "first_layer_temperature",
+        "nozzle_temperature_initial_layer",
+    ),
+    // Canonical `GCode::_do_export` publishes `temperature` as the
+    // `nozzle_temperature` vector and `first_layer_temperature` as
+    // `nozzle_temperature_initial_layer`.
+    ("temperature", "nozzle_temperature"),
+];
+
+/// Config keys declared with `vector_scope = "tool"` in
+/// `machine-gcode-emit.toml`; exposed as `[key[i]]` / scalar `[key]`
+/// placeholders (index 0) plus per-tool emission gates.
+const TOOL_VECTOR_KEYS: &[&str] = &[
+    "nozzle_temperature",
     "nozzle_temperature_initial_layer",
-)];
+    "chamber_temperature",
+    "chamber_minimal_temperature",
+    "temperature_vitrification",
+    "activate_chamber_temp_control",
+    "activate_air_filtration",
+    "activate_air_filtration_during_print",
+    "activate_air_filtration_on_completion",
+    "during_print_exhaust_fan_speed",
+    "complete_print_exhaust_fan_speed",
+];
 
 /// Injection sites recognized by the registry.
 ///
@@ -226,9 +249,17 @@ impl PostpassModule for MachineGcodeEmit {
         // Step 1: Read the temperature scalars. Both keys are declared `int`
         // in this module's manifest, so an always-resolved view holds them;
         // a missing or wrong-typed value is a config defect, not a
-        // 60 °C / 215 °C fallback.
+        // 60 °C / 200 °C fallback.
         let bed_temp: i64 = config.require_int("bed_temperature_initial_layer_single")?;
         let nozzle_temp: i64 = config.require_int("nozzle_temperature_initial_layer")?;
+
+        // Tools that actually print in this stream (canonical
+        // `m_writer.extruders()`): a tool is used when a `Move` executes while
+        // it is live. A unit-test fixture with no `Move` commands falls back to
+        // the host-computed tool set `0..tool_count()`, matching canonical's
+        // single-extruder default when the writer has not been primed.
+        let tool_count = slicer_sdk::host::tool_count();
+        let used_tools = used_tools_from_commands(commands, tool_count);
 
         // Step 2: Build the base substitution lookup.
         let mut base_lookup: HashMap<String, String> = HashMap::new();
@@ -251,6 +282,37 @@ impl PostpassModule for MachineGcodeEmit {
             };
             base_lookup.insert(key, val_str);
         }
+        // Vector-indexed `[key[i]]` substitution seam plus scalar `[key]`
+        // values read from index 0 (canonical `GCode::_do_export` publishes
+        // these vectors to the placeholder parser).
+        let vector_lookup = build_vector_lookup(config);
+        for (key, values) in &vector_lookup {
+            if let Some(first) = values.first() {
+                base_lookup.insert(key.clone(), first.clone());
+            }
+        }
+        // Canonical `GCode::_do_export` derived scalars over the used tools:
+        // `overall_chamber_temperature` is the max `chamber_temperature`
+        // (initial 0) and `min_vitrification_temperature` is the min
+        // `temperature_vitrification` (initial `INT_MAX`).
+        let overall_chamber_temperature = used_tools
+            .iter()
+            .map(|&tool| tool_config_i64(config, tool, "chamber_temperature").unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        base_lookup.insert(
+            "overall_chamber_temperature".to_string(),
+            overall_chamber_temperature.to_string(),
+        );
+        let min_vitrification_temperature = used_tools
+            .iter()
+            .filter_map(|&tool| tool_config_i64(config, tool, "temperature_vitrification"))
+            .min()
+            .unwrap_or(i32::MAX as i64);
+        base_lookup.insert(
+            "min_vitrification_temperature".to_string(),
+            min_vitrification_temperature.to_string(),
+        );
         // Canonical fallbacks (`PrintConfig.cpp` tooltips; the `GCode.cpp`
         // toolchange/placeholder builders): a zero flush temperature means the
         // upper bound of the recommended nozzle temperature range, and a zero
@@ -412,21 +474,75 @@ impl PostpassModule for MachineGcodeEmit {
         // `ToolChange` walked, initially 0.
         let mut current_tool = 0u32;
 
-        // Step 4: PrintStart prepends ahead of every command. It has no layer
-        // context, so layer variables stay verbatim here.
-        for (idx, point) in INJECTION_POINTS.iter().enumerate() {
-            if matches!(&point.site, &InjectionSite::PrintStart) {
-                if let Some(template) = &templates[idx] {
-                    let lookup = site_lookup(&base_lookup, &point.site, None, None, None, 0);
-                    let (resolved, unresolved) = substitute_placeholders(template, &lookup);
-                    unresolved_per_site[idx].extend(unresolved);
-                    if !resolved.trim().is_empty() {
-                        output
-                            .push_raw(resolved)
-                            .map_err(|e| ModuleError::fatal(1, format!("push_raw start: {e}")))?;
-                    }
-                }
+        // Chamber / exhaust gates are reduced over the used tools, matching
+        // canonical `GCode::_do_export`'s `m_writer.extruders()` loops.
+        let activate_chamber_temp_control_any = used_tools.iter().any(|&tool| {
+            tool_config_bool(config, tool, "activate_chamber_temp_control").unwrap_or(false)
+        });
+        let max_chamber_temp = overall_chamber_temperature;
+        let auxiliary_fan = matches!(config.get("auxiliary_fan"), Some(ConfigValue::Bool(true)));
+
+        // Step 4: PrintStart. Canonical `GCode::_do_export` resolves
+        // `machine_start_gcode` first, writes the optional chamber set (M191)
+        // when the template does not already set one, writes the resolved
+        // start G-code, then writes the optional during-print exhaust fan
+        // (M106 P3).
+        let start_idx = INJECTION_POINTS
+            .iter()
+            .position(|point| matches!(point.site, InjectionSite::PrintStart))
+            .expect("the injection registry must contain PrintStart");
+        let rendered_start = match &templates[start_idx] {
+            Some(template) => {
+                let lookup = site_lookup(
+                    config,
+                    &base_lookup,
+                    &InjectionSite::PrintStart,
+                    None,
+                    None,
+                    None,
+                    0,
+                );
+                let (resolved, unresolved) =
+                    substitute_placeholders(template, &lookup, &vector_lookup);
+                unresolved_per_site[start_idx].extend(unresolved);
+                resolved
             }
+            None => String::new(),
+        };
+        if activate_chamber_temp_control_any
+            && max_chamber_temp > 0
+            && !custom_gcode_sets_temperature(&rendered_start, 141, 191, false)
+        {
+            if auxiliary_fan {
+                output.push_raw("M106 P2 S255 ".to_string()).map_err(|e| {
+                    ModuleError::fatal(1, format!("push_raw start chamber fan: {e}"))
+                })?;
+            }
+            output
+                .push_raw(format!(
+                    "M191 S{max_chamber_temp} ;set chamber_temperature and wait for it to be reached"
+                ))
+                .map_err(|e| ModuleError::fatal(1, format!("push_raw start chamber: {e}")))?;
+            if auxiliary_fan {
+                output.push_raw("M106 P2 S0 ".to_string()).map_err(|e| {
+                    ModuleError::fatal(1, format!("push_raw start chamber fan: {e}"))
+                })?;
+            }
+        }
+        if !rendered_start.trim().is_empty() {
+            output
+                .push_raw(rendered_start)
+                .map_err(|e| ModuleError::fatal(1, format!("push_raw start: {e}")))?;
+        }
+        if let Some(line) = exhaust_fan_line(
+            config,
+            &used_tools,
+            "activate_air_filtration_during_print",
+            "during_print_exhaust_fan_speed",
+        ) {
+            output
+                .push_raw(line)
+                .map_err(|e| ModuleError::fatal(1, format!("push_raw start exhaust: {e}")))?;
         }
 
         // Step 5: Single forward walk over the input stream. Every command is
@@ -462,6 +578,7 @@ impl PostpassModule for MachineGcodeEmit {
                         let resolved = match &templates[idx] {
                             Some(template) => {
                                 let lookup = site_lookup(
+                                    config,
                                     &base_lookup,
                                     &point.site,
                                     Some(&ctx),
@@ -470,7 +587,7 @@ impl PostpassModule for MachineGcodeEmit {
                                     current_object_idx,
                                 );
                                 let (resolved, unresolved) =
-                                    substitute_placeholders(template, &lookup);
+                                    substitute_placeholders(template, &lookup, &vector_lookup);
                                 unresolved_per_site[idx].extend(unresolved);
                                 resolved
                             }
@@ -566,6 +683,7 @@ impl PostpassModule for MachineGcodeEmit {
                         }
                         if let Some(template) = &templates[idx] {
                             let lookup = site_lookup(
+                                config,
                                 &base_lookup,
                                 &point.site,
                                 Some(&ctx),
@@ -573,7 +691,8 @@ impl PostpassModule for MachineGcodeEmit {
                                 None,
                                 current_object_idx,
                             );
-                            let (resolved, unresolved) = substitute_placeholders(template, &lookup);
+                            let (resolved, unresolved) =
+                                substitute_placeholders(template, &lookup, &vector_lookup);
                             unresolved_per_site[idx].extend(unresolved);
                             if !resolved.trim().is_empty() {
                                 output.push_raw(resolved).map_err(|e| {
@@ -604,6 +723,7 @@ impl PostpassModule for MachineGcodeEmit {
                     if matches!(&point.site, &InjectionSite::ExtrusionRoleChange) {
                         if let Some(template) = &templates[idx] {
                             let lookup = site_lookup(
+                                config,
                                 &base_lookup,
                                 &point.site,
                                 Some(&ctx),
@@ -611,7 +731,8 @@ impl PostpassModule for MachineGcodeEmit {
                                 Some(extrusion_role),
                                 current_object_idx,
                             );
-                            let (resolved, unresolved) = substitute_placeholders(template, &lookup);
+                            let (resolved, unresolved) =
+                                substitute_placeholders(template, &lookup, &vector_lookup);
                             unresolved_per_site[idx].extend(unresolved);
                             if !resolved.trim().is_empty() {
                                 output.push_raw(resolved).map_err(|e| {
@@ -637,6 +758,7 @@ impl PostpassModule for MachineGcodeEmit {
                     if matches!(&point.site, &InjectionSite::FilamentStart) {
                         if let Some(template) = &templates[idx] {
                             let lookup = site_lookup(
+                                config,
                                 &base_lookup,
                                 &point.site,
                                 Some(&ctx),
@@ -644,7 +766,8 @@ impl PostpassModule for MachineGcodeEmit {
                                 None,
                                 current_object_idx,
                             );
-                            let (resolved, unresolved) = substitute_placeholders(template, &lookup);
+                            let (resolved, unresolved) =
+                                substitute_placeholders(template, &lookup, &vector_lookup);
                             unresolved_per_site[idx].extend(unresolved);
                             if !resolved.trim().is_empty() {
                                 output.push_raw(resolved).map_err(|e| {
@@ -729,6 +852,7 @@ impl PostpassModule for MachineGcodeEmit {
                     ) {
                         if let Some(template) = &templates[idx] {
                             let lookup = site_lookup(
+                                config,
                                 &base_lookup,
                                 &point.site,
                                 Some(&ctx),
@@ -736,7 +860,8 @@ impl PostpassModule for MachineGcodeEmit {
                                 None,
                                 current_object_idx,
                             );
-                            let (resolved, unresolved) = substitute_placeholders(template, &lookup);
+                            let (resolved, unresolved) =
+                                substitute_placeholders(template, &lookup, &vector_lookup);
                             unresolved_per_site[idx].extend(unresolved);
                             if !resolved.trim().is_empty() {
                                 output.push_raw(resolved).map_err(|e| {
@@ -754,27 +879,51 @@ impl PostpassModule for MachineGcodeEmit {
         }
 
         // Step 6: PrintEnd appends after the last command, resolving layer
-        // variables against the final layer context.
-        for (idx, point) in INJECTION_POINTS.iter().enumerate() {
-            if matches!(&point.site, &InjectionSite::PrintEnd) {
-                if let Some(template) = &templates[idx] {
-                    let lookup = site_lookup(
-                        &base_lookup,
-                        &point.site,
-                        Some(&ctx),
-                        None,
-                        None,
-                        object_markers.saturating_sub(1),
-                    );
-                    let (resolved, unresolved) = substitute_placeholders(template, &lookup);
-                    unresolved_per_site[idx].extend(unresolved);
-                    if !resolved.trim().is_empty() {
-                        output
-                            .push_raw(resolved)
-                            .map_err(|e| ModuleError::fatal(11, format!("push_raw end: {e}")))?;
-                    }
-                }
+        // variables against the final layer context. Canonical
+        // `GCode::_do_export` writes `machine_end_gcode`, then the chamber-off
+        // `M141 S0` (without a template-suppression check), then the optional
+        // completion exhaust fan `M106 P3`.
+        let end_idx = INJECTION_POINTS
+            .iter()
+            .position(|point| matches!(point.site, InjectionSite::PrintEnd))
+            .expect("the injection registry must contain PrintEnd");
+        let rendered_end = match &templates[end_idx] {
+            Some(template) => {
+                let lookup = site_lookup(
+                    config,
+                    &base_lookup,
+                    &InjectionSite::PrintEnd,
+                    Some(&ctx),
+                    None,
+                    None,
+                    object_markers.saturating_sub(1),
+                );
+                let (resolved, unresolved) =
+                    substitute_placeholders(template, &lookup, &vector_lookup);
+                unresolved_per_site[end_idx].extend(unresolved);
+                resolved
             }
+            None => String::new(),
+        };
+        if !rendered_end.trim().is_empty() {
+            output
+                .push_raw(rendered_end)
+                .map_err(|e| ModuleError::fatal(11, format!("push_raw end: {e}")))?;
+        }
+        if activate_chamber_temp_control_any && max_chamber_temp > 0 {
+            output
+                .push_raw("M141 S0;set chamber_temperature".to_string())
+                .map_err(|e| ModuleError::fatal(11, format!("push_raw end chamber: {e}")))?;
+        }
+        if let Some(line) = exhaust_fan_line(
+            config,
+            &used_tools,
+            "activate_air_filtration_on_completion",
+            "complete_print_exhaust_fan_speed",
+        ) {
+            output
+                .push_raw(line)
+                .map_err(|e| ModuleError::fatal(11, format!("push_raw end exhaust: {e}")))?;
         }
 
         // Step 7: One aggregated warn-and-pass across every site, keys sorted
@@ -908,6 +1057,8 @@ const FILAMENT_CHANGE_VARIABLES: &[&str] = &[
     "previous_extruder",
     "next_extruder",
     "toolchange_count",
+    "old_filament_temp",
+    "new_filament_temp",
 ];
 const FILAMENT_START_VARIABLES: &[&str] = &[
     "layer_num",
@@ -929,6 +1080,8 @@ const SITE_VARIABLES: &[&str] = &[
     "previous_extruder",
     "next_extruder",
     "toolchange_count",
+    "old_filament_temp",
+    "new_filament_temp",
     "extrusion_role",
     "last_extrusion_role",
     "current_object_idx",
@@ -953,6 +1106,185 @@ fn site_variables(site: &InjectionSite) -> &'static [&'static str] {
     }
 }
 
+/// Tools that actually print in `commands`, matching canonical
+/// `m_writer.extruders()`: a tool is recorded on every `Move` while it is the
+/// live tool, and `ToolChange { to, .. }` updates the live tool. An empty set
+/// (unit-test streams with no `Move`) falls back to `0..tool_count`.
+fn used_tools_from_commands(commands: &[GCodeCommand], tool_count: u32) -> BTreeSet<u32> {
+    let mut used_tools = BTreeSet::new();
+    let mut current_tool = 0u32;
+    for command in commands {
+        match command {
+            GCodeCommand::Move { .. } => {
+                used_tools.insert(current_tool);
+            }
+            GCodeCommand::ToolChange { to, .. } => {
+                current_tool = *to;
+            }
+            _ => {}
+        }
+    }
+    if used_tools.is_empty() {
+        used_tools.extend(0..tool_count);
+    }
+    used_tools
+}
+
+/// Reads `key` from the per-tool child view when the module view carries one,
+/// falling back to the root view so `ConfigView::from_map` fixtures without
+/// child `tool_views` resolve index 0 cleanly.
+fn tool_config_value<'a>(config: &'a ConfigView, tool: u32, key: &str) -> Option<&'a ConfigValue> {
+    config
+        .for_tool(tool)
+        .and_then(|view| view.get(key))
+        .or_else(|| config.get(key))
+}
+
+/// Typed `Int` read through [`tool_config_value`]. A `List` contributes its
+/// first element for scalar-typed fixtures, mirroring canonical's `get_at(0)`
+/// scalar reads.
+fn tool_config_i64(config: &ConfigView, tool: u32, key: &str) -> Option<i64> {
+    match tool_config_value(config, tool, key)? {
+        ConfigValue::Int(value) => Some(*value),
+        ConfigValue::List(items) => match items.first()? {
+            ConfigValue::Int(value) => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Typed `Bool` read through [`tool_config_value`].
+fn tool_config_bool(config: &ConfigView, tool: u32, key: &str) -> Option<bool> {
+    match tool_config_value(config, tool, key)? {
+        ConfigValue::Bool(value) => Some(*value),
+        ConfigValue::List(items) => match items.first()? {
+            ConfigValue::Bool(value) => Some(*value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Canonical `GCodeWriter::set_exhaust_fan`: `(int)(speed / 100.0 * 255)`.
+/// Truncates toward zero — distinct from `set_fan`'s `255.5` bias (at 98%:
+/// `trunc(98.0 / 100.0 * 255.0) = 249`, whereas `trunc(255.5 * 98 / 100) = 250`).
+fn exhaust_fan_pwm(percent: i64) -> i64 {
+    (percent as f64 / 100.0 * 255.0) as i64
+}
+
+/// Canonical toolchange filament temperature for `tool`: on the first layer
+/// (`ctx.layer_num <= 1`), or when `nozzle_temperature == 0`, falls back to
+/// `nozzle_temperature_initial_layer`; otherwise `nozzle_temperature`
+/// (`GCode::set_extruder`, `WipeTowerIntegration::append_tcr`).
+fn filament_temp_for_tool(config: &ConfigView, tool: u32, on_first_layer: bool) -> i64 {
+    let other = tool_config_i64(config, tool, "nozzle_temperature").unwrap_or(0);
+    if on_first_layer || other == 0 {
+        tool_config_i64(config, tool, "nozzle_temperature_initial_layer").unwrap_or(0)
+    } else {
+        other
+    }
+}
+
+/// Builds the vector-indexed placeholder table over `0..tool_count()` for every
+/// declared `vector_scope = "tool"` key, the derived
+/// `during_print_exhaust_fan_speed_num`, and the vector aliases
+/// (`temperature`, `first_layer_temperature`).
+fn build_vector_lookup(config: &ConfigView) -> HashMap<String, Vec<String>> {
+    let tool_count = slicer_sdk::host::tool_count();
+    let mut vector_lookup: HashMap<String, Vec<String>> = HashMap::new();
+    for &key in TOOL_VECTOR_KEYS {
+        let mut values = Vec::with_capacity(tool_count as usize);
+        let mut complete = true;
+        for tool in 0..tool_count {
+            match tool_config_value(config, tool, key).and_then(format_placeholder_value) {
+                Some(value) => values.push(value),
+                None => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if complete && !values.is_empty() {
+            vector_lookup.insert(key.to_string(), values);
+        }
+    }
+    // Canonical `GCode::_do_export`: the whole `during_print_exhaust_fan_speed`
+    // vector is published pre-scaled as `during_print_exhaust_fan_speed_num`.
+    let mut during_print_exhaust_fan_speed_num = Vec::with_capacity(tool_count as usize);
+    let mut during_complete = true;
+    for tool in 0..tool_count {
+        match tool_config_i64(config, tool, "during_print_exhaust_fan_speed") {
+            Some(speed) => {
+                during_print_exhaust_fan_speed_num.push(exhaust_fan_pwm(speed).to_string())
+            }
+            None => {
+                during_complete = false;
+                break;
+            }
+        }
+    }
+    if during_complete && !during_print_exhaust_fan_speed_num.is_empty() {
+        vector_lookup.insert(
+            "during_print_exhaust_fan_speed_num".to_string(),
+            during_print_exhaust_fan_speed_num,
+        );
+    }
+    for (alias, target) in PLACEHOLDER_ALIASES {
+        if vector_lookup.contains_key(*alias) {
+            continue;
+        }
+        if let Some(values) = vector_lookup.get(*target).cloned() {
+            vector_lookup.insert((*alias).to_string(), values);
+        }
+    }
+    vector_lookup
+}
+
+/// Builds the canonical `GCodeWriter::set_exhaust_fan` line for one end of the
+/// print, or `None` when `support_air_filtration` is off or no used tool
+/// enables both `activate_air_filtration` and the end-specific gate key.
+/// The speed is the max across the matching used tools.
+fn exhaust_fan_line(
+    config: &ConfigView,
+    used_tools: &BTreeSet<u32>,
+    gate_key: &str,
+    speed_key: &str,
+) -> Option<String> {
+    if !matches!(
+        config.get("support_air_filtration"),
+        Some(ConfigValue::Bool(true))
+    ) {
+        return None;
+    }
+    let mut enabled = false;
+    let mut max_speed = 0i64;
+    for &tool in used_tools {
+        let activated = tool_config_bool(config, tool, "activate_air_filtration").unwrap_or(false);
+        let gated = tool_config_bool(config, tool, gate_key).unwrap_or(false);
+        if activated && gated {
+            enabled = true;
+            let speed = tool_config_i64(config, tool, speed_key).unwrap_or(0);
+            if speed > max_speed {
+                max_speed = speed;
+            }
+        }
+    }
+    if !enabled {
+        return None;
+    }
+    let comment = if max_speed == 0 {
+        "disable exhaust fan"
+    } else {
+        "enable exhaust fan"
+    };
+    Some(format!(
+        "M106 P3 S{} ; {} ",
+        exhaust_fan_pwm(max_speed),
+        comment
+    ))
+}
+
 /// Build the per-site substitution lookup from the base config plus only the
 /// dynamic variables registered for that site.
 ///
@@ -962,6 +1294,7 @@ fn site_variables(site: &InjectionSite) -> &'static [&'static str] {
 /// sees the latest value. It is inserted after the `SITE_VARIABLES` strip, so
 /// a config key of that name can never shadow it.
 fn site_lookup(
+    config: &ConfigView,
     base: &HashMap<String, String>,
     site: &InjectionSite,
     layer: Option<&LayerContext>,
@@ -1017,6 +1350,20 @@ fn site_lookup(
             toolchange.map(|toolchange| toolchange.next_extruder.clone())
         } else if *variable == "toolchange_count" {
             toolchange.map(|toolchange| toolchange.toolchange_count.to_string())
+        } else if *variable == "old_filament_temp" || *variable == "new_filament_temp" {
+            // Canonical `GCode::set_extruder` / `WipeTowerIntegration::append_tcr`:
+            // `on_first_layer()` (or `nozzle_temperature == 0`) selects the
+            // initial-layer temperature, else the other-layers temperature.
+            toolchange.and_then(|toolchange| {
+                let raw_tool = if *variable == "old_filament_temp" {
+                    &toolchange.previous_extruder
+                } else {
+                    &toolchange.next_extruder
+                };
+                let tool = raw_tool.parse::<u32>().ok()?;
+                let on_first_layer = layer.map(|ctx| ctx.layer_num <= 1).unwrap_or(true);
+                Some(filament_temp_for_tool(config, tool, on_first_layer).to_string())
+            })
         } else {
             None
         };
@@ -1188,6 +1535,7 @@ fn placeholder_is_zero(value: &str) -> bool {
 fn substitute_placeholders(
     template: &str,
     lookup: &HashMap<String, String>,
+    vector_lookup: &HashMap<String, Vec<String>>,
 ) -> (String, Vec<String>) {
     let mut out = String::with_capacity(template.len());
     let mut unresolved: BTreeSet<String> = BTreeSet::new();
@@ -1203,13 +1551,20 @@ fn substitute_placeholders(
         // Flush the literal run that ends at this '['.
         out.push_str(&template[run_start..i]);
 
-        // Found '['. Scan for matching ']' on the same line (no newline before ']').
+        // Found '['. Scan for its matching ']' on the same line, tracking
+        // nesting so `[key[i]]` consumes both closing brackets.
         let mut j = i + 1;
+        let mut depth = 1usize;
         let mut found = None;
         while j < bytes.len() && bytes[j] != b'\n' {
-            if bytes[j] == b']' {
-                found = Some(j);
-                break;
+            if bytes[j] == b'[' {
+                depth += 1;
+            } else if bytes[j] == b']' {
+                depth -= 1;
+                if depth == 0 {
+                    found = Some(j);
+                    break;
+                }
             }
             j += 1;
         }
@@ -1218,6 +1573,16 @@ fn substitute_placeholders(
                 let key = &template[i + 1..end];
                 if let Some(val) = lookup.get(key) {
                     out.push_str(val);
+                } else if let Some((name, index)) = parse_vector_placeholder(key) {
+                    match vector_lookup.get(name).and_then(|values| values.get(index)) {
+                        Some(val) => out.push_str(val),
+                        None => {
+                            // Unknown vector or out-of-bounds index: keep the
+                            // bracketed token verbatim and warn-and-pass.
+                            unresolved.insert(key.to_string());
+                            out.push_str(&template[i..=end]);
+                        }
+                    }
                 } else {
                     // Unresolved key: keep it verbatim (brackets included) and
                     // report it so the caller can warn once.
@@ -1238,6 +1603,21 @@ fn substitute_placeholders(
     // Flush the trailing literal run.
     out.push_str(&template[run_start..]);
     (out, unresolved.into_iter().collect())
+}
+
+/// Parses the inner content of a bracketed vector placeholder: `name[digits]`
+/// (the outer brackets have already been stripped by the scanner).
+fn parse_vector_placeholder(key: &str) -> Option<(&str, usize)> {
+    let open = key.find('[')?;
+    let name = &key[..open];
+    let index_text = key[open + 1..].strip_suffix(']')?;
+    if name.is_empty() || index_text.is_empty() {
+        return None;
+    }
+    if !index_text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some((name, index_text.parse::<usize>().ok()?))
 }
 
 #[cfg(test)]

@@ -2785,3 +2785,233 @@ fn distinct_entity_ids_keep_their_own_speed_profiles() {
         "entity 7's factor must never reach entity 8's F token, got {entity8_moves:?}"
     );
 }
+
+// ============================================================================
+// Packet 66 (P92) AC-2: first-to-second-layer nozzle temperature transition
+//
+// Canonical `GCode::process_layer` emits `set_temperature(temperature, false,
+// extruder)` once per object on the second layer for every used extruder whose
+// `nozzle_temperature > 0 && nozzle_temperature != nozzle_temperature_initial_layer`.
+// ============================================================================
+
+fn thermal_emitter(
+    global_pairs: &[(&str, ConfigValue)],
+    tool_pairs: &[(u32, &[(&str, ConfigValue)])],
+) -> DefaultGCodeEmitter {
+    use std::collections::BTreeMap;
+
+    let mut resolved = ResolvedConfig::default();
+    for (key, value) in global_pairs {
+        resolved
+            .extensions
+            .insert((*key).to_string(), value.clone());
+    }
+    let tool_configs: BTreeMap<u32, ResolvedConfig> = tool_pairs
+        .iter()
+        .map(|(tool, pairs)| {
+            let mut config = ResolvedConfig::default();
+            for (key, value) in *pairs {
+                config.extensions.insert((*key).to_string(), value.clone());
+            }
+            (*tool, config)
+        })
+        .collect();
+    DefaultGCodeEmitter::new("packet-66-thermal".to_string())
+        .with_resolved_config(resolved)
+        .with_tool_configs(tool_configs)
+}
+
+fn thermal_layer_rows(entities_per_layer: &[Vec<(u32, u32)>]) -> Vec<LayerCollectionIR> {
+    entities_per_layer
+        .iter()
+        .enumerate()
+        .map(|(layer_index, tools)| {
+            let z = 0.2 * (layer_index as f32 + 1.0);
+            let mut entities = Vec::new();
+            for (position, (entity_id, tool)) in tools.iter().enumerate() {
+                let x = position as f32 * 5.0;
+                let mut entity = print_entity_fixture_with_id(
+                    vec![
+                        point3_with_width(x, 0.0, z),
+                        point3_with_width(x + 1.0, 0.0, z),
+                    ],
+                    ExtrusionRole::OuterWall,
+                    u64::from(*entity_id),
+                );
+                entity.tool_index = *tool;
+                entities.push(entity);
+            }
+            let mut layer = layer_collection_fixture(layer_index as u32, z);
+            if tools.len() > 1 {
+                layer.tool_changes = tools
+                    .windows(2)
+                    .enumerate()
+                    .map(|(index, pair)| ToolChange {
+                        after_entity_index: index as u32,
+                        from_tool: pair[0].1,
+                        to_tool: pair[1].1,
+                    })
+                    .collect();
+            }
+            layer.ordered_entities = entities;
+            layer
+        })
+        .collect()
+}
+
+fn temperature_commands(gcode_ir: &GCodeIR) -> Vec<(u32, f32, bool)> {
+    gcode_ir
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Temperature {
+                tool,
+                celsius,
+                wait,
+            } => Some((*tool, *celsius, *wait)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn second_layer_nozzle_temperature_default_silence() {
+    let emitter = thermal_emitter(
+        &[
+            ("nozzle_temperature", ConfigValue::Int(200)),
+            ("nozzle_temperature_initial_layer", ConfigValue::Int(200)),
+        ],
+        &[],
+    );
+    let gcode_ir = emitter
+        .emit_gcode(&thermal_layer_rows(&[
+            vec![(1, 0)],
+            vec![(2, 0)],
+            vec![(3, 0)],
+        ]))
+        .expect("three-layer slice must emit");
+    assert_eq!(
+        gcode_ir.metadata.layer_count, 3,
+        "the fixture must emit all three layers"
+    );
+    assert!(
+        temperature_commands(&gcode_ir).is_empty(),
+        "canonical default 200 == 200 must emit no Temperature command, got {:?}",
+        temperature_commands(&gcode_ir)
+    );
+}
+
+#[test]
+fn second_layer_nozzle_temperature_non_default_emits_on_layer_two() {
+    let emitter = thermal_emitter(
+        &[
+            ("nozzle_temperature", ConfigValue::Int(220)),
+            ("nozzle_temperature_initial_layer", ConfigValue::Int(200)),
+        ],
+        &[],
+    );
+    let gcode_ir = emitter
+        .emit_gcode(&thermal_layer_rows(&[
+            vec![(1, 0)],
+            vec![(2, 0)],
+            vec![(3, 0)],
+        ]))
+        .expect("three-layer slice must emit");
+    assert_eq!(
+        temperature_commands(&gcode_ir),
+        vec![(0, 220.0, false)],
+        "exactly one M104 transition for tool 0 at 220 must be emitted"
+    );
+
+    // Ordering: after the second `;HEIGHT:` marker and before layer 2's first Move.
+    let heights = positions_of(
+        &gcode_ir,
+        |c| matches!(c, GCodeCommand::Raw { text } if text.starts_with(";HEIGHT:")),
+    );
+    assert_eq!(
+        heights.len(),
+        3,
+        "three layers must carry three ;HEIGHT: markers"
+    );
+    let layer_two_height = heights[1];
+    let temperature_at =
+        positions_of(&gcode_ir, |c| matches!(c, GCodeCommand::Temperature { .. }))[0];
+    let next_move_after_height = gcode_ir
+        .commands
+        .iter()
+        .enumerate()
+        .skip(layer_two_height + 1)
+        .find(|(_, command)| is_move(command))
+        .map(|(index, _)| index)
+        .expect("layer 2 must contain a Move");
+    assert!(
+        temperature_at > layer_two_height && temperature_at < next_move_after_height,
+        "Temperature must sit after the second ;HEIGHT: ({layer_two_height}) and before layer 2's first Move ({next_move_after_height}), got {temperature_at}"
+    );
+}
+
+#[test]
+fn second_layer_nozzle_temperature_zero_sentinel_silence() {
+    let emitter = thermal_emitter(
+        &[
+            ("nozzle_temperature", ConfigValue::Int(0)),
+            ("nozzle_temperature_initial_layer", ConfigValue::Int(200)),
+        ],
+        &[],
+    );
+    let gcode_ir = emitter
+        .emit_gcode(&thermal_layer_rows(&[
+            vec![(1, 0)],
+            vec![(2, 0)],
+            vec![(3, 0)],
+        ]))
+        .expect("three-layer slice must emit");
+    assert!(
+        temperature_commands(&gcode_ir).is_empty(),
+        "nozzle_temperature = 0 is the disable sentinel (temperature > 0 guard), got {:?}",
+        temperature_commands(&gcode_ir)
+    );
+}
+
+#[test]
+fn second_layer_nozzle_temperature_multi_tool_used_only() {
+    let emitter = thermal_emitter(
+        &[],
+        &[
+            (
+                0,
+                &[
+                    ("nozzle_temperature", ConfigValue::Int(215)),
+                    ("nozzle_temperature_initial_layer", ConfigValue::Int(200)),
+                ][..],
+            ),
+            (
+                1,
+                &[
+                    ("nozzle_temperature", ConfigValue::Int(230)),
+                    ("nozzle_temperature_initial_layer", ConfigValue::Int(230)),
+                ][..],
+            ),
+            (
+                2,
+                &[
+                    ("nozzle_temperature", ConfigValue::Int(250)),
+                    ("nozzle_temperature_initial_layer", ConfigValue::Int(200)),
+                ][..],
+            ),
+        ],
+    );
+    let layers = thermal_layer_rows(&[
+        vec![(1, 0), (2, 1)],
+        vec![(3, 0), (4, 1)],
+        vec![(5, 0), (6, 1)],
+    ]);
+    let gcode_ir = emitter
+        .emit_gcode(&layers)
+        .expect("multi-tool slice must emit");
+    assert_eq!(
+        temperature_commands(&gcode_ir),
+        vec![(0, 215.0, false)],
+        "only used tool 0 differs from its initial-layer temperature; tool 1 matches and unused tool 2 must not emit"
+    );
+}
