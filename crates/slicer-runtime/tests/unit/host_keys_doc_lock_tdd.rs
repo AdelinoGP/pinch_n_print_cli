@@ -310,6 +310,53 @@ fn host_runtime_keys_match_constants() {
         "filament_map must carry no registry default, so absence stays distinguishable \
          from an authored map"
     );
+    // Packet 68: extruder_offset and physical_extruder_map doc rows mirror their
+    // live HOST_RUNTIME_KEYS declarations.
+    let extruder_offset = rows
+        .iter()
+        .find(|row| row.key == "extruder_offset")
+        .expect("HOST_RUNTIME_KEYS must declare extruder_offset");
+    assert_eq!(
+        t["extruder_offset"]["type"].as_str().unwrap(),
+        extruder_offset.field_type,
+        "host-keys.toml extruder_offset type != HOST_RUNTIME_KEYS field_type"
+    );
+    assert_eq!(
+        t["extruder_offset"]["default"].as_str(),
+        extruder_offset.default,
+        "host-keys.toml extruder_offset default != HOST_RUNTIME_KEYS default"
+    );
+    assert_eq!(
+        extruder_offset.vector_scope,
+        slicer_ir::VectorScope::Extruder,
+        "extruder_offset must explode per extruder (ADR-0075)"
+    );
+    let physical_extruder_map = rows
+        .iter()
+        .find(|row| row.key == "physical_extruder_map")
+        .expect("HOST_RUNTIME_KEYS must declare physical_extruder_map");
+    assert_eq!(
+        t["physical_extruder_map"]["type"].as_str().unwrap(),
+        physical_extruder_map.field_type,
+        "host-keys.toml physical_extruder_map type != HOST_RUNTIME_KEYS field_type"
+    );
+    assert!(
+        t["physical_extruder_map"]["default"]
+            .as_array()
+            .expect("physical_extruder_map doc default must be a list")
+            .is_empty(),
+        "host-keys.toml physical_extruder_map default must render as the empty, unauthored map"
+    );
+    assert!(
+        physical_extruder_map.default.is_none(),
+        "physical_extruder_map must carry no registry default, so absence stays distinguishable \
+         from an authored map"
+    );
+    assert_eq!(
+        physical_extruder_map.vector_scope,
+        slicer_ir::VectorScope::None,
+        "physical_extruder_map is a whole-print int-list, not a vector-scope key"
+    );
 
     for key in ["pnp_disabled_modules", "pnp_claim_holders"] {
         let row = rows

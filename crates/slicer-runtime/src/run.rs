@@ -2912,6 +2912,12 @@ fn run_slice_shared(
         #[cfg(test)]
             resolved_target_count: _,
     } = resolve_runtime_scopes(&registry, &mut scoped_config, mesh_ir.as_ref())?;
+    // Packet 68: canonical 0-based logical-extruder -> physical-tool map,
+    // validated fatally (negative / non-integer entries). Empty when unauthored.
+    let physical_extruder_map = slicer_config::resolution::resolve_physical_extruder_map(
+        &scoped_config,
+    )
+    .map_err(|error| SliceRunError::config_resolution(format!("physical_extruder_map: {error}")))?;
     validate_regional_lifecycle(
         &discovered_modules,
         &disabled_modules,
@@ -3352,6 +3358,8 @@ fn run_slice_shared(
                 .with_extrusion_mode(relative)
                 .with_resolved_config(default_resolved_config.clone())
                 .with_tool_configs(per_tool_configs_map.clone())
+                .with_extruder_configs(per_extruder_configs_map.clone())
+                .with_filament_map(topology.filament_map.clone())
                 .with_filament_costs(filament_costs)
                 .with_flavor(flavor)
                 .with_compat_profile(export.compat_profile)
@@ -3363,6 +3371,12 @@ fn run_slice_shared(
                     .with_flavor(flavor)
                     .with_compat_profile(export.compat_profile)
                     .with_support_line_width(support_line_width_mm)
+                    .with_physical_extruder_map(if imex_plan.active {
+                        Vec::new()
+                    } else {
+                        physical_extruder_map
+                    })
+                    .with_filament_map(topology.filament_map.clone())
                     .with_manual_filament_change(default_resolved_config.manual_filament_change)
                     .with_imex_mode_gcode(
                         (imex_plan.active && !imex_plan.mode_gcode.trim().is_empty()).then(|| {

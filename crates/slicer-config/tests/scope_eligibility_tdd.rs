@@ -35,7 +35,7 @@ use slicer_config::{
     HostChannels, ModuleDeclaration, ResolutionError, ResolutionTarget, ScopeDelta, ScopedConfig,
 };
 use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema};
-use slicer_ir::ConfigValue;
+use slicer_ir::{ConfigValue, VectorScope};
 
 /// AC-1 whole-print-only keys authored on host declaration channels, other
 /// than the 27 [`SPEED_KEYS`].
@@ -95,6 +95,8 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "extruder_clearance_height_to_lid",
     // ADR-0075 slot -> extruder map, also `HOST_RUNTIME_KEYS`.
     "filament_map",
+    // Packet 68 logical -> physical tool map, also `HOST_RUNTIME_KEYS`.
+    "physical_extruder_map",
     // Ticket 05: disabled-module lifecycle is print-wide. Generic claim
     // holders intentionally allow every scope and have no denial roster.
     "pnp_disabled_modules",
@@ -113,6 +115,9 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
     "filament_diameter",
     "filament_max_volumetric_speed",
     "nozzle_diameter",
+    // Packet 68: carries `EXTRUDER_CAPABLE_SCOPES`, whose denied set equals
+    // `TOOL_CAPABLE_SCOPES` (`extruder` and `tool` stay statable).
+    "extruder_offset",
     "retract_length",
     // P38 + P78 (packet 70): the 12 per-filament plate-temperature vectors.
     "cool_plate_temp",
@@ -219,6 +224,11 @@ fn assert_host_denial_roster_is_exact() {
         policies.get("nozzle_diameter").map(Vec::as_slice),
         Some(EXTRUDER_CAPABLE_SCOPES),
         "the nozzle_diameter host row carries the extruder-capable policy"
+    );
+    assert_eq!(
+        policies.get("extruder_offset").map(Vec::as_slice),
+        Some(EXTRUDER_CAPABLE_SCOPES),
+        "the extruder_offset host row carries the extruder-capable policy"
     );
 
     // The tool-capable host keys.
@@ -976,13 +986,15 @@ fn layer_granular_declarers() -> BTreeMap<String, Vec<(String, String)>> {
 ///    declarer is whole-print only.
 /// 3. Every other key — filament preset ([`SCOPE_FILAMENT`]; consumed per
 ///    tool by `ResolvedConfig::filament_density_for`, which is why a tool
-///    scope statement can narrow it), a layer-granular declarer, or a key
-///    only a module declares (`nozzle_diameter`) — stays tool-capable.
+///    scope statement can narrow it), a per-extruder hardware key declared
+///    with `VectorScope::Extruder` (ADR-0075), a layer-granular declarer, or
+///    a key only a module declares (`nozzle_diameter`) — stays tool-capable.
 ///
 /// Nothing here reads an authored `denied_scopes` value; both AC-2 tests
 /// compare this derivation against the assembled registry.
 fn derive_expected_denials(
     host_scopes: &BTreeMap<String, &'static str>,
+    per_extruder_keys: &BTreeSet<String>,
     layer_declarers: &BTreeMap<String, Vec<(String, String)>>,
     universe: &BTreeSet<String>,
 ) -> BTreeMap<String, Vec<String>> {
@@ -993,6 +1005,7 @@ fn derive_expected_denials(
             .any(|(speed_key, _)| *speed_key == key.as_str());
         let layer_declared = layer_declarers.contains_key(key);
         let host_scope = host_scopes.get(key.as_str()).copied();
+        let per_extruder_hardware = per_extruder_keys.contains(key);
         let per_tool_consumer = host_scope == Some(SCOPE_FILAMENT);
         let whole_print_preset =
             host_scope == Some(SCOPE_PRINT) || host_scope == Some(SCOPE_PRINTER);
@@ -1003,7 +1016,10 @@ fn derive_expected_denials(
         let authored_whole_print_only = AC1_WHOLE_PRINT_ONLY.contains(&key.as_str());
         let whole_print_only = is_speed
             || authored_whole_print_only
-            || (whole_print_preset && !layer_declared && !per_tool_consumer);
+            || (whole_print_preset
+                && !layer_declared
+                && !per_tool_consumer
+                && !per_extruder_hardware);
         let policy = if whole_print_only {
             WHOLE_PRINT_ONLY_SCOPES
         } else {
@@ -1030,6 +1046,11 @@ fn ac2_derived_and_assembled() -> (
 ) {
     let registry = eligibility_registry();
     let host_scopes = host_scope_declarations();
+    let per_extruder_keys: BTreeSet<String> = HOST_RUNTIME_KEYS
+        .iter()
+        .filter(|row| row.vector_scope == VectorScope::Extruder)
+        .map(|row| row.key.to_owned())
+        .collect();
     let layer_declarers = layer_granular_declarers();
 
     let mut universe: BTreeSet<String> = host_channel_policies().keys().cloned().collect();
@@ -1039,7 +1060,12 @@ fn ac2_derived_and_assembled() -> (
         "AC-2 oracle inputs must be non-empty, or the derivation is vacuous"
     );
 
-    let derived = derive_expected_denials(&host_scopes, &layer_declarers, &universe);
+    let derived = derive_expected_denials(
+        &host_scopes,
+        &per_extruder_keys,
+        &layer_declarers,
+        &universe,
+    );
     let assembled: BTreeMap<String, Vec<String>> = registry
         .keys()
         .map(|key| {

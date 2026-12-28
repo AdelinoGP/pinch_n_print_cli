@@ -116,6 +116,8 @@ extruder_clearance_height_to_lid = { default = 120.0, owner = "resolved_config.r
 # `host_runtime_keys_match_constants` (host_keys_doc_lock_tdd.rs).
 nozzle_diameter                  = { default = 0.4, type = "float", range = "0.01 to 2.0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats (one per extruder), default 0.4 mm; `vector_scope = \"extruder\"`, carried in `ResolvedConfig::extensions`" }
 filament_map                     = { default = [], type = "int-list", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical 1-based `int-list` tool -> extruder map; emptied = unauthored, so absence stays distinguishable from an authored map and defaults from the topology" }
+extruder_offset                  = { default = "0x0", type = "string", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coPoints per-extruder XY offset, default 0x0; `vector_scope = \"extruder\"`, parsed as finite `XxY` points and subtracted from emitted XY moves" }
+physical_extruder_map            = { default = [], type = "int-list", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical 0-based `int-list` logical-extruder -> physical-tool map; emptied = unauthored identity, and canonical `[0]` single-extruder default keeps AMS `T0..Tn` verbatim" }
 # ADR-0076: holder-only traditional support base-fill selection (packet
 # orca-feature-gaps_61). Carried in `ResolvedConfig::extensions`; validated at
 # startup against loaded `claim:support-base-fill` holders.

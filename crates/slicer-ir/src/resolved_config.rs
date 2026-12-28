@@ -1449,6 +1449,75 @@ pub fn extract_float_list(
     }
 }
 
+/// Parse a declared `extruder_offset` value (`"XxY"` per-extruder string).
+///
+/// Mirrors canonical `extruder_offset` (`coPoints`) wire entries such as
+/// `"0x0"` and `"18x-2.5"`. Only `ConfigValue::String` is accepted; malformed
+/// or non-finite coordinates return `None`.
+pub fn parse_extruder_offset_xy(value: &ConfigValue) -> Option<(f64, f64)> {
+    match value {
+        ConfigValue::String(text) => parse_orca_point_string(text),
+        _ => None,
+    }
+}
+
+/// Parse a declared `physical_extruder_map` value (canonical 0-based `coInts`).
+///
+/// Accepts a `ConfigValue::List` whose elements are `Int`, integral `Float`,
+/// or numeric `String` entries. Negative entries, non-integers, and entries
+/// above `u32::MAX` are rejected instead of wrapping or saturating.
+pub fn parse_physical_extruder_map(value: &ConfigValue) -> Result<Vec<u32>, ConfigResolutionError> {
+    let ConfigValue::List(items) = value else {
+        return Err(ConfigResolutionError::TypeMismatch {
+            key: "physical_extruder_map".to_string(),
+            expected: "List<Int>",
+            actual: variant_name(value),
+        });
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let integer = match item {
+            ConfigValue::Int(number) => *number,
+            ConfigValue::Float(number)
+                if number.is_finite()
+                    && number.fract() == 0.0
+                    && *number >= -(2f64.powi(63))
+                    && *number < 2f64.powi(63) =>
+            {
+                *number as i64
+            }
+            ConfigValue::String(text) => {
+                text.trim()
+                    .parse::<i64>()
+                    .map_err(|_| ConfigResolutionError::TypeMismatch {
+                        key: format!("physical_extruder_map[{index}]"),
+                        expected: "Int",
+                        actual: "String".to_string(),
+                    })?
+            }
+            other => {
+                return Err(ConfigResolutionError::TypeMismatch {
+                    key: format!("physical_extruder_map[{index}]"),
+                    expected: "Int",
+                    actual: variant_name(other),
+                })
+            }
+        };
+        if integer < 0 || integer > i64::from(u32::MAX) {
+            return Err(ConfigResolutionError::OutOfRange {
+                key: "physical_extruder_map".to_string(),
+                value: integer as f64,
+                min: Some(0.0),
+                max: Some(f64::from(u32::MAX)),
+                index: Some(index),
+            });
+        }
+        // Checked above: `0 <= integer <= u32::MAX`.
+        out.push(integer as u32);
+    }
+    Ok(out)
+}
+
 /// Extract a `Vec<i64>` from a `List` of `ConfigValue` entries.
 ///
 /// Needed by `printer_extruder_id` (Orca `coInts`): one physical tool id per
@@ -2728,6 +2797,33 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
     // absence stays distinguishable from an authored map.
     HostRuntimeKey {
         key: "filament_map",
+        field_type: "int-list",
+        scope: SCOPE_PRINTER,
+        default: None,
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    // Packet 68: canonical `extruder_offset` (`coPoints`, default `{0,0}`),
+    // serialized as per-extruder `"XxY"` strings. Declared `"string"` with
+    // `VectorScope::Extruder` so tolerant ingestion explodes
+    // `["0x0", "18x0"]` into Global + Extruder(1) deltas.
+    HostRuntimeKey {
+        key: "extruder_offset",
+        field_type: "string",
+        scope: SCOPE_PRINTER,
+        default: Some("0x0"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    // Packet 68: canonical 0-based `physical_extruder_map` (`coInts`, default
+    // `{0}`) maps logical extruder ids to physical wire tool numbers. No
+    // default, so absence stays distinguishable from an authored map.
+    HostRuntimeKey {
+        key: "physical_extruder_map",
         field_type: "int-list",
         scope: SCOPE_PRINTER,
         default: None,
@@ -5914,6 +6010,7 @@ mod config_map_parity_tests {
                 "pnp_disabled_modules",
                 "silent_mode",
                 "support_base_fill_holder",
+                "support_interface_fill_holder",
                 "thumbnail_path",
             ],
             "exactly the declared host-only keys carry config_block = false"
@@ -5994,17 +6091,22 @@ mod scope_eligibility_tests {
         "extruder_clearance_height_to_lid",
         // ADR-0075.
         "filament_map",
+        // Packet 68: canonical 0-based logical-extruder -> physical-tool map.
+        "physical_extruder_map",
         // PnpModularFrontendMap ticket 05: lifecycle is print-wide; claim
         // holders intentionally have no denials and need no roster entry.
         "pnp_disabled_modules",
     ];
 
-    /// AC-1 tool-capable host keys.
+    /// AC-1 tool-capable host keys. `nozzle_diameter` and `extruder_offset`
+    /// carry the per-extruder hardware policy, whose denied set equals the
+    /// tool-capable one (`EXTRUDER_CAPABLE_SCOPES == TOOL_CAPABLE_SCOPES`).
     const TOOL_CAPABLE_HOST_KEYS: &[&str] = &[
         "filament_density",
         "filament_diameter",
         "filament_max_volumetric_speed",
         "nozzle_diameter",
+        "extruder_offset",
         "retract_length",
     ];
 
@@ -6362,6 +6464,105 @@ mod belt_schema_tests {
             .belt_config()
             .expect("unset tilt follows the belt angle");
         assert_eq!(belt.tilt, 0.0);
+    }
+}
+
+/// Packet 68: host schema rows and parsers for `extruder_offset` and
+/// `physical_extruder_map`.
+#[cfg(test)]
+mod packet68_extruder_identity_tests {
+    use super::*;
+
+    #[test]
+    fn host_rows_declare_extruder_offset_and_physical_extruder_map() {
+        let extruder_offset = HOST_RUNTIME_KEYS
+            .iter()
+            .find(|row| row.key == "extruder_offset")
+            .expect("extruder_offset must be declared");
+        assert_eq!(extruder_offset.field_type, "string");
+        assert_eq!(extruder_offset.scope, SCOPE_PRINTER);
+        assert_eq!(extruder_offset.default, Some("0x0"));
+        assert_eq!(extruder_offset.meta, HostKeyMeta::NONE);
+        assert!(!extruder_offset.selector);
+        assert_eq!(extruder_offset.denied_scopes, EXTRUDER_CAPABLE_SCOPES);
+        assert_eq!(extruder_offset.vector_scope, VectorScope::Extruder);
+
+        let physical_map = HOST_RUNTIME_KEYS
+            .iter()
+            .find(|row| row.key == "physical_extruder_map")
+            .expect("physical_extruder_map must be declared");
+        assert_eq!(physical_map.field_type, "int-list");
+        assert_eq!(physical_map.scope, SCOPE_PRINTER);
+        assert_eq!(physical_map.default, None);
+        assert_eq!(physical_map.meta, HostKeyMeta::NONE);
+        assert!(!physical_map.selector);
+        assert_eq!(physical_map.denied_scopes, WHOLE_PRINT_ONLY_SCOPES);
+        assert_eq!(physical_map.vector_scope, VectorScope::None);
+
+        // Unchanged existing row (tickets 09/10): exactly one declaration.
+        let printer_extruder_id: Vec<_> = HOST_RUNTIME_KEYS
+            .iter()
+            .filter(|row| row.key == "printer_extruder_id")
+            .collect();
+        assert_eq!(printer_extruder_id.len(), 1);
+        assert_eq!(printer_extruder_id[0].field_type, "int-list");
+        assert_eq!(printer_extruder_id[0].default, Some("1"));
+    }
+
+    #[test]
+    fn parse_extruder_offset_xy_accepts_only_finite_point_strings() {
+        assert_eq!(
+            parse_extruder_offset_xy(&ConfigValue::String("0x0".into())),
+            Some((0.0, 0.0))
+        );
+        assert_eq!(
+            parse_extruder_offset_xy(&ConfigValue::String("-2.5x1.25".into())),
+            Some((-2.5, 1.25))
+        );
+        for malformed in ["18", "18x0x5", "NaNx0", "axb"] {
+            assert_eq!(
+                parse_extruder_offset_xy(&ConfigValue::String(malformed.into())),
+                None,
+                "{malformed:?} must not parse as an extruder offset"
+            );
+        }
+        assert_eq!(parse_extruder_offset_xy(&ConfigValue::Int(0)), None);
+    }
+
+    #[test]
+    fn parse_physical_extruder_map_accepts_int_float_and_numeric_string_entries() {
+        let value = ConfigValue::List(vec![
+            ConfigValue::Int(1),
+            ConfigValue::Float(0.0),
+            ConfigValue::String("2".into()),
+        ]);
+        assert_eq!(parse_physical_extruder_map(&value), Ok(vec![1, 0, 2]));
+
+        let negative = ConfigValue::List(vec![ConfigValue::Int(-1), ConfigValue::Int(0)]);
+        assert!(matches!(
+            parse_physical_extruder_map(&negative),
+            Err(ConfigResolutionError::OutOfRange {
+                index: Some(0),
+                value,
+                min: Some(0.0),
+                ..
+            }) if value == -1.0
+        ));
+
+        let non_integer = ConfigValue::List(vec![ConfigValue::String("abc".into())]);
+        assert!(matches!(
+            parse_physical_extruder_map(&non_integer),
+            Err(ConfigResolutionError::TypeMismatch { .. })
+        ));
+        let fractional = ConfigValue::List(vec![ConfigValue::Float(1.5)]);
+        assert!(matches!(
+            parse_physical_extruder_map(&fractional),
+            Err(ConfigResolutionError::TypeMismatch { .. })
+        ));
+        assert!(matches!(
+            parse_physical_extruder_map(&ConfigValue::String("1,0".into())),
+            Err(ConfigResolutionError::TypeMismatch { .. })
+        ));
     }
 }
 

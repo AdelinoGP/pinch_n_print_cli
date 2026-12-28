@@ -287,6 +287,13 @@ pub struct DefaultGCodeEmitter {
     /// settings (e.g. `retract_length`) since the entity's tool is only known
     /// here, not at region-mapping. Empty → global behaviour unchanged.
     tool_configs: std::collections::BTreeMap<u32, ResolvedConfig>,
+    /// Per-extruder resolved configs keyed by physical extruder index
+    /// (ADR-0075). Supplies the per-extruder `extruder_offset` read at emit
+    /// time; empty falls back to `resolved_config`.
+    extruder_configs: BTreeMap<u32, ResolvedConfig>,
+    /// Tool -> extruder map (`filament_map`, ADR-0075). Empty maps every tool
+    /// to extruder 0, matching the single-extruder default.
+    filament_map: Vec<u32>,
     /// Per-tool `filament_cost` (Orca `coFloats`, money/kg), indexed by tool id
     /// (`Extruder::filament_cost`). Drives the `; filament cost =` /
     /// `; total filament cost =` footer lines (ticket 179); empty = unauthored
@@ -330,6 +337,8 @@ impl DefaultGCodeEmitter {
             gcode_xy_decimals: 3,
             resolved_config: ResolvedConfig::default(),
             tool_configs: std::collections::BTreeMap::new(),
+            extruder_configs: BTreeMap::new(),
+            filament_map: Vec::new(),
             filament_costs: Vec::new(),
             flavor: GcodeFlavor::Marlin,
             relative: true,
@@ -347,6 +356,8 @@ impl DefaultGCodeEmitter {
             gcode_xy_decimals: 3,
             resolved_config: ResolvedConfig::default(),
             tool_configs: std::collections::BTreeMap::new(),
+            extruder_configs: BTreeMap::new(),
+            filament_map: Vec::new(),
             filament_costs: Vec::new(),
             flavor: GcodeFlavor::Marlin,
             relative: true,
@@ -392,6 +403,70 @@ impl DefaultGCodeEmitter {
     pub fn with_filament_costs(mut self, filament_costs: Vec<f64>) -> Self {
         self.filament_costs = filament_costs;
         self
+    }
+
+    /// Attaches per-extruder resolved configs keyed by physical extruder index
+    /// (ADR-0075). Supplies the per-extruder `extruder_offset` read at emit
+    /// time.
+    pub fn with_extruder_configs(
+        mut self,
+        extruder_configs: BTreeMap<u32, ResolvedConfig>,
+    ) -> Self {
+        self.extruder_configs = extruder_configs;
+        self
+    }
+
+    /// Attaches the tool -> extruder map (`filament_map`, ADR-0075).
+    pub fn with_filament_map(mut self, filament_map: Vec<u32>) -> Self {
+        self.filament_map = filament_map;
+        self
+    }
+
+    /// Resolves the active XY offset for `tool`: `tool` -> mapped extruder from
+    /// `filament_map` (falling back to extruder 0) -> that extruder's
+    /// `extruder_offset` extension (falling back to `resolved_config`) ->
+    /// canonical `"XxY"` point parse. Absent or default `"0x0"` is `(0, 0)`.
+    fn extruder_offset_for_tool(&self, tool: u32) -> (f32, f32) {
+        let extruder = self.filament_map.get(tool as usize).copied().unwrap_or(0);
+        let value = self
+            .extruder_configs
+            .get(&extruder)
+            .and_then(|config| config.extensions.get("extruder_offset"))
+            .or_else(|| self.resolved_config.extensions.get("extruder_offset"));
+        let Some(ConfigValue::String(text)) = value else {
+            return (0.0, 0.0);
+        };
+        slicer_ir::parse_orca_point_string(text)
+            .map(|(x, y)| (x as f32, y as f32))
+            .unwrap_or((0.0, 0.0))
+    }
+
+    /// Emit the canonical wipe-tower continuity move after a `ToolChange` whose
+    /// active XY offset changes, keeping the nozzle at the same model-space XY
+    /// in the new offset frame (`WipeTowerIntegration::post_process_wipe_tower_moves`).
+    fn push_toolchange_continuity_move(
+        &self,
+        from_tool: u32,
+        to_tool: u32,
+        last_unshifted_xy: Option<(f32, f32)>,
+        commands: &mut Vec<GCodeCommand>,
+    ) {
+        let old_offset = self.extruder_offset_for_tool(from_tool);
+        let new_offset = self.extruder_offset_for_tool(to_tool);
+        if old_offset == new_offset {
+            return;
+        }
+        let Some((lx, ly)) = last_unshifted_xy else {
+            return;
+        };
+        commands.push(GCodeCommand::Move {
+            x: Some(lx - new_offset.0),
+            y: Some(ly - new_offset.1),
+            z: None,
+            e: None,
+            f: self.travel_feedrate_mm_per_min(),
+            role: ExtrusionRole::Custom("Travel".to_string()),
+        });
     }
 
     /// Resolves the retraction length for `tool`: the per-tool override when a
@@ -1512,9 +1587,10 @@ impl DefaultGCodeEmitter {
         // vertices and no row points) skips the XY move: travelling to
         // `(0, 0)` would cross every other object on the plate.
         if let Some((x, y)) = next_start {
+            let (ox, oy) = self.extruder_offset_for_tool(next_first_tool);
             commands.push(GCodeCommand::Move {
-                x: Some(x),
-                y: Some(y),
+                x: Some(x - ox),
+                y: Some(y - oy),
                 z: None,
                 e: None,
                 f: self.travel_feedrate_mm_per_min(),
@@ -1566,6 +1642,10 @@ impl DefaultGCodeEmitter {
         let mut kept_indices_buf: Vec<usize> = Vec::new();
 
         let mut summary = InstanceSummary::default();
+
+        // Last model-space XY emitted in this instance, used to place the
+        // continuity move when a tool change changes the active XY offset.
+        let mut last_unshifted_xy: Option<(f32, f32)> = None;
 
         // Every tool that owns at least one entity in this instance, matching
         // canonical `m_writer.extruders()` as read by `GCode::process_layer`'s
@@ -1740,6 +1820,12 @@ impl DefaultGCodeEmitter {
                         from: state.current_tool,
                         to: required_tool,
                     });
+                    self.push_toolchange_continuity_move(
+                        state.current_tool,
+                        required_tool,
+                        last_unshifted_xy,
+                        commands,
+                    );
                     state.current_tool = required_tool;
                     if let Some(pa_cmd) = self.pressure_advance_command_for_tool(required_tool) {
                         commands.push(pa_cmd);
@@ -1962,9 +2048,10 @@ impl DefaultGCodeEmitter {
                     state.e_position += e_delta;
                     *state.filament_per_tool.entry(active_tool).or_insert(0.0) += e_delta;
 
+                    let (offset_x, offset_y) = self.extruder_offset_for_tool(active_tool);
                     commands.push(GCodeCommand::Move {
-                        x: Some(point.x),
-                        y: Some(point.y),
+                        x: Some(point.x - offset_x),
+                        y: Some(point.y - offset_y),
                         z: Some(point.z),
                         // Emit E for any non-zero delta. Negative deltas (retracts) were
                         // previously dropped, which made wipe-tower's `generate_purge_paths`
@@ -1993,6 +2080,7 @@ impl DefaultGCodeEmitter {
                         role: role.clone(),
                     });
 
+                    last_unshifted_xy = Some((point.x, point.y));
                     prev_point = Some(point);
                     previous_kept_index = original_index as i64;
                 }
@@ -2043,6 +2131,7 @@ impl DefaultGCodeEmitter {
                 }
                 // 3. Travel moves (before tool change)
                 if let Some(travels) = entity_travels {
+                    let (offset_x, offset_y) = self.extruder_offset_for_tool(state.current_tool);
                     for tm in travels.iter() {
                         debug_assert!(
                             tm.entity_id == entity.entity_id,
@@ -2050,8 +2139,8 @@ impl DefaultGCodeEmitter {
                             tm.entity_id
                         );
                         commands.push(GCodeCommand::Move {
-                            x: tm.x,
-                            y: tm.y,
+                            x: tm.x.map(|x| x - offset_x),
+                            y: tm.y.map(|y| y - offset_y),
                             z: None,
                             e: None,
                             f: tm.f.or_else(|| {
@@ -2062,6 +2151,16 @@ impl DefaultGCodeEmitter {
                             }),
                             role: ExtrusionRole::Custom("Travel".to_string()),
                         });
+                        if tm.x.is_some() || tm.y.is_some() {
+                            let mut xy = last_unshifted_xy.unwrap_or((0.0, 0.0));
+                            if let Some(x) = tm.x {
+                                xy.0 = x;
+                            }
+                            if let Some(y) = tm.y {
+                                xy.1 = y;
+                            }
+                            last_unshifted_xy = Some(xy);
+                        }
                     }
                 }
 
@@ -2128,6 +2227,12 @@ impl DefaultGCodeEmitter {
                         from: tc.from_tool,
                         to: tc.to_tool,
                     });
+                    self.push_toolchange_continuity_move(
+                        tc.from_tool,
+                        tc.to_tool,
+                        last_unshifted_xy,
+                        commands,
+                    );
                     state.current_tool = tc.to_tool;
                     if let Some(pa_cmd) = self.pressure_advance_command_for_tool(tc.to_tool) {
                         commands.push(pa_cmd);
