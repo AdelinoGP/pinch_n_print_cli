@@ -415,6 +415,7 @@ impl LayerModule for MonotonicInfill {
                             pattern_shift_units: 0,
                             horiz_move_nm: 0.0,
                             locked_zag: false,
+                            contour_connect: false,
                             consistent_pattern: None,
                         },
                     );

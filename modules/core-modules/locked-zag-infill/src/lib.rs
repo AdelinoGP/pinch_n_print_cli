@@ -19,8 +19,11 @@
 //! Holds `claim:sparse-fill` (ADR-0076) and emits raw `SparseInfill` paths
 //! (ADR-0025). Each region resolves skin and skeleton zones per sparse
 //! expolygon, fills them through `slicer_core::fill_lines` with the
-//! extended-object-bbox grid, mirrors back when `symmetric_infill_y_axis` is
-//! on, and clips to the unmirrored lock region.
+//! extended-object-bbox grid and canonical `traverse_graph_generate_polylines`
+//! contour locking, mirrors back when `symmetric_infill_y_axis` is on, and
+//! clips to the unmirrored lock region. Each zone's connected canonical
+//! polylines are emitted under one `OrderLockAllocator` tag (ADR-0062) so the
+//! infill linker and path optimizer leave the contour-locked sequence intact.
 
 #![warn(missing_docs)]
 #![warn(unused_imports)]
@@ -41,11 +44,14 @@ use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
+use slicer_sdk::OrderLockAllocator;
 
 /// Module-local fatal error code: `object_bounds` returned `HostUnavailable`.
 const ERR_OBJECT_BOUNDS_UNAVAILABLE: u32 = 1;
 /// Module-local fatal error code: the resolved width produced non-positive spacing.
 const ERR_NEGATIVE_SPACING: u32 = 2;
+/// Module-local fatal error code: the order-lock allocator is exhausted.
+const ERR_ORDER_LOCK_EXHAUSTED: u32 = 3;
 /// Canonical `Flow::auto_extrusion_width(frInfill, nozzle) = 1.125 * nozzle`.
 const INFILL_AUTO_WIDTH_FACTOR: f32 = 1.125;
 /// Canonical `scale_` at 1 nm per millimetre.
@@ -221,6 +227,7 @@ impl LayerModule for LockedZagInfill {
     ) -> Result<(), ModuleError> {
         let first_layer = layer_index == 0;
         let layer_angle = if layer_index % 2 == 1 { FRAC_PI_2 } else { 0.0 };
+        let mut locks = OrderLockAllocator::new();
         for region in regions {
             output.begin_region(
                 region.object_id(),
@@ -353,37 +360,39 @@ impl LayerModule for LockedZagInfill {
             let horiz_move_nm = layer_horiz_move_nm(layer_index, shift_step);
             let z = region.z();
 
-            let emit_zone =
-                |lines: Vec<Vec<Point2>>, width: f32, output: &mut InfillOutputBuilder| {
-                    for polyline in lines {
-                        if polyline.len() < 2 {
-                            continue;
-                        }
-                        let points: Vec<Point3WithWidth> = polyline
-                            .into_iter()
-                            .map(|p| {
-                                let (x, y) = p.to_mm();
-                                Point3WithWidth {
-                                    x,
-                                    y,
-                                    z,
-                                    width,
-                                    flow_factor: 1.0,
-                                    overhang_quartile: None,
-                                    dist_to_top_mm: 0.0,
-                                    overhang_distance_mm: None,
-                                }
-                            })
-                            .collect();
-                        let _ = output.push_sparse_path(ExtrusionPath3D {
-                            points,
-                            role: ExtrusionRole::SparseInfill,
-                            speed_factor: 1.0,
-                            tool_index: None,
-                            order_lock: None,
-                        });
+            let emit_zone = |lines: Vec<Vec<Point2>>,
+                             width: f32,
+                             tag: u64,
+                             output: &mut InfillOutputBuilder| {
+                for polyline in lines {
+                    if polyline.len() < 2 {
+                        continue;
                     }
-                };
+                    let points: Vec<Point3WithWidth> = polyline
+                        .into_iter()
+                        .map(|p| {
+                            let (x, y) = p.to_mm();
+                            Point3WithWidth {
+                                x,
+                                y,
+                                z,
+                                width,
+                                flow_factor: 1.0,
+                                overhang_quartile: None,
+                                dist_to_top_mm: 0.0,
+                                overhang_distance_mm: None,
+                            }
+                        })
+                        .collect();
+                    let _ = output.push_sparse_path(ExtrusionPath3D {
+                        points,
+                        role: ExtrusionRole::SparseInfill,
+                        speed_factor: 1.0,
+                        tool_index: None,
+                        order_lock: Some(tag),
+                    });
+                }
+            };
 
             for expoly in sparse {
                 let s = if symmetric {
@@ -430,6 +439,7 @@ impl LayerModule for LockedZagInfill {
                         pattern_shift_units: 0,
                         horiz_move_nm: horiz_move,
                         locked_zag,
+                        contour_connect: true,
                         consistent_pattern: Some(bbox),
                     };
                     let mut lines: Vec<Vec<Point2>> = Vec::new();
@@ -448,11 +458,27 @@ impl LayerModule for LockedZagInfill {
 
                 let skeleton_lines = fill_zone(&skeleton_area, skeleton_density, true, 0.0);
                 let skeleton_clipped = clip_polylines(&skeleton_lines, &lock_region);
-                emit_zone(skeleton_clipped, skeleton_width, output);
+                if !skeleton_clipped.is_empty() {
+                    let tag = locks.allocate().ok_or_else(|| {
+                        ModuleError::fatal(
+                            ERR_ORDER_LOCK_EXHAUSTED,
+                            "locked-zag-infill: order-lock tag space exhausted",
+                        )
+                    })?;
+                    emit_zone(skeleton_clipped, skeleton_width, tag, output);
+                }
 
                 let skin_lines = fill_zone(&skin_area, skin_density, false, horiz_move_nm);
                 let skin_clipped = clip_polylines(&skin_lines, &lock_region);
-                emit_zone(skin_clipped, skin_width, output);
+                if !skin_clipped.is_empty() {
+                    let tag = locks.allocate().ok_or_else(|| {
+                        ModuleError::fatal(
+                            ERR_ORDER_LOCK_EXHAUSTED,
+                            "locked-zag-infill: order-lock tag space exhausted",
+                        )
+                    })?;
+                    emit_zone(skin_clipped, skin_width, tag, output);
+                }
             }
         }
         Ok(())

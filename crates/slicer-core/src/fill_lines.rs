@@ -4,9 +4,9 @@
 // OrcaSlicerDocumented/src/libslic3r/Fill/FillRectilinear.cpp
 // (fill_surface_by_lines and its helpers: ExPolygonWithOffset,
 // slice_region_by_vertical_lines, connect_segment_intersections_by_contours,
-// pinch_contours_insert_phony_outer_intersections, generate_montonous_regions,
-// connect_monotonic_regions, chain_monotonic_regions, monotonic_3_opt,
-// polylines_from_paths), FillBase.cpp (_adjust_solid_spacing and
+// traverse_graph_generate_polylines, pinch_contours_insert_phony_outer_intersections,
+// generate_montonous_regions, connect_monotonic_regions, chain_monotonic_regions,
+// monotonic_3_opt, polylines_from_paths), FillBase.cpp (_adjust_solid_spacing and
 // multiline_fill), and FillRectilinear.cpp (fill_surface_by_multilines and
 // remove_overlapped).
 //
@@ -25,11 +25,15 @@
 //! expresses in millimetres is therefore 1 unit on this grid (`SCALED_EPSILON`
 //! and `_adjust_solid_spacing`'s `EPSILON` are both exactly 1 unit).
 //!
-//! The kernel holds the line placement and the monotonic branch only. There is
-//! no `traverse_graph_generate_polylines`: ADR-0025 leaves connection to the
-//! infill linker, so non-monotonic callers receive raw vertical segments
-//! spanning every outer-contour interval of the `ExPolygonWithOffset` outer
-//! polygon.
+//! The kernel holds the line placement, the monotonic branch, and the
+//! canonical `has_consistent_pattern` contour traversal
+//! (`traverse_graph_generate_polylines`, selected by
+//! `LinesParams::contour_connect`). Callers that leave `contour_connect` off
+//! keep the ADR-0025 raw-segment contract: non-monotonic callers receive
+//! independent vertical segments spanning every outer-contour interval of the
+//! `ExPolygonWithOffset` outer polygon. Callers that turn it on (locked-zag)
+//! receive canonical contour-connected zig-zag polylines matching OrcaSlicer
+//! `FillRectilinear::fill_surface_by_lines`.
 
 use std::cmp::Ordering;
 use std::f64::consts::FRAC_PI_2;
@@ -76,6 +80,12 @@ pub struct LinesParams {
     /// Rotate the line grid by a further `+pi/2` so skeleton lines are
     /// perpendicular to skin lines (`FillParams::locked_zag`).
     pub locked_zag: bool,
+    /// Take canonical `traverse_graph_generate_polylines` (connect adjacent
+    /// lines along the offset-contour links) instead of emitting raw independent
+    /// `OUTER_LOW..OUTER_HIGH` segments. Used by `locked-zag-infill`, whose
+    /// contour-following zig-zag connections are part of the canonical
+    /// `FillRectilinear` pattern geometry, not generic infill linking.
+    pub contour_connect: bool,
     /// Object bounding box (port units) for `has_consistent_pattern`
     /// alignment via canonical `extended_object_bounding_box`.
     pub consistent_pattern: Option<BoundingBox2>,
@@ -534,6 +544,7 @@ struct SegmentIntersection {
     prev_on_contour_quality: LinkQuality,
     next_on_contour_quality: LinkQuality,
     consumed_vertical_up: bool,
+    consumed_perimeter_right: bool,
 }
 
 impl SegmentIntersection {
@@ -551,6 +562,7 @@ impl SegmentIntersection {
             prev_on_contour_quality: LinkQuality::Valid,
             next_on_contour_quality: LinkQuality::Valid,
             consumed_vertical_up: false,
+            consumed_perimeter_right: false,
         }
     }
 
@@ -567,6 +579,10 @@ impl SegmentIntersection {
 
     fn is_inner(&self) -> bool {
         matches!(self.ty, InterType::InnerLow | InterType::InnerHigh)
+    }
+
+    fn is_outer(&self) -> bool {
+        matches!(self.ty, InterType::OuterLow | InterType::OuterHigh)
     }
 
     fn is_low(&self) -> bool {
@@ -698,6 +714,22 @@ impl SegmentIntersection {
             self.prev_on_contour_quality
         } else {
             self.next_on_contour_quality
+        }
+    }
+
+    fn vertical_outside(&self) -> i32 {
+        if self.is_low() {
+            self.vertical_down()
+        } else {
+            self.vertical_up()
+        }
+    }
+
+    fn vertical_outside_quality(&self) -> LinkQuality {
+        if self.is_low() {
+            self.vertical_down_quality()
+        } else {
+            self.vertical_up_quality()
         }
     }
 }
@@ -1343,6 +1375,375 @@ fn connect_segment_intersections_by_contours(
                 it2.next_on_contour_quality = LinkQuality::Invalid;
             }
         }
+    }
+}
+
+/// Canonical `intersection_on_prev_next_vertical_line_valid`
+/// (`FillRectilinear.cpp`): can the contour link from `i_intersection` on
+/// `i_vline` be followed to the previous (`side_right == false`) or next
+/// (`side_right == true`) vertical line?
+fn intersection_on_prev_next_vertical_line_valid(
+    segs: &[SegmentedIntersectionLine],
+    i_vline: usize,
+    i_intersection: usize,
+    side_right: bool,
+) -> bool {
+    let vline_this = &segs[i_vline];
+    let it_this = vline_this.intersections[i_intersection];
+    if if side_right {
+        it_this.has_right_vertical()
+    } else {
+        it_this.has_left_vertical()
+    } {
+        return false;
+    }
+    let i_other = if side_right {
+        it_this.right_horizontal()
+    } else {
+        it_this.left_horizontal()
+    };
+    if i_other == -1 {
+        return false;
+    }
+    let other_vline_index = if side_right {
+        if i_vline + 1 >= segs.len() {
+            return false;
+        }
+        i_vline + 1
+    } else {
+        if i_vline == 0 {
+            return false;
+        }
+        i_vline - 1
+    };
+    let vline_other = &segs[other_vline_index];
+    let i_other = i_other as usize;
+    if i_other >= vline_other.intersections.len() || i_other == 0 {
+        return false;
+    }
+    let it_other = vline_other.intersections[i_other];
+    if !it_other.is_inner() || i_other + 1 >= vline_other.intersections.len() {
+        return false;
+    }
+    let it_other2 = vline_other.intersections[if it_other.is_low() {
+        i_other - 1
+    } else {
+        i_other + 1
+    }];
+    if it_other2.is_inner() {
+        return false;
+    }
+    let horizontal_quality = if side_right {
+        it_this.next_on_contour_quality
+    } else {
+        it_this.prev_on_contour_quality
+    };
+    if horizontal_quality != LinkQuality::Valid {
+        return false;
+    }
+    if if side_right {
+        it_this.consumed_perimeter_right
+    } else {
+        it_other.consumed_perimeter_right
+    } {
+        return false;
+    }
+    let consumed = if it_other.is_low() {
+        it_other.consumed_vertical_up
+    } else {
+        vline_other.intersections[i_other - 1].consumed_vertical_up
+    };
+    !consumed
+}
+
+/// Canonical `traverse_graph_generate_polylines` (`FillRectilinear.cpp`).
+///
+/// Walks the `connect_segment_intersections_by_contours` links to chain
+/// adjacent fill lines along the offset-contour boundaries into connected
+/// zig-zag polylines (the canonical `has_consistent_pattern` contour lock).
+fn traverse_graph_generate_polylines(
+    poly_with_offset: &ExPolygonWithOffset,
+    segs: &mut [SegmentedIntersectionLine],
+    consistent_pattern: bool,
+    polylines_out: &mut Vec<Vec<Point2>>,
+) {
+    // Outer-only chords (no inner boundary link) are consumed up front.
+    for vline in segs.iter_mut() {
+        for i in 0..vline.intersections.len().saturating_sub(1) {
+            if vline.intersections[i].ty == InterType::OuterLow
+                && vline.intersections[i + 1].ty == InterType::OuterHigh
+            {
+                vline.intersections[i].consumed_vertical_up = true;
+            }
+        }
+    }
+
+    let mut i_vline: usize = 0;
+    let mut i_intersection: i32 = -1;
+    loop {
+        if i_intersection == -1 {
+            let mut found = false;
+            'search: for i_vline2 in 0..segs.len() {
+                let vline = &segs[i_vline2];
+                if vline.intersections.is_empty() {
+                    continue;
+                }
+                let forward_pass = !consistent_pattern || i_vline2 % 2 == 0;
+                let n = vline.intersections.len();
+                for k in 0..n {
+                    let idx = if forward_pass { k } else { n - 1 - k };
+                    let intrsctn = vline.intersections[idx];
+                    if intrsctn.is_outer() && (intrsctn.is_low() || idx > 0) {
+                        let consumed = if intrsctn.is_low() {
+                            intrsctn.consumed_vertical_up
+                        } else {
+                            vline.intersections[idx - 1].consumed_vertical_up
+                        };
+                        if !consumed {
+                            i_vline = i_vline2;
+                            i_intersection = idx as i32;
+                            found = true;
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            if !found {
+                break;
+            }
+            polylines_out.push(Vec::new());
+            let vline = &segs[i_vline];
+            let p = Point2 {
+                x: vline.pos,
+                y: vline.intersections[i_intersection as usize].pos(),
+            };
+            if let Some(polyline) = polylines_out.last_mut() {
+                polyline.push(p);
+            }
+        }
+
+        // Follow the line from the current intersection.
+        let going_up = segs[i_vline].intersections[i_intersection as usize].is_low();
+        let mut try_connect = false;
+        let mut it_index = i_intersection as usize;
+        if going_up {
+            if segs[i_vline].intersections[it_index].is_inner() {
+                if it_index == 0 {
+                    // Defensive: malformed intersection ordering; finish the path.
+                    i_intersection = -1;
+                    continue;
+                }
+                it_index -= 1;
+            }
+            loop {
+                segs[i_vline].intersections[it_index].consumed_vertical_up = true;
+                it_index += 1;
+                if it_index >= segs[i_vline].intersections.len() {
+                    break;
+                }
+                if segs[i_vline].intersections[it_index].ty == InterType::OuterHigh {
+                    break;
+                }
+            }
+            if it_index > 0
+                && it_index < segs[i_vline].intersections.len()
+                && segs[i_vline].intersections[it_index - 1].is_inner()
+            {
+                it_index -= 1;
+                try_connect = true;
+            }
+        } else {
+            if segs[i_vline].intersections[it_index].is_inner() {
+                segs[i_vline].intersections[it_index].consumed_vertical_up = true;
+            }
+            while it_index > 0 {
+                it_index -= 1;
+                segs[i_vline].intersections[it_index].consumed_vertical_up = true;
+                if segs[i_vline].intersections[it_index].ty == InterType::OuterLow {
+                    break;
+                }
+            }
+            if it_index + 1 < segs[i_vline].intersections.len()
+                && segs[i_vline].intersections[it_index + 1].is_inner()
+            {
+                it_index += 1;
+                try_connect = true;
+            }
+        }
+        if try_connect {
+            let it = segs[i_vline].intersections[it_index];
+            let i_prev = it.left_horizontal();
+            let i_next = it.right_horizontal();
+            let intersection_prev_valid =
+                intersection_on_prev_next_vertical_line_valid(segs, i_vline, it_index, false)
+                    && !consistent_pattern;
+            let intersection_next_valid =
+                intersection_on_prev_next_vertical_line_valid(segs, i_vline, it_index, true);
+            let intersection_horizontal_valid = intersection_prev_valid || intersection_next_valid;
+
+            if i_prev != -1 && i_vline > 0 {
+                let prev_idx = i_prev as usize;
+                if prev_idx < segs[i_vline - 1].intersections.len() {
+                    segs[i_vline - 1].intersections[prev_idx].consumed_perimeter_right = true;
+                }
+            }
+            if i_next != -1 {
+                segs[i_vline].intersections[it_index].consumed_perimeter_right = true;
+            }
+
+            if intersection_horizontal_valid {
+                let mut take_next = intersection_next_valid;
+                if intersection_prev_valid && intersection_next_valid {
+                    let dist_prev = measure_perimeter_horizontal_segment_length(
+                        poly_with_offset,
+                        segs,
+                        i_vline - 1,
+                        i_prev as usize,
+                        it_index,
+                    );
+                    let dist_next = measure_perimeter_horizontal_segment_length(
+                        poly_with_offset,
+                        segs,
+                        i_vline,
+                        it_index,
+                        i_next as usize,
+                    );
+                    take_next = dist_next < dist_prev;
+                }
+                let vline_pos = segs[i_vline].pos;
+                let current_pos = segs[i_vline].intersections[it_index].pos();
+                if let Some(polyline) = polylines_out.last_mut() {
+                    polyline.push(Point2 {
+                        x: vline_pos,
+                        y: current_pos,
+                    });
+                    emit_perimeter_prev_next_segment(
+                        poly_with_offset,
+                        segs,
+                        i_vline,
+                        it.i_contour,
+                        it_index,
+                        if take_next {
+                            i_next as usize
+                        } else {
+                            i_prev as usize
+                        },
+                        polyline,
+                        take_next,
+                    );
+                }
+                if take_next {
+                    i_vline += 1;
+                    i_intersection = i_next;
+                } else {
+                    i_vline -= 1;
+                    i_intersection = i_prev;
+                }
+                continue;
+            }
+
+            let i_vertical = it.vertical_outside();
+            let vert_index = if i_vertical == -1 {
+                None
+            } else if going_up {
+                Some(i_vertical as usize)
+            } else {
+                (i_vertical > 0).then_some((i_vertical - 1) as usize)
+            };
+            let vertical_link_quality = match vert_index {
+                Some(index)
+                    if index < segs[i_vline].intersections.len()
+                        && !segs[i_vline].intersections[index].consumed_vertical_up =>
+                {
+                    it.vertical_outside_quality()
+                }
+                _ => LinkQuality::Invalid,
+            };
+            if vertical_link_quality != LinkQuality::Invalid {
+                let vline_pos = segs[i_vline].pos;
+                if let Some(polyline) = polylines_out.last_mut() {
+                    polyline.push(Point2 {
+                        x: vline_pos,
+                        y: it.pos(),
+                    });
+                }
+                if vertical_link_quality == LinkQuality::Valid {
+                    if let Some(polyline) = polylines_out.last_mut() {
+                        emit_perimeter_segment_on_vertical_line(
+                            poly_with_offset,
+                            segs,
+                            i_vline,
+                            it.i_contour,
+                            it_index,
+                            i_vertical as usize,
+                            polyline,
+                            if going_up {
+                                it.has_left_vertical_up()
+                            } else {
+                                it.has_right_vertical_down()
+                            },
+                        );
+                    }
+                } else {
+                    let vline = &segs[i_vline];
+                    polylines_out.push(vec![Point2 {
+                        x: vline_pos,
+                        y: vline.intersections[i_vertical as usize].pos(),
+                    }]);
+                }
+                if going_up {
+                    for k in it_index..=(i_vertical as usize) {
+                        if k < segs[i_vline].intersections.len() {
+                            segs[i_vline].intersections[k].consumed_vertical_up = true;
+                        }
+                    }
+                } else {
+                    for k in (i_vertical as usize)..=it_index {
+                        if k < segs[i_vline].intersections.len() {
+                            segs[i_vline].intersections[k].consumed_vertical_up = true;
+                        }
+                    }
+                }
+                segs[i_vline].intersections[it_index].consumed_perimeter_right = true;
+                if going_up {
+                    if it_index + 1 < segs[i_vline].intersections.len() {
+                        segs[i_vline].intersections[it_index + 1].consumed_perimeter_right = true;
+                    }
+                } else if it_index > 0 {
+                    segs[i_vline].intersections[it_index - 1].consumed_perimeter_right = true;
+                }
+                i_intersection = i_vertical;
+                continue;
+            }
+
+            // No way to continue the current polyline. Take the rest of the
+            // line up to the outer contour; this finishes the polyline.
+            if going_up {
+                it_index += 1;
+            } else {
+                it_index = it_index.saturating_sub(1);
+            }
+        }
+
+        // Finish the current vertical line.
+        let finish_index = it_index.min(segs[i_vline].intersections.len() - 1);
+        let vline_pos = segs[i_vline].pos;
+        let finish_pos = segs[i_vline].intersections[finish_index].pos();
+        if let Some(polyline) = polylines_out.last_mut() {
+            polyline.push(Point2 {
+                x: vline_pos,
+                y: finish_pos,
+            });
+            remove_duplicate_consecutive(polyline);
+            if polyline.len() <= 1
+                || (polyline.len() == 2
+                    && (polyline[0].x - polyline[1].x).abs() < SCALED_EPSILON_UNITS
+                    && (polyline[0].y - polyline[1].y).abs() < SCALED_EPSILON_UNITS)
+            {
+                polylines_out.pop();
+            }
+        }
+        i_intersection = -1;
     }
 }
 
@@ -3094,6 +3495,13 @@ pub fn fill_surface_by_lines(expoly: &ExPolygon, params: &LinesParams) -> LinesO
         }
         polylines.extend(middle_outer_lines);
         polylines.extend(trailing_outer_lines);
+    } else if params.contour_connect {
+        traverse_graph_generate_polylines(
+            &poly_with_offset,
+            &mut segs,
+            params.consistent_pattern.is_some(),
+            &mut polylines,
+        );
     } else {
         for vline in &segs {
             let mut i = 0usize;
@@ -4104,6 +4512,113 @@ mod tests {
     /// n_vlines = (298921 + 22499) / 22500 = 14; x0 = -757500.
     /// A verbatim origin-frame port leaves x0 = +300000 (no line intersects
     /// the rotated polygon at x' < 0) and n_vlines = 9.
+    #[test]
+    fn contour_connect_traverses_canonical_contour_links() {
+        use std::collections::BTreeSet;
+
+        let expoly = square(40.0, 55.0, 20.0);
+        let spacing = spacing_units_045_02();
+        let base = LinesParams {
+            spacing_units: spacing,
+            density: 0.25,
+            angle_rad: 0.0,
+            reference: Point2::from_mm(40.0, 55.0),
+            monotonic: false,
+            contour_connect: false,
+            ..LinesParams::default()
+        };
+        let raw = fill_surface_by_lines(&expoly, &base);
+        let connected = fill_surface_by_lines(
+            &expoly,
+            &LinesParams {
+                contour_connect: true,
+                ..base
+            },
+        );
+        assert_eq!(spacing, 4_071);
+        let ls = (spacing as f64 / 0.25) as i64;
+        assert_eq!(ls, 16_284);
+        assert_eq!(raw.spacing_units, connected.spacing_units);
+
+        // Raw branch: independent OUTER_LOW..OUTER_HIGH segments spanning the
+        // outer offset polygon (width - 2 * offset1 = 200000 - 406).
+        assert!(!raw.polylines.is_empty(), "population guard: raw emits");
+        assert!(raw.polylines.iter().all(|pl| pl.len() == 2));
+        let outer_len = 200_000 - 2 * 203;
+        for pl in &raw.polylines {
+            let len = (pl[1].x - pl[0].x).abs();
+            assert!(
+                (len - outer_len).abs() <= 2,
+                "raw span {len} must equal outer polygon width {outer_len}"
+            );
+        }
+
+        // Canonical traversal: connected polylines carrying the same grid line
+        // coordinates (horizontal world lines at constant y) plus contour links.
+        assert!(!connected.polylines.is_empty(), "connected emits");
+        assert!(
+            connected.polylines.iter().any(|pl| pl.len() > 2),
+            "traversal must chain fill lines into multi-point polylines"
+        );
+        assert!(
+            connected.polylines.len() < raw.polylines.len(),
+            "traversal must reduce independent segments to connected paths"
+        );
+        let raw_lines: BTreeSet<i64> = raw.polylines.iter().map(|pl| pl[0].y).collect();
+        let connected_ys: BTreeSet<i64> = connected
+            .polylines
+            .iter()
+            .flat_map(|pl| pl.iter().map(|p| p.y))
+            .collect();
+        assert_eq!(
+            raw_lines, connected_ys,
+            "traversal must preserve the fill-line grid coordinates"
+        );
+
+        let inner_len = 200_000 - 2 * 2_035;
+        let mut fill_lengths = Vec::new();
+        let mut connector_lengths = Vec::new();
+        for pl in &connected.polylines {
+            for pair in pl.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if a.y == b.y {
+                    assert_ne!(a.x, b.x, "zero-length fill segment");
+                    fill_lengths.push((b.x - a.x).abs());
+                } else if a.x == b.x {
+                    connector_lengths.push((b.y - a.y).abs());
+                } else {
+                    panic!("unexpected non-orthogonal connector {a:?} -> {b:?}");
+                }
+            }
+        }
+        assert!(
+            !connector_lengths.is_empty(),
+            "population guard: contour links emitted"
+        );
+        for len in &connector_lengths {
+            assert!(
+                (len - ls).abs() <= 2,
+                "contour link must span one line pitch {ls}, got {len}"
+            );
+        }
+        assert!(
+            fill_lengths.iter().any(|&len| (len - inner_len).abs() <= 2),
+            "middle fill lines must span the inner polygon width {inner_len}"
+        );
+        assert!(
+            fill_lengths.iter().all(|&len| len <= outer_len + 2),
+            "no fill span may exceed the outer polygon width {outer_len}"
+        );
+        for pl in &connected.polylines {
+            for &p in pl {
+                assert!(
+                    point_in_polygon_inclusive(p, &expoly) || near_edge(p, &expoly, 1),
+                    "traversal vertex {p:?} must stay inside the input polygon"
+                );
+            }
+        }
+    }
+
     #[test]
     fn fill_surface_by_lines_consistent_pattern_off_origin_rotated_frame() {
         let expoly = square(40.0, 60.0, 10.0);
