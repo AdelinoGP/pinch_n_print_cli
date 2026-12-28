@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use slicer_ir::{
     ConfigValue, ConfigView, ExtrusionPath3D, ExtrusionRole, LayerCollectionIR, Point3WithWidth,
@@ -357,7 +357,8 @@ fn make_extrusion_entity(
 
 /// One tool change (0 -> 1) at z 0.2 on a 20 mm wide tower with 0.4 mm lines,
 /// followed by 200 mm of incoming-tool extrusion (16 mm^3) in `role`. Returns
-/// the number of tower entities: one travel plus the scan rows.
+/// the number of tower entities: one travel, one default-on packet-03 ramming
+/// zigzag, plus the scan rows.
 fn tower_entities_after_one_change(
     role: ExtrusionRole,
     flag: Option<&str>,
@@ -412,8 +413,8 @@ fn flush_into_leaves_the_minimal_purge_on_the_tower() {
     ] {
         assert_eq!(
             tower_entities_after_one_change(role, Some(flag), 10.0, None),
-            11,
-            "{flag}: 16 mm^3 absorbs the 10 mm^3 purge down to the 15 mm^3 minimum -> 10 rows + travel"
+            12,
+            "{flag}: 16 mm^3 absorbs the 10 mm^3 purge down to the 15 mm^3 minimum -> 10 rows + travel + ramming"
         );
     }
 }
@@ -429,7 +430,7 @@ fn flush_into_subtracts_before_the_minimum_applies() {
             70.0,
             None
         ),
-        35
+        36
     );
 }
 
@@ -444,23 +445,23 @@ fn minimal_purge_is_read_for_the_incoming_tool() {
     let flush = Some("flush_into_infill");
     assert_eq!(
         tower_entities_after_one_change(infill(), flush, 10.0, Some(&[100.0, 4.0])),
-        4,
-        "tool 1 reads the second entry: max(10 - 16, 4) = 4 mm^3 -> 3 rows + travel"
+        5,
+        "tool 1 reads the second entry: max(10 - 16, 4) = 4 mm^3 -> 3 rows + travel + ramming"
     );
     assert_eq!(
         tower_entities_after_one_change(infill(), flush, 10.0, Some(&[4.0])),
-        4,
-        "a one-entry list covers every tool: 4 mm^3 -> 3 rows + travel"
+        5,
+        "a one-entry list covers every tool: 4 mm^3 -> 3 rows + travel + ramming"
     );
     assert_eq!(
         tower_entities_after_one_change(infill(), None, 10.0, None),
-        11,
-        "the default minimum raises a 10 mm^3 purge without flush-into: 15 mm^3 -> 10 rows + travel"
+        12,
+        "the default minimum raises a 10 mm^3 purge without flush-into: 15 mm^3 -> 10 rows + travel + ramming"
     );
     assert_eq!(
         tower_entities_after_one_change(infill(), flush, 10.0, Some(&[0.0])),
-        2,
-        "a zero minimum still visits the tower: travel + one zero-budget floor row"
+        3,
+        "a zero minimum still visits the tower: travel + ramming + one zero-budget floor row"
     );
 }
 
@@ -520,9 +521,13 @@ fn run_body_pushes(
 }
 
 fn positive_flow_rows(inserts: &[WipeInsert]) -> Vec<&ExtrusionPath3D> {
+    // Two-point positive-flow rows only: the leading travel is flow 0.0 and the
+    // packet-03 ramming zigzag (default on) is a four-point boustrophedon path.
     inserts
         .iter()
-        .filter(|(_, _, path, _, _)| path.points.iter().any(|p| p.flow_factor > 0.0))
+        .filter(|(_, _, path, _, _)| {
+            path.points.len() == 2 && path.points.iter().any(|p| p.flow_factor > 0.0)
+        })
         .map(|(_, _, path, _, _)| path)
         .collect()
 }
@@ -818,4 +823,696 @@ fn filament_prime_volume_overrides_primary_purge_per_incoming_tool() {
     assert_eq!(fallback.filament_prime_volume_for(0), None);
     assert_eq!(fallback.purge_volume_for(1, 0), 70.0);
     assert_eq!(fallback.purge_volume_for(0, 1), 70.0);
+}
+
+// ── Packet 03: interface block, pre-extrusion, ramming, and flat ironing ───
+
+fn list_floats(values: &[f64]) -> ConfigValue {
+    ConfigValue::List(values.iter().map(|v| ConfigValue::Float(*v)).collect())
+}
+
+fn packet03_base_map(extras: &[(&str, ConfigValue)]) -> HashMap<String, ConfigValue> {
+    let mut fields = HashMap::from([
+        ("enable_prime_tower".to_string(), ConfigValue::Bool(true)),
+        ("wipe_tower_x".to_string(), ConfigValue::Float(10.0)),
+        ("wipe_tower_y".to_string(), ConfigValue::Float(10.0)),
+        ("prime_tower_width".to_string(), ConfigValue::Float(60.0)),
+        ("prime_volume".to_string(), ConfigValue::Float(20.0)),
+        ("line_width".to_string(), ConfigValue::Float(0.4)),
+        ("retract_length".to_string(), ConfigValue::Float(2.0)),
+        ("layer_height".to_string(), ConfigValue::Float(0.2)),
+        (
+            "printable_area".to_string(),
+            ConfigValue::List(vec![
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(250.0),
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(250.0),
+                ConfigValue::Float(250.0),
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(250.0),
+            ]),
+        ),
+    ]);
+    for (key, value) in extras {
+        fields.insert((*key).to_string(), value.clone());
+    }
+    fields
+}
+
+fn packet03_config(extras: &[(&str, ConfigValue)]) -> ConfigView {
+    ConfigView::from_map(packet03_base_map(extras))
+}
+
+fn plan_for_layers(tower: &WipeTower, layers: &[LayerCollectionIR]) -> wipe_tower::TowerPlan {
+    let views: Vec<_> = layers
+        .iter()
+        .cloned()
+        .map(LayerCollectionView::new)
+        .collect();
+    tower
+        .plan_tower_depths(&views)
+        .expect("plan_tower_depths must succeed")
+}
+
+/// Like [`run_live`], but captures inserts of every extrusion role (including
+/// `ExtrusionRole::Ironing`) in module emission order per block.
+fn run_live_all(wt: &WipeTower, layers: &[LayerCollectionIR], cfg: &ConfigView) -> Vec<WipeInsert> {
+    let views: Vec<_> = layers
+        .iter()
+        .cloned()
+        .map(LayerCollectionView::new)
+        .collect();
+    let mut output = FinalizationOutputBuilder::new();
+    wt.run_finalization(&views, &mut output, cfg)
+        .expect("run_finalization must succeed");
+    output
+        .merge_ops()
+        .filter_map(|op| match op {
+            MergeOp::InsertEntityAt {
+                layer,
+                position,
+                path,
+                tool_index,
+                region_key,
+            } => Some((
+                *layer,
+                *position,
+                path.clone(),
+                *tool_index,
+                region_key.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn block_inserts_for_tool<'a>(inserts: &'a [WipeInsert], tool: u32) -> Vec<&'a ExtrusionPath3D> {
+    inserts
+        .iter()
+        .filter(|(_, _, _, tool_index, _)| *tool_index == tool)
+        .map(|(_, _, path, _, _)| path)
+        .collect()
+}
+
+fn polyline_length(path: &ExtrusionPath3D) -> f32 {
+    path.points
+        .windows(2)
+        .map(|pair| {
+            let dx = pair[1].x - pair[0].x;
+            let dy = pair[1].y - pair[0].y;
+            let dz = pair[1].z - pair[0].z;
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .sum()
+}
+
+fn scan_rows_for_tool(paths: &[&ExtrusionPath3D], tool_section: &str) -> usize {
+    let rows = paths
+        .iter()
+        .filter(|path| {
+            matches!(path.role, ExtrusionRole::WipeTower)
+                && path.points.len() == 2
+                && path.points.iter().all(|p| p.flow_factor > 0.0)
+        })
+        .count();
+    assert!(
+        rows > 0,
+        "{tool_section}: expected at least one two-point positive-flow scan row"
+    );
+    rows
+}
+
+/// AC-3: with `enable_tower_interface_features` on, each incoming tool's block
+/// depth is computed from its own `filament_tower_interface_purge_volume`
+/// (`WipeTower2::set_extruder` / `WipeTower2::tool_change`); with the gate off
+/// both blocks use `prime_volume`.
+#[test]
+fn interface_features_select_per_tool_purge_volume() {
+    // 0 -> 1 change after entity 0 (incoming tool 1), then 1 -> 0 after entity 1
+    // (incoming tool 0). Two incoming tools on one layer.
+    let layers = vec![make_layer(
+        0,
+        0.2,
+        vec![tool_change(0, 1, 0), tool_change(1, 0, 1)],
+    )];
+    // Hand arithmetic: cross_section = 0.4 * 0.2 * 60 = 4.8 mm^3/row,
+    // pitch = 150% * 0.4 = 0.6 mm.
+    //   volume 20 -> trunc(20/4.8)+1 = 5 rows -> depth 3.0 mm
+    //   volume 40 -> trunc(40/4.8)+1 = 9 rows -> depth 5.4 mm
+    //   volume 60 -> trunc(60/4.8)+1 = 13 rows -> depth 7.8 mm
+    let off_cfg = packet03_config(&[]);
+    let off_tower = WipeTower::from_config(&off_cfg).expect("gate-off config");
+    let off_plan = plan_for_layers(&off_tower, &layers);
+    assert!((off_plan.tool_change_depths[0][0] - 3.0).abs() < 1e-3);
+    assert!((off_plan.tool_change_depths[0][1] - 3.0).abs() < 1e-3);
+
+    let on_extras = [
+        ("enable_tower_interface_features", ConfigValue::Bool(true)),
+        (
+            "filament_tower_interface_purge_volume",
+            list_floats(&[40.0, 60.0]),
+        ),
+    ];
+    let on_cfg = packet03_config(&on_extras);
+    let on_tower = WipeTower::from_config(&on_cfg).expect("gate-on config");
+    let on_plan = plan_for_layers(&on_tower, &layers);
+    assert!(
+        (on_plan.tool_change_depths[0][0] - 5.4).abs() < 1e-3,
+        "incoming tool 0 reads 40 mm^3 -> 9 rows * 0.6 = 5.4 mm; got {:?}",
+        on_plan.tool_change_depths[0]
+    );
+    assert!(
+        (on_plan.tool_change_depths[0][1] - 7.8).abs() < 1e-3,
+        "incoming tool 1 reads 60 mm^3 -> 13 rows * 0.6 = 7.8 mm; got {:?}",
+        on_plan.tool_change_depths[0]
+    );
+
+    let inserts = run_live_all(&on_tower, &layers, &on_cfg);
+    let tool0_paths = block_inserts_for_tool(&inserts, 0);
+    let tool1_paths = block_inserts_for_tool(&inserts, 1);
+    assert_eq!(scan_rows_for_tool(&tool0_paths, "tool 0"), 9);
+    assert_eq!(scan_rows_for_tool(&tool1_paths, "tool 1"), 13);
+    // The second block starts after the first block's 5.4 mm depth.
+    let tool1_min_y = tool1_paths
+        .iter()
+        .flat_map(|path| path.points.iter())
+        .map(|point| point.y)
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        (tool1_min_y - 15.4).abs() < 1e-3,
+        "tool 1 block must start at tower_y + 5.4 = 15.4; got {tool1_min_y}"
+    );
+}
+
+/// AC-3 companion: the same four per-tool keys resolve through scoped
+/// `for_tool(tool)` child views (ADR-0075), not only root lists.
+#[test]
+fn interface_volume_reads_scoped_tool_child_views() {
+    let layers = vec![make_layer(
+        0,
+        0.2,
+        vec![tool_change(0, 1, 0), tool_change(1, 0, 1)],
+    )];
+    let root = packet03_base_map(&[("enable_tower_interface_features", ConfigValue::Bool(true))]);
+    let tool_views = BTreeMap::from([
+        (
+            0,
+            ConfigView::from_map(HashMap::from([(
+                "filament_tower_interface_purge_volume".to_string(),
+                ConfigValue::Float(40.0),
+            )])),
+        ),
+        (
+            1,
+            ConfigView::from_map(HashMap::from([(
+                "filament_tower_interface_purge_volume".to_string(),
+                ConfigValue::Float(60.0),
+            )])),
+        ),
+    ]);
+    let cfg = ConfigView::from_map(root).with_scoped_views(tool_views, BTreeMap::new());
+    let tower = WipeTower::from_config(&cfg).expect("scoped tool config");
+    let plan = plan_for_layers(&tower, &layers);
+    assert!((plan.tool_change_depths[0][0] - 5.4).abs() < 1e-3);
+    assert!((plan.tool_change_depths[0][1] - 7.8).abs() < 1e-3);
+}
+
+/// AC-4: per-tool `filament_tower_interface_pre_extrusion_dist` extends the
+/// leading zero-E travel; with the gate off the packet-20 zero-length origin
+/// travel is preserved verbatim.
+#[test]
+fn interface_features_extend_leading_travel_per_tool() {
+    let layers = vec![make_layer(
+        0,
+        0.2,
+        vec![tool_change(0, 1, 0), tool_change(1, 0, 1)],
+    )];
+    let cfg = packet03_config(&[
+        ("enable_tower_interface_features", ConfigValue::Bool(true)),
+        (
+            "filament_tower_interface_pre_extrusion_dist",
+            list_floats(&[25.0, 12.0]),
+        ),
+    ]);
+    let tower = WipeTower::from_config(&cfg).expect("pre-extrusion dist config");
+    let inserts = run_live_all(&tower, &layers, &cfg);
+    for (tool, expected_len) in [(0u32, 25.0_f32), (1u32, 12.0_f32)] {
+        let paths = block_inserts_for_tool(&inserts, tool);
+        let travels: Vec<&&ExtrusionPath3D> = paths
+            .iter()
+            .filter(|path| path.points.iter().all(|p| p.flow_factor == 0.0))
+            .collect();
+        assert_eq!(
+            travels.len(),
+            1,
+            "tool {tool} must emit exactly one leading zero-E travel"
+        );
+        let length = polyline_length(travels[0]);
+        assert!(
+            (length - expected_len).abs() < 1e-3,
+            "tool {tool}: travel must span {expected_len} mm, got {length}"
+        );
+    }
+
+    let off_cfg = packet03_config(&[(
+        "filament_tower_interface_pre_extrusion_dist",
+        list_floats(&[25.0, 12.0]),
+    )]);
+    let off_tower = WipeTower::from_config(&off_cfg).expect("gate-off config");
+    let off_inserts = run_live_all(&off_tower, &layers, &off_cfg);
+    for tool in [0u32, 1u32] {
+        let paths = block_inserts_for_tool(&off_inserts, tool);
+        let travel = paths
+            .iter()
+            .find(|path| path.points.iter().all(|p| p.flow_factor == 0.0))
+            .expect("packet-20 travel entity");
+        assert_eq!(travel.points.len(), 2);
+        for point in &travel.points {
+            assert!(
+                (point.x - 10.0).abs() < 1e-4 && (point.y - 10.0).abs() < 1e-4,
+                "gate-off travel must be the packet-20 zero-length origin travel at (10, 10), got ({}, {})",
+                point.x,
+                point.y
+            );
+        }
+    }
+}
+
+/// AC-5: `filament_tower_interface_pre_extrusion_length` emits one positive-flow
+/// lead-in extrusion clamped to `tower_width`; default 0.0 emits none.
+#[test]
+fn interface_features_emit_clamped_lead_in_extrusion() {
+    let layers = vec![make_layer(
+        0,
+        0.2,
+        vec![tool_change(0, 1, 0), tool_change(1, 0, 1)],
+    )];
+    let cfg = packet03_config(&[
+        ("enable_tower_interface_features", ConfigValue::Bool(true)),
+        (
+            "filament_tower_interface_pre_extrusion_length",
+            list_floats(&[5.0, 120.0]),
+        ),
+    ]);
+    let tower = WipeTower::from_config(&cfg).expect("pre-extrusion length config");
+    let inserts = run_live_all(&tower, &layers, &cfg);
+    for (tool, expected_len) in [(0u32, 5.0_f32), (1u32, 60.0_f32)] {
+        let paths = block_inserts_for_tool(&inserts, tool);
+        // Fixed order: [0] travel, [1] lead-in, [2] ramming, [3..] scan rows.
+        assert!(
+            paths[0].points.iter().all(|p| p.flow_factor == 0.0),
+            "tool {tool}: entity 0 is the zero-E travel"
+        );
+        let lead_in = paths[1];
+        assert!(
+            matches!(lead_in.role, ExtrusionRole::WipeTower)
+                && lead_in.points.len() == 2
+                && lead_in.points.iter().all(|p| p.flow_factor == 1.0),
+            "tool {tool}: entity 1 must be the lead-in WipeTower extrusion"
+        );
+        let length = polyline_length(lead_in);
+        assert!(
+            (length - expected_len).abs() < 1e-3,
+            "tool {tool}: lead-in length must be {expected_len} mm, got {length}"
+        );
+    }
+
+    let default_cfg =
+        packet03_config(&[("enable_tower_interface_features", ConfigValue::Bool(true))]);
+    let default_tower = WipeTower::from_config(&default_cfg).expect("default lead-in config");
+    let default_inserts = run_live_all(&default_tower, &layers, &default_cfg);
+    for tool in [0u32, 1u32] {
+        let paths = block_inserts_for_tool(&default_inserts, tool);
+        assert!(
+            paths[0].points.iter().all(|p| p.flow_factor == 0.0),
+            "tool {tool}: entity 0 remains travel at default length"
+        );
+        assert_eq!(
+            paths[1].points.len(),
+            4,
+            "tool {tool}: default pre_extrusion_length=0.0 must omit the lead-in, leaving ramming at entity 1"
+        );
+    }
+}
+
+/// AC-6: trailing `ExtrusionRole::Ironing` pass only when both
+/// `enable_tower_interface_features` and `prime_tower_flat_ironing` are on,
+/// with per-tool `filament_tower_ironing_area` converted to depth by dividing
+/// by `tower_width` and clamped to `block_depth`.
+#[test]
+fn flat_ironing_requires_both_gates_and_scales_with_per_tool_area() {
+    let single_layer = || make_layer(0, 0.2, vec![tool_change(0, 0, 1)]);
+    let base_span_cfg = |ironing_area: &[f64]| {
+        packet03_config(&[
+            ("enable_tower_interface_features", ConfigValue::Bool(true)),
+            ("prime_tower_flat_ironing", ConfigValue::Bool(true)),
+            ("filament_tower_ironing_area", list_floats(ironing_area)),
+        ])
+    };
+
+    // 9.0 mm^2 / 60 mm = 0.15 mm depth in the trailing band of a 3.0 mm block
+    // (y_max = tower_y + 3.0 = 13.0), on the block's 0.6 mm scan pitch.
+    let cfg = base_span_cfg(&[9.0, 9.0]);
+    let tower = WipeTower::from_config(&cfg).expect("flat ironing config");
+    let inserts = run_live_all(&tower, &[single_layer()], &cfg);
+    let ironing: Vec<&ExtrusionPath3D> = inserts
+        .iter()
+        .map(|(_, _, path, _, _)| path)
+        .filter(|path| matches!(path.role, ExtrusionRole::Ironing))
+        .collect();
+    assert_eq!(ironing.len(), 1, "0.15 mm span is one pass at 0.6 mm pitch");
+    let row = ironing[0];
+    assert_eq!(row.points.len(), 2);
+    assert!(row.points.iter().all(|p| p.flow_factor == 1.0));
+    for point in &row.points {
+        assert!(
+            (point.y - (13.0 - 0.15)).abs() < 1e-3,
+            "ironing row must sit 0.15 mm below block top y=13.0, got y={}",
+            point.y
+        );
+    }
+    let xs: Vec<f32> = row.points.iter().map(|p| p.x).collect();
+    assert!((xs[0] - 10.0).abs() < 1e-3 && (xs[1] - 70.0).abs() < 1e-3);
+
+    // Either gate off -> zero Ironing entities.
+    let flat_off_cfg = packet03_config(&[
+        ("enable_tower_interface_features", ConfigValue::Bool(true)),
+        ("prime_tower_flat_ironing", ConfigValue::Bool(false)),
+        ("filament_tower_ironing_area", list_floats(&[9.0])),
+    ]);
+    let flat_off_tower = WipeTower::from_config(&flat_off_cfg).expect("flat off config");
+    let flat_off = run_live_all(&flat_off_tower, &[single_layer()], &flat_off_cfg);
+    assert!(
+        flat_off
+            .iter()
+            .all(|(_, _, path, _, _)| !matches!(path.role, ExtrusionRole::Ironing)),
+        "prime_tower_flat_ironing=false must emit zero Ironing entities"
+    );
+
+    let interface_off_cfg = packet03_config(&[
+        ("enable_tower_interface_features", ConfigValue::Bool(false)),
+        ("prime_tower_flat_ironing", ConfigValue::Bool(true)),
+        ("filament_tower_ironing_area", list_floats(&[9.0])),
+    ]);
+    let interface_off_tower =
+        WipeTower::from_config(&interface_off_cfg).expect("interface off config");
+    let interface_off = run_live_all(&interface_off_tower, &[single_layer()], &interface_off_cfg);
+    assert!(
+        interface_off
+            .iter()
+            .all(|(_, _, path, _, _)| !matches!(path.role, ExtrusionRole::Ironing)),
+        "enable_tower_interface_features=false must emit zero Ironing entities"
+    );
+
+    // Per-tool selection: tool 0 gets 9 mm^2 -> 0.15 mm, tool 1 gets 24 mm^2
+    // -> 0.4 mm. Both blocks are 3.0 mm deep, so block 1 top is 16.0 mm.
+    let per_tool_cfg = base_span_cfg(&[9.0, 24.0]);
+    let per_tool_tower = WipeTower::from_config(&per_tool_cfg).expect("per-tool ironing config");
+    let two_changes = vec![make_layer(
+        0,
+        0.2,
+        vec![tool_change(0, 1, 0), tool_change(1, 0, 1)],
+    )];
+    let per_tool_inserts = run_live_all(&per_tool_tower, &two_changes, &per_tool_cfg);
+    for (tool, expected_top_offset) in [(0u32, 0.15_f32), (1u32, 0.4_f32)] {
+        let ironing: Vec<&ExtrusionPath3D> = per_tool_inserts
+            .iter()
+            .filter(|(_, _, _, tool_index, _)| *tool_index == tool)
+            .map(|(_, _, path, _, _)| path)
+            .filter(|path| matches!(path.role, ExtrusionRole::Ironing))
+            .collect();
+        assert_eq!(ironing.len(), 1, "tool {tool}: one ironing row");
+        let expected_y = 13.0 + tool as f32 * 3.0 - expected_top_offset;
+        assert!(
+            (ironing[0].points[0].y - expected_y).abs() < 1e-3,
+            "tool {tool}: expected ironing row at y={expected_y}, got {}",
+            ironing[0].points[0].y
+        );
+    }
+
+    // Clamp: 600 mm^2 / 60 mm = 10 mm > 3.0 mm block depth -> six rows at
+    // 0.6 mm pitch filling the whole trailing [10.0, 13.0] band.
+    let clamped_cfg = base_span_cfg(&[600.0, 600.0]);
+    let clamped_tower = WipeTower::from_config(&clamped_cfg).expect("clamped ironing config");
+    let clamped = run_live_all(&clamped_tower, &[single_layer()], &clamped_cfg);
+    let clamped_ironing: Vec<&ExtrusionPath3D> = clamped
+        .iter()
+        .map(|(_, _, path, _, _)| path)
+        .filter(|path| matches!(path.role, ExtrusionRole::Ironing))
+        .collect();
+    assert_eq!(clamped_ironing.len(), 6, "3.0 mm / 0.6 mm + 1 rows");
+    let ys: Vec<f32> = clamped_ironing
+        .iter()
+        .map(|path| path.points[0].y)
+        .collect();
+    let min_y = ys.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_y = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!((min_y - 10.0).abs() < 1e-3 && (max_y - 13.0).abs() < 1e-3);
+}
+
+/// AC-7: `enable_filament_ramming` defaults on, emits one boustrophedon zigzag
+/// over the leading `y_step = (prime_tower_infill_gap/100) * line_width` band
+/// at flow 1.0, and is omitted when false; the within-block order is
+/// `travel -> lead-in -> ramming -> scan lines -> ironing`.
+#[test]
+fn ramming_zigzag_default_on_spans_y_step_and_fixed_order_holds() {
+    let single = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+    let default_cfg = packet03_config(&[]);
+    let default_tower = WipeTower::from_config(&default_cfg).expect("default ramming config");
+    let default_inserts = run_live_all(&default_tower, &single, &default_cfg);
+    let paths: Vec<&ExtrusionPath3D> = default_inserts
+        .iter()
+        .map(|(_, _, path, _, _)| path)
+        .collect();
+    let ramming: Vec<&&ExtrusionPath3D> = paths
+        .iter()
+        .filter(|path| path.points.len() == 4 && matches!(path.role, ExtrusionRole::WipeTower))
+        .collect();
+    assert_eq!(
+        ramming.len(),
+        1,
+        "exactly one ramming zigzag per block by default"
+    );
+    let ramp = ramming[0];
+    assert!(
+        ramp.points.iter().all(|p| p.flow_factor == 1.0),
+        "ramming zigzag must be flow_factor 1.0"
+    );
+    let ramp_min_y = ramp
+        .points
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::INFINITY, f32::min);
+    let ramp_max_y = ramp
+        .points
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        (ramp_min_y - 10.0).abs() < 1e-3,
+        "ramming starts at block y_min"
+    );
+    assert!(
+        (ramp_max_y - ramp_min_y - 0.6).abs() < 1e-3,
+        "default 150% * 0.4 mm line width -> y_step 0.6 mm, got span {}",
+        ramp_max_y - ramp_min_y
+    );
+
+    // Gap 200% scales the leading band to 0.8 mm.
+    let gap_cfg = packet03_config(&[(
+        "prime_tower_infill_gap",
+        ConfigValue::String("200%".to_string()),
+    )]);
+    let gap_tower = WipeTower::from_config(&gap_cfg).expect("200% gap config");
+    let gap_inserts = run_live_all(&gap_tower, &single, &gap_cfg);
+    let gap_ramp = gap_inserts
+        .iter()
+        .map(|(_, _, path, _, _)| path)
+        .find(|path| path.points.len() == 4 && matches!(path.role, ExtrusionRole::WipeTower))
+        .expect("ramming zigzag at 200% gap");
+    let gap_span = gap_ramp
+        .points
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::NEG_INFINITY, f32::max)
+        - gap_ramp
+            .points
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::INFINITY, f32::min);
+    assert!((gap_span - 0.8).abs() < 1e-3, "y_step at 200% = 0.8 mm");
+
+    // Opt-out removes the ramming entity.
+    let off_cfg = packet03_config(&[("enable_filament_ramming", ConfigValue::Bool(false))]);
+    let off_tower = WipeTower::from_config(&off_cfg).expect("ramming off config");
+    let off_inserts = run_live_all(&off_tower, &single, &off_cfg);
+    assert_eq!(
+        off_inserts.len(),
+        default_inserts.len() - 1,
+        "enable_filament_ramming=false must drop exactly the ramming entity"
+    );
+    assert!(
+        off_inserts
+            .iter()
+            .all(|(_, _, path, _, _)| path.points.len() != 4),
+        "enable_filament_ramming=false emits zero ramming zigzags"
+    );
+
+    // Fixed order with every stage active: travel -> lead-in -> ramming ->
+    // scan lines -> ironing. Volume 20 -> 5 scan rows.
+    let order_cfg = packet03_config(&[
+        ("enable_tower_interface_features", ConfigValue::Bool(true)),
+        ("prime_tower_flat_ironing", ConfigValue::Bool(true)),
+        (
+            "filament_tower_interface_pre_extrusion_length",
+            list_floats(&[5.0, 5.0]),
+        ),
+        ("filament_tower_ironing_area", list_floats(&[9.0, 9.0])),
+    ]);
+    let order_tower = WipeTower::from_config(&order_cfg).expect("ordered stages config");
+    let order_inserts = run_live_all(&order_tower, &single, &order_cfg);
+    let ordered: Vec<&ExtrusionPath3D> = order_inserts
+        .iter()
+        .map(|(_, _, path, _, _)| path)
+        .collect();
+    assert_eq!(
+        ordered.len(),
+        9,
+        "travel + lead-in + ramming + 5 scan rows + 1 ironing row"
+    );
+    assert!(ordered[0].points.iter().all(|p| p.flow_factor == 0.0));
+    assert!(matches!(ordered[1].role, ExtrusionRole::WipeTower) && ordered[1].points.len() == 2);
+    assert!(matches!(ordered[2].role, ExtrusionRole::WipeTower) && ordered[2].points.len() == 4);
+    assert!(matches!(ordered[3].role, ExtrusionRole::WipeTower) && ordered[3].points.len() == 2);
+    assert!(matches!(ordered[4].role, ExtrusionRole::WipeTower) && ordered[4].points.len() == 2);
+    assert!(matches!(ordered[8].role, ExtrusionRole::Ironing));
+    for path in &ordered[3..8] {
+        assert!(
+            matches!(path.role, ExtrusionRole::WipeTower),
+            "scan lines must precede the trailing ironing pass"
+        );
+    }
+}
+
+/// AC-N3: belt-printer compatibility — `belt_purge_tower_enabled = true`
+/// returns early with zero entities, and with it false the new lead-in,
+/// ramming, and ironing entities all pass through
+/// `belt_floor.clip_polyline_above_floor`.
+#[test]
+fn belt_printer_early_return_and_clips_new_interface_entities() {
+    let belt_extras = [
+        ("belt_printer", ConfigValue::Bool(true)),
+        ("belt_slice_rotation", ConfigValue::String("x".to_string())),
+        ("belt_slice_rotation_angle", ConfigValue::Float(45.0)),
+        ("build_plate_tilt_x", ConfigValue::Float(45.0)),
+        ("belt_z_shift", ConfigValue::Float(-10.1)),
+        ("enable_tower_interface_features", ConfigValue::Bool(true)),
+        ("prime_tower_flat_ironing", ConfigValue::Bool(true)),
+        (
+            "filament_tower_interface_pre_extrusion_length",
+            list_floats(&[5.0, 5.0]),
+        ),
+        ("filament_tower_ironing_area", list_floats(&[9.0, 9.0])),
+    ];
+    let layers = vec![make_layer(0, 0.2, vec![tool_change(0, 0, 1)])];
+
+    // Early return: belt purge tower replaces the classic tower entirely.
+    let mut early_extras = belt_extras.to_vec();
+    early_extras.push(("belt_purge_tower_enabled", ConfigValue::Bool(true)));
+    let early_cfg = packet03_config(&early_extras);
+    let early_tower = WipeTower::from_config(&early_cfg).expect("belt purge config");
+    let early_inserts = run_live_all(&early_tower, &layers, &early_cfg);
+    assert!(
+        early_inserts.is_empty(),
+        "belt_purge_tower_enabled=true must emit zero entities, got {}",
+        early_inserts.len()
+    );
+
+    // Reference (no belt floor): every new stage is present.
+    let reference_cfg = packet03_config(&[
+        ("enable_tower_interface_features", ConfigValue::Bool(true)),
+        ("prime_tower_flat_ironing", ConfigValue::Bool(true)),
+        (
+            "filament_tower_interface_pre_extrusion_length",
+            list_floats(&[5.0, 5.0]),
+        ),
+        ("filament_tower_ironing_area", list_floats(&[9.0, 9.0])),
+    ]);
+    let reference_tower = WipeTower::from_config(&reference_cfg).expect("reference config");
+    let reference_inserts = run_live_all(&reference_tower, &layers, &reference_cfg);
+    assert!(
+        reference_inserts
+            .iter()
+            .any(|(_, _, path, _, _)| matches!(path.role, ExtrusionRole::Ironing)),
+        "reference must carry the ironing pass"
+    );
+    assert!(
+        reference_inserts
+            .iter()
+            .any(|(_, _, path, _, _)| path.points.len() == 4),
+        "reference must carry the ramming zigzag"
+    );
+
+    // Belt floor with belt_purge_tower_enabled=false: floor is z_floor = y +
+    // belt_z_shift = y - 10.1; at z = 0.2 only y <= 10.3 is above the floor.
+    // Travel/lead-in (y = 10.2) stay, the ramming band is clipped at 10.3, and
+    // the trailing ironing row (y = 12.85) is dropped by the clipper.
+    let mut clipped_extras = belt_extras.to_vec();
+    clipped_extras.push(("belt_purge_tower_enabled", ConfigValue::Bool(false)));
+    let clipped_cfg = packet03_config(&clipped_extras);
+    let clipped_tower = WipeTower::from_config(&clipped_cfg).expect("belt clipped config");
+    let clipped_inserts = run_live_all(&clipped_tower, &layers, &clipped_cfg);
+    assert!(
+        !clipped_inserts.is_empty(),
+        "clipping must leave above-floor geometry"
+    );
+    assert!(
+        clipped_inserts.len() < reference_inserts.len(),
+        "clipping must drop below-floor geometry: {} vs {}",
+        clipped_inserts.len(),
+        reference_inserts.len()
+    );
+    assert!(clipped_inserts.iter().any(|(_, _, path, _, _)| {
+        matches!(path.role, ExtrusionRole::WipeTower) && path.points.len() >= 3
+    }));
+    for (_, _, path, _, _) in &clipped_inserts {
+        for point in &path.points {
+            assert!(
+                point.z + 1e-3 >= point.y - 10.1,
+                "clipped point ({}, {}, {}) lies below the belt floor",
+                point.x,
+                point.y,
+                point.z
+            );
+            assert!(
+                point.y <= 10.3 + 1e-3,
+                "clipped point y={} exceeds the y=10.3 floor intersection",
+                point.y
+            );
+        }
+    }
+    // Travel and lead-in (y=10.2) survive at flow 0.0 / 1.0 respectively.
+    assert!(
+        clipped_inserts
+            .iter()
+            .any(|(_, _, path, _, _)| path.points.iter().all(|p| p.flow_factor == 0.0)),
+        "above-floor travel must survive clipping"
+    );
+    assert!(
+        clipped_inserts.iter().any(|(_, _, path, _, _)| {
+            matches!(path.role, ExtrusionRole::WipeTower)
+                && path.points.len() == 2
+                && path.points.iter().all(|p| p.flow_factor == 1.0)
+                && path.points.iter().all(|p| (p.y - 10.2).abs() < 1e-3)
+        }),
+        "above-floor lead-in extrusion must survive clipping"
+    );
+    assert!(
+        clipped_inserts
+            .iter()
+            .all(|(_, _, path, _, _)| !matches!(path.role, ExtrusionRole::Ironing)),
+        "the below-floor ironing row must be removed by clipping"
+    );
 }

@@ -41,6 +41,21 @@ const DEFAULT_PRIME_TOWER_BRIM_WIDTH: f32 = 3.0;
 /// Canonical `prime_tower_infill_gap` default (`PrintConfig.cpp`), in percent.
 const DEFAULT_PRIME_TOWER_INFILL_GAP: f32 = 150.0;
 
+/// Canonical `filament_tower_interface_pre_extrusion_dist` default
+/// (`PrintConfig.cpp`), in mm.
+const DEFAULT_TOWER_INTERFACE_PRE_EXTRUSION_DIST: f32 = 10.0;
+
+/// Canonical `filament_tower_interface_pre_extrusion_length` default
+/// (`PrintConfig.cpp`), in mm.
+const DEFAULT_TOWER_INTERFACE_PRE_EXTRUSION_LENGTH: f32 = 0.0;
+
+/// Canonical `filament_tower_interface_purge_volume` default
+/// (`PrintConfig.cpp`), in mm^3.
+const DEFAULT_TOWER_INTERFACE_PURGE_VOLUME: f32 = 20.0;
+
+/// Canonical `filament_tower_ironing_area` default (`PrintConfig.cpp`), in mm^2.
+const DEFAULT_TOWER_IRONING_AREA: f32 = 4.0;
+
 /// Wipe tower purge/prime path generator.
 ///
 /// Generates rectangular rectilinear scan-line purge extrusions at each
@@ -103,6 +118,23 @@ pub struct WipeTower {
     bed_exclude_area: Vec<(f32, f32)>,
     /// Per-incoming-tool `filament_prime_volume` overrides (mm^3).
     filament_prime_volume: BTreeMap<u32, f32>,
+    /// `enable_tower_interface_features` (canonical default false): gates the
+    /// interface purge volume, pre-extrusion travel/lead-in, and flat ironing.
+    interface_features: bool,
+    /// `enable_filament_ramming` (canonical default true): prepends a ramming
+    /// zigzag to each purge block.
+    ramming: bool,
+    /// `prime_tower_flat_ironing` (canonical default false): appends a trailing
+    /// ironing pass when `interface_features` is also on.
+    flat_ironing: bool,
+    /// Per-incoming-tool `filament_tower_interface_pre_extrusion_dist` (mm).
+    tower_interface_pre_extrusion_dist: BTreeMap<u32, f32>,
+    /// Per-incoming-tool `filament_tower_interface_pre_extrusion_length` (mm).
+    tower_interface_pre_extrusion_length: BTreeMap<u32, f32>,
+    /// Per-incoming-tool `filament_tower_interface_purge_volume` (mm^3).
+    tower_interface_purge_volume: BTreeMap<u32, f32>,
+    /// Per-incoming-tool `filament_tower_ironing_area` (mm^2).
+    tower_ironing_area: BTreeMap<u32, f32>,
 }
 
 /// Planned tower depths for one print.
@@ -454,6 +486,18 @@ impl WipeTower {
             _ => Vec::new(),
         };
         let filament_prime_volume = read_tool_float_map(config, "filament_prime_volume");
+        let interface_features = config
+            .get_bool("enable_tower_interface_features")
+            .unwrap_or(false);
+        let ramming = config.get_bool("enable_filament_ramming").unwrap_or(true);
+        let flat_ironing = config.get_bool("prime_tower_flat_ironing").unwrap_or(false);
+        let tower_interface_pre_extrusion_dist =
+            read_tool_float_map(config, "filament_tower_interface_pre_extrusion_dist");
+        let tower_interface_pre_extrusion_length =
+            read_tool_float_map(config, "filament_tower_interface_pre_extrusion_length");
+        let tower_interface_purge_volume =
+            read_tool_float_map(config, "filament_tower_interface_purge_volume");
+        let tower_ironing_area = read_tool_float_map(config, "filament_tower_ironing_area");
 
         Ok(Self {
             tower_x,
@@ -484,7 +528,50 @@ impl WipeTower {
             layer_height_override,
             bed_exclude_area,
             filament_prime_volume,
+            interface_features,
+            ramming,
+            flat_ironing,
+            tower_interface_pre_extrusion_dist,
+            tower_interface_pre_extrusion_length,
+            tower_interface_purge_volume,
+            tower_ironing_area,
         })
+    }
+
+    /// Per-incoming-tool `filament_tower_interface_pre_extrusion_dist` (mm),
+    /// defaulting to canonical `10.0` when the key is absent.
+    fn pre_extrusion_dist_for(&self, tool: u32) -> f32 {
+        self.tower_interface_pre_extrusion_dist
+            .get(&tool)
+            .copied()
+            .unwrap_or(DEFAULT_TOWER_INTERFACE_PRE_EXTRUSION_DIST)
+    }
+
+    /// Per-incoming-tool `filament_tower_interface_pre_extrusion_length` (mm),
+    /// defaulting to canonical `0.0` when the key is absent.
+    fn pre_extrusion_length_for(&self, tool: u32) -> f32 {
+        self.tower_interface_pre_extrusion_length
+            .get(&tool)
+            .copied()
+            .unwrap_or(DEFAULT_TOWER_INTERFACE_PRE_EXTRUSION_LENGTH)
+    }
+
+    /// Per-incoming-tool `filament_tower_interface_purge_volume` (mm^3),
+    /// defaulting to canonical `20.0` when the key is absent.
+    fn interface_purge_volume_for(&self, tool: u32) -> f32 {
+        self.tower_interface_purge_volume
+            .get(&tool)
+            .copied()
+            .unwrap_or(DEFAULT_TOWER_INTERFACE_PURGE_VOLUME)
+    }
+
+    /// Per-incoming-tool `filament_tower_ironing_area` (mm^2), defaulting to
+    /// canonical `4.0` when the key is absent.
+    fn ironing_area_for(&self, tool: u32) -> f32 {
+        self.tower_ironing_area
+            .get(&tool)
+            .copied()
+            .unwrap_or(DEFAULT_TOWER_IRONING_AREA)
     }
 
     /// Scan-line pitch in mm: `(prime_tower_infill_gap / 100) * line_width`.
@@ -845,12 +932,15 @@ impl WipeTower {
     /// order. Each scan row is `pitch = scan_pitch()` apart and the box depth
     /// is `rows * pitch` (canonical `WipeTower2::get_wipe_depth` with row count
     /// `trunc(volume / cross_section) + 1`).
+    ///
+    /// Fixed within-block entity order (packet 03):
+    /// `travel -> lead-in extrusion -> ramming zigzag -> scan lines -> ironing`.
     fn generate_purge_paths_in_block(
         &self,
         z: f32,
         layer_height: f32,
         global_layer_index: u32,
-        _tc: &slicer_ir::ToolChange,
+        tc: &slicer_ir::ToolChange,
         purge_volume: f32,
         block_start_depth: f32,
     ) -> Vec<(ExtrusionPath3D, RegionKey)> {
@@ -867,49 +957,103 @@ impl WipeTower {
             variant_chain: Vec::new(),
         };
 
-        let mut pairs: Vec<(ExtrusionPath3D, RegionKey)> = Vec::new();
+        let line_width = self.line_width;
+        let x_min = self.tower_x;
+        let x_max = self.tower_x + self.tower_width;
+        let rows = (purge_volume / cross_section).trunc() + 1.0;
+        let depth = rows * pitch;
+        let y_min = self.tower_y + block_start_depth;
+        let y_max = y_min + depth;
+        let block_row_y = y_min + line_width / 2.0;
+        let incoming_tool = tc.to_tool;
 
-        // ── 1. Travel-to-tower entity ────────────────────────────────────────
-        // A zero-E move to the tower start position (flow_factor = 0.0).
-        let travel_path = ExtrusionPath3D {
-            points: vec![
-                Point3WithWidth {
-                    x: self.tower_x,
-                    y: self.tower_y,
-                    z,
-                    width: self.line_width,
-                    flow_factor: 0.0,
-                    overhang_quartile: None,
-                    dist_to_top_mm: 0.0,
-                    overhang_distance_mm: None,
-                },
-                Point3WithWidth {
-                    x: self.tower_x,
-                    y: self.tower_y,
-                    z,
-                    width: self.line_width,
-                    flow_factor: 0.0,
-                    overhang_quartile: None,
-                    dist_to_top_mm: 0.0,
-                    overhang_distance_mm: None,
-                },
-            ],
-            role: ExtrusionRole::WipeTower,
+        let point = |x: f32, y: f32, flow_factor: f32| Point3WithWidth {
+            x,
+            y,
+            z,
+            width: line_width,
+            flow_factor,
+            overhang_quartile: None,
+            dist_to_top_mm: 0.0,
+            overhang_distance_mm: None,
+        };
+        let make_path = |points: Vec<Point3WithWidth>, role: ExtrusionRole| ExtrusionPath3D {
+            points,
+            role,
             speed_factor: 1.0,
             tool_index: None,
             order_lock: None,
         };
-        pairs.push((travel_path, region_key.clone()));
 
-        // ── 2. Rectilinear scan-line purge entities ──────────────────────────
-        let rows = (purge_volume / cross_section).trunc() + 1.0;
-        let depth = rows * pitch;
-        let x_min = self.tower_x;
-        let x_max = self.tower_x + self.tower_width;
-        let y_min = self.tower_y + block_start_depth;
-        let y_max = y_min + depth;
+        let mut pairs: Vec<(ExtrusionPath3D, RegionKey)> = Vec::new();
 
-        let mut y = y_min + self.line_width / 2.0;
+        // ── 1. Travel-to-tower entity ────────────────────────────────────────
+        // A zero-E move (flow_factor = 0.0). With interface features on, the
+        // travel spans `filament_tower_interface_pre_extrusion_dist` into the
+        // block start; with the gate off it is the packet-20 zero-length
+        // origin travel verbatim.
+        let travel_points = if self.interface_features {
+            let dist = self.pre_extrusion_dist_for(incoming_tool).max(0.0);
+            vec![
+                point(x_min - dist, block_row_y, 0.0),
+                point(x_min, block_row_y, 0.0),
+            ]
+        } else {
+            vec![
+                point(self.tower_x, self.tower_y, 0.0),
+                point(self.tower_x, self.tower_y, 0.0),
+            ]
+        };
+        pairs.push((
+            make_path(travel_points, ExtrusionRole::WipeTower),
+            region_key.clone(),
+        ));
+
+        // ── 2. Interface lead-in extrusion ───────────────────────────────────
+        // `WipeTower2::tool_change` extrudes the per-tool lead-in length when
+        // interface features are active, clamped to the tower x-extent.
+        if self.interface_features {
+            let lead_in_len = self
+                .pre_extrusion_length_for(incoming_tool)
+                .clamp(0.0, self.tower_width);
+            if lead_in_len > 0.0 {
+                pairs.push((
+                    make_path(
+                        vec![
+                            point(x_min, block_row_y, 1.0),
+                            point(x_min + lead_in_len, block_row_y, 1.0),
+                        ],
+                        ExtrusionRole::WipeTower,
+                    ),
+                    region_key.clone(),
+                ));
+            }
+        }
+
+        // ── 3. Ramming zigzag ────────────────────────────────────────────────
+        // `WipeTower::toolchange_Unload` ramps with `y_step` from the
+        // `m_extra_spacing` basis; the port's zigzag spans the block's leading
+        // `y_step = (prime_tower_infill_gap / 100.0) * line_width` band.
+        if self.ramming {
+            let y_step = (self.infill_gap_percent / 100.0) * line_width;
+            if y_step > 0.0 {
+                pairs.push((
+                    make_path(
+                        vec![
+                            point(x_min, y_min, 1.0),
+                            point(x_max, y_min, 1.0),
+                            point(x_max, y_min + y_step, 1.0),
+                            point(x_min, y_min + y_step, 1.0),
+                        ],
+                        ExtrusionRole::WipeTower,
+                    ),
+                    region_key.clone(),
+                ));
+            }
+        }
+
+        // ── 4. Rectilinear scan-line purge entities ──────────────────────────
+        let mut y = block_row_y;
         let mut forward = true;
 
         while y < y_max {
@@ -919,39 +1063,50 @@ impl WipeTower {
                 (x_max, x_min)
             };
 
-            let path = ExtrusionPath3D {
-                points: vec![
-                    Point3WithWidth {
-                        x: start_x,
-                        y,
-                        z,
-                        width: self.line_width,
-                        flow_factor: 1.0,
-                        overhang_quartile: None,
-                        dist_to_top_mm: 0.0,
-                        overhang_distance_mm: None,
-                    },
-                    Point3WithWidth {
-                        x: end_x,
-                        y,
-                        z,
-                        width: self.line_width,
-                        flow_factor: 1.0,
-                        overhang_quartile: None,
-                        dist_to_top_mm: 0.0,
-                        overhang_distance_mm: None,
-                    },
-                ],
-                role: ExtrusionRole::WipeTower,
-                speed_factor: 1.0,
-                tool_index: None,
-                order_lock: None,
-            };
-
-            pairs.push((path, region_key.clone()));
+            pairs.push((
+                make_path(
+                    vec![point(start_x, y, 1.0), point(end_x, y, 1.0)],
+                    ExtrusionRole::WipeTower,
+                ),
+                region_key.clone(),
+            ));
 
             forward = !forward;
             y += pitch;
+        }
+
+        // ── 5. Trailing flat ironing pass ────────────────────────────────────
+        // `prime_tower_flat_ironing` combined with interface features emits a
+        // trailing `ExtrusionRole::Ironing` boustrophedon pass over the
+        // trailing `(filament_tower_ironing_area / tower_width).min(depth)` mm
+        // of the block at the block's scan pitch.
+        if self.interface_features && self.flat_ironing {
+            let area = self.ironing_area_for(incoming_tool).max(0.0);
+            let span = (area / self.tower_width).min(depth);
+            if span > 0.0 {
+                let passes = ((span / pitch).floor() as usize) + 1;
+                let mut iron_y = y_max - span;
+                let mut iron_forward = true;
+                for _ in 0..passes {
+                    if iron_y > y_max + 1e-4 {
+                        break;
+                    }
+                    let (start_x, end_x) = if iron_forward {
+                        (x_min, x_max)
+                    } else {
+                        (x_max, x_min)
+                    };
+                    pairs.push((
+                        make_path(
+                            vec![point(start_x, iron_y, 1.0), point(end_x, iron_y, 1.0)],
+                            ExtrusionRole::Ironing,
+                        ),
+                        region_key.clone(),
+                    ));
+                    iron_forward = !iron_forward;
+                    iron_y += pitch;
+                }
+            }
         }
 
         if let Some(belt_floor) = self.belt_floor {
@@ -1066,8 +1221,17 @@ impl WipeTower {
     /// flush-into targets: `max(minimum, planned - absorbed)`. Canonical
     /// `Print::_make_wipe_tower` (`Print.cpp`) holds the minimum back from
     /// flush-into, and `WipeTower2` floors every tool change at it.
+    ///
+    /// With `enable_tower_interface_features` on, the incoming tool's
+    /// `filament_tower_interface_purge_volume` replaces the planned purge
+    /// volume as the block's volume source (packet 03).
     pub fn effective_purge_volume(&self, from_tool: u32, to_tool: u32, absorbed: f32) -> f32 {
-        (self.purge_volume_for(from_tool, to_tool) - absorbed).max(self.minimal_purge_for(to_tool))
+        let planned = if self.interface_features {
+            self.interface_purge_volume_for(to_tool)
+        } else {
+            self.purge_volume_for(from_tool, to_tool)
+        };
+        (planned - absorbed).max(self.minimal_purge_for(to_tool))
     }
 
     /// Scale applied to `flush_volumes_matrix` entries.
@@ -1622,15 +1786,17 @@ mod tests {
             );
         }
 
-        // 16 pairs: one travel plus 15 scan rows — rows = trunc(70 / cs) + 1
-        // with cs = 0.4 * 0.2 * 60 in f32 (70 / cs = 14.583333). The pre-fix
-        // burst (travel + 36 rows + the second volume source) yielded 38.
-        // (The retract is synthesized host-side by the gcode emitter; the
-        // module no longer emits a marker retract entity — packet-58 Fix G.)
+        // 17 pairs: one travel, one default-on ramming zigzag (packet 03
+        // `enable_filament_ramming` canonical default true), plus 15 scan rows
+        // — rows = trunc(70 / cs) + 1 with cs = 0.4 * 0.2 * 60 in f32
+        // (70 / cs = 14.583333). The pre-fix burst (travel + 36 rows + the
+        // second volume source) yielded 38. (The retract is synthesized
+        // host-side by the gcode emitter; the module no longer emits a marker
+        // retract entity — packet-58 Fix G.)
         assert_eq!(
             pairs.len(),
-            16,
-            "AC4 FAIL: expected 16 pairs (one travel + 15 scan rows), got {}",
+            17,
+            "AC4 FAIL: expected 17 pairs (travel + ramming zigzag + 15 scan rows), got {}",
             pairs.len()
         );
     }
@@ -1743,11 +1909,19 @@ mod tests {
         config_from_pairs(&pairs)
     }
 
-    /// Number of scan-line entities in a purge burst: total pairs minus the
-    /// leading travel entity — the burst is travel plus scan rows only
-    /// (packet 04 removed the second volume source).
+    /// Number of scan-line entities in a purge burst: two-point positive-flow
+    /// WipeTower rows. The leading travel is flow 0.0 and the packet-03
+    /// ramming zigzag is a four-point path, so neither counts; the interface
+    /// lead-in and ironing passes are off in these fixtures.
     fn scan_line_count(pairs: &[(ExtrusionPath3D, RegionKey)]) -> usize {
-        pairs.len().saturating_sub(1)
+        pairs
+            .iter()
+            .filter(|(path, _)| {
+                matches!(path.role, ExtrusionRole::WipeTower)
+                    && path.points.len() == 2
+                    && path.points.iter().all(|p| p.flow_factor > 0.0)
+            })
+            .count()
     }
 
     fn tool_change(from_tool: u32, to_tool: u32) -> slicer_ir::ToolChange {

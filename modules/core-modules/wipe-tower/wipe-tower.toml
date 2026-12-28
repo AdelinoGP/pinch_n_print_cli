@@ -307,6 +307,75 @@ group         = "Wipe Tower"
 description   = "OrcaSlicer coBool key tool_change_on_wipe_tower (default false); travels to the tower coordinates before issuing the tool change command."
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
 
+# ── Prime-tower interface & ramming (packet 03) ────────────────────────
+
+[config.schema.enable_tower_interface_features]
+type          = "bool"
+default       = false
+vector_scope  = "none"
+display       = "Enable tower interface features"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coBool key enable_tower_interface_features (default false); gates the interface purge block, lead-in travel and extrusion, and flat ironing."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.enable_filament_ramming]
+type          = "bool"
+default       = true
+vector_scope  = "none"
+display       = "Enable filament ramming"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coBool key enable_filament_ramming (default true); prepends a ramming zigzag to each purge block."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.prime_tower_flat_ironing]
+type          = "bool"
+default       = false
+vector_scope  = "none"
+display       = "Flat top ironing"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coBool key prime_tower_flat_ironing (default false); appends an ironing pass after the interface purge block when tower interface features are enabled."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.filament_tower_interface_pre_extrusion_dist]
+type          = "float"
+default       = 10.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Interface pre-extrusion distance"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloats key filament_tower_interface_pre_extrusion_dist (default 10.0 mm); per-tool lead-in travel distance into the interface block."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_tower_interface_pre_extrusion_length]
+type          = "float"
+default       = 0.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Interface pre-extrusion length"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloats key filament_tower_interface_pre_extrusion_length (default 0.0 mm); per-tool lead-in extrusion length, clamped to the tower width."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_tower_interface_purge_volume]
+type          = "float"
+default       = 20.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Interface purge volume"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloats key filament_tower_interface_purge_volume (default 20.0 mm^3); per-tool purge volume used for an interface block."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.filament_tower_ironing_area]
+type          = "float"
+default       = 4.0
+min           = 0.0
+vector_scope  = "tool"
+display       = "Tower ironing area"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloats key filament_tower_ironing_area (default 4.0 mm^2); per-tool ironing area covered by the trailing flat-ironing pass."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = false

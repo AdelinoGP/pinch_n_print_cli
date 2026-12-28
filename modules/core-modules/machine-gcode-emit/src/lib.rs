@@ -86,6 +86,7 @@ const TOOL_VECTOR_KEYS: &[&str] = &[
     "activate_air_filtration_on_completion",
     "during_print_exhaust_fan_speed",
     "complete_print_exhaust_fan_speed",
+    "filament_cooling_before_tower",
 ];
 
 /// Injection sites recognized by the registry.
@@ -401,6 +402,35 @@ impl PostpassModule for MachineGcodeEmit {
         let wait_for_temp_on_wipe_tower = config
             .get_bool("wait_for_temp_on_wipe_tower")
             .unwrap_or(false);
+        let enable_tower_interface_features = config
+            .get_bool("enable_tower_interface_features")
+            .unwrap_or(false);
+        let cooldown_during_tower = config
+            .get_bool("enable_tower_interface_cooldown_during_tower")
+            .unwrap_or(false);
+        // Maximal wipe-tower runs: packet 03 hosts the per-run interface
+        // temperature and cooling sequence on this module's per-tool thermal
+        // seam (re-seamed off a separate prime-tower-interface module).
+        let wipe_tower_runs = scan_wipe_tower_runs(commands);
+        let run_starts: HashMap<usize, usize> = wipe_tower_runs
+            .iter()
+            .enumerate()
+            .map(|(run_index, run)| (run.start, run_index))
+            .collect();
+        let run_ends: HashMap<usize, usize> = wipe_tower_runs
+            .iter()
+            .enumerate()
+            .map(|(run_index, run)| (run.end, run_index))
+            .collect();
+        // Canonical `GCode.cpp::WipeTowerIntegration::append_tcr` zeroes the
+        // whole `filament_cooling_before_tower` vector on contact/first-layer
+        // toolchanges; the zeroed copy backs both the scalar (`site_lookup`)
+        // and `[filament_cooling_before_tower[i]]` spellings.
+        let mut zeroed_cooling_vector = vector_lookup.clone();
+        zeroed_cooling_vector.insert(
+            "filament_cooling_before_tower".to_string(),
+            vec!["0".to_string(); tool_count.max(1) as usize],
+        );
         let templates: Vec<Option<String>> = if structure_suppresses_timelapse {
             INJECTION_POINTS
                 .iter()
@@ -703,8 +733,16 @@ impl PostpassModule for MachineGcodeEmit {
                                 None,
                                 current_object_idx,
                             );
+                            let cooling_zeroed =
+                                matches!(&point.site, &InjectionSite::FilamentChange)
+                                    && (ctx.layer_num <= 1 || enable_tower_interface_features);
+                            let active_vector_lookup = if cooling_zeroed {
+                                &zeroed_cooling_vector
+                            } else {
+                                &vector_lookup
+                            };
                             let (resolved, unresolved) =
-                                substitute_placeholders(template, &lookup, &vector_lookup);
+                                substitute_placeholders(template, &lookup, active_vector_lookup);
                             unresolved_per_site[idx].extend(unresolved);
                             if !resolved.trim().is_empty() {
                                 output.push_raw(resolved).map_err(|e| {
@@ -792,7 +830,72 @@ impl PostpassModule for MachineGcodeEmit {
                 }
             }
 
+            if let Some(&run_index) = run_starts.get(&i) {
+                let run = &wipe_tower_runs[run_index];
+                let on_first_layer = run.layer_num <= 1;
+                let base_temp = filament_temp_for_tool(config, run.tool, on_first_layer);
+                if enable_tower_interface_features {
+                    let interface_temp = interface_temperature(config, run.tool);
+                    if interface_temp > 0 && interface_temp != base_temp {
+                        if !wait_for_temp_on_wipe_tower {
+                            push_run_temperature(
+                                output,
+                                run.tool,
+                                interface_temp as f32,
+                                true,
+                                16,
+                                "interface temp",
+                            )?;
+                        }
+                        if cooldown_during_tower {
+                            push_run_temperature(
+                                output,
+                                run.tool,
+                                base_temp as f32,
+                                false,
+                                17,
+                                "interface cooldown during tower",
+                            )?;
+                        }
+                    }
+                } else if run.layer_num > 1
+                    && tool_config_f32(config, run.tool, "filament_cooling_before_tower")
+                        .unwrap_or(0.0)
+                        > 0.0
+                {
+                    // Canonical `WipeTower::toolchange_wipe_new` `should_heating`:
+                    // non-blocking M104 at tower entry on non-first layers.
+                    push_run_temperature(
+                        output,
+                        run.tool,
+                        base_temp as f32,
+                        false,
+                        18,
+                        "cooling before tower",
+                    )?;
+                }
+            }
+
             reemit_command(&commands[i], output)?;
+
+            if let Some(&run_index) = run_ends.get(&i) {
+                let run = &wipe_tower_runs[run_index];
+                if enable_tower_interface_features && !cooldown_during_tower {
+                    let on_first_layer = run.layer_num <= 1;
+                    let base_temp = filament_temp_for_tool(config, run.tool, on_first_layer);
+                    let interface_temp = interface_temperature(config, run.tool);
+                    if interface_temp > 0 && interface_temp != base_temp {
+                        push_run_temperature(
+                            output,
+                            run.tool,
+                            base_temp as f32,
+                            false,
+                            19,
+                            "interface cooldown after tower",
+                        )?;
+                    }
+                }
+            }
 
             if let Some(extrusion_role) = extrusion_role.as_ref() {
                 last_extrusion_role = extrusion_role.current_role.clone();
@@ -1207,6 +1310,139 @@ fn tool_config_i64(config: &ConfigView, tool: u32, key: &str) -> Option<i64> {
     }
 }
 
+/// Typed `Float` read through [`tool_config_value`]. Accepts integer spellings
+/// and a nested list's first element, mirroring [`tool_config_i64`].
+fn tool_config_f32(config: &ConfigView, tool: u32, key: &str) -> Option<f32> {
+    match tool_config_value(config, tool, key)? {
+        ConfigValue::Float(value) => Some(*value as f32),
+        ConfigValue::Int(value) => Some(*value as f32),
+        ConfigValue::List(items) => match items.first()? {
+            ConfigValue::Float(value) => Some(*value as f32),
+            ConfigValue::Int(value) => Some(*value as f32),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Canonical interface temperature for `tool`: the raw
+/// `filament_tower_interface_print_temp` with the canonical sentinel `-1`
+/// resolved to `nozzle_temperature_range_high(tool)` (`WipeTower::set_extruder`,
+/// `WipeTower2::set_extruder`).
+fn interface_temperature(config: &ConfigView, tool: u32) -> i64 {
+    let raw = tool_config_i64(config, tool, "filament_tower_interface_print_temp").unwrap_or(-1);
+    if raw == -1 {
+        tool_config_i64(config, tool, "nozzle_temperature_range_high").unwrap_or(0)
+    } else {
+        raw
+    }
+}
+
+/// One maximal wipe-tower command run: from the first
+/// `GCodeCommand::Move { role: ExtrusionRole::WipeTower, .. }` through the last
+/// contiguous wipe-tower move and any intervening non-extruding commands
+/// (`Move` with no/zero E, `Retract`, `Unretract`). Records the active tool from
+/// the preceding `ToolChange` (default 0) and the 1-based layer index at run
+/// entry.
+struct WipeTowerRun {
+    start: usize,
+    end: usize,
+    tool: u32,
+    layer_num: u32,
+}
+
+/// Group the stream into maximal wipe-tower runs (packet 03).
+///
+/// Intervening non-extruding commands (zero-E `Move`s, retracts, and
+/// annotation comments/raw lines such as `; path-optimization layer ...`) do
+/// not split a run, so a single purge block is never split into multiple
+/// temperature sequences. Extruding moves of other roles, `ToolChange`s,
+/// `;TYPE:` role markers, and layer boundary markers close a run.
+fn scan_wipe_tower_runs(commands: &[GCodeCommand]) -> Vec<WipeTowerRun> {
+    let mut runs = Vec::new();
+    let mut layer_num = 0u32;
+    let mut active_tool = 0u32;
+    let mut i = 0usize;
+    while i < commands.len() {
+        match &commands[i] {
+            GCodeCommand::Raw { text } if text == ";LAYER_CHANGE" => {
+                layer_num += 1;
+                i += 1;
+            }
+            GCodeCommand::ToolChange { to, .. } => {
+                active_tool = *to;
+                i += 1;
+            }
+            GCodeCommand::Move {
+                role: ExtrusionRole::WipeTower,
+                ..
+            } => {
+                let start = i;
+                let tool = active_tool;
+                let run_layer = layer_num;
+                let mut end = i;
+                i += 1;
+                while i < commands.len() {
+                    match &commands[i] {
+                        GCodeCommand::Move {
+                            role: ExtrusionRole::WipeTower,
+                            ..
+                        } => {
+                            end = i;
+                            i += 1;
+                        }
+                        GCodeCommand::Move { e, .. } if e.is_none() || *e == Some(0.0) => {
+                            end = i;
+                            i += 1;
+                        }
+                        GCodeCommand::Retract { .. } | GCodeCommand::Unretract { .. } => {
+                            end = i;
+                            i += 1;
+                        }
+                        GCodeCommand::Comment { .. } => {
+                            // Intervening annotation (e.g. path-optimization
+                            // layer comment): skipped, does not split the run.
+                            i += 1;
+                        }
+                        GCodeCommand::Raw { text }
+                            if text != ";LAYER_CHANGE"
+                                && !text.starts_with(";Z:")
+                                && !text.starts_with(";HEIGHT:")
+                                && !text.starts_with(";TYPE:") =>
+                        {
+                            i += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                runs.push(WipeTowerRun {
+                    start,
+                    end,
+                    tool,
+                    layer_num: run_layer,
+                });
+            }
+            _ => i += 1,
+        }
+    }
+    runs
+}
+
+/// Push one temperature command, mapping builder failure to a fatal module
+/// error with a stable code and action label.
+fn push_run_temperature(
+    output: &mut GcodeOutputBuilder,
+    tool: u32,
+    celsius: f32,
+    wait: bool,
+    code: u32,
+    what: &str,
+) -> Result<(), ModuleError> {
+    output
+        .push_temperature(tool, celsius, wait)
+        .map_err(|e| ModuleError::fatal(code, format!("push_temperature {what}: {e}")))
+}
+
 /// Typed `Bool` read through [`tool_config_value`].
 fn tool_config_bool(config: &ConfigView, tool: u32, key: &str) -> Option<bool> {
     match tool_config_value(config, tool, key)? {
@@ -1240,11 +1476,21 @@ fn filament_temp_for_tool(config: &ConfigView, tool: u32, on_first_layer: bool) 
 }
 
 /// Target temperature for `wait_for_temp_on_wipe_tower` (`GCode::set_extruder`
-/// `defer_temp_wait` / `WipeTower2::toolchange_Change`): the print
-/// temperature, or the initial-layer temperature on the first layer / when
-/// `nozzle_temperature` is zero. Falls back to whichever of the two is
-/// positive so a fixture carrying only one of them still gets a target.
+/// `defer_temp_wait` / `WipeTower2::toolchange_Change`): the interface
+/// temperature when `enable_tower_interface_features` is active and positive,
+/// else the print temperature, or the initial-layer temperature on the first
+/// layer / when `nozzle_temperature` is zero. Falls back to whichever of the
+/// two is positive so a fixture carrying only one of them still gets a target.
 fn wait_target_temperature(config: &ConfigView, tool: u32, on_first_layer: bool) -> i64 {
+    if config
+        .get_bool("enable_tower_interface_features")
+        .unwrap_or(false)
+    {
+        let interface_temp = interface_temperature(config, tool);
+        if interface_temp > 0 {
+            return interface_temp;
+        }
+    }
     let other = tool_config_i64(config, tool, "nozzle_temperature").unwrap_or(0);
     let initial = tool_config_i64(config, tool, "nozzle_temperature_initial_layer").unwrap_or(0);
     let target = if on_first_layer || other <= 0 {
@@ -1444,6 +1690,18 @@ fn site_lookup(
         };
         if let Some(value) = value {
             lookup.insert((*variable).to_string(), value);
+        }
+    }
+    // Canonical `WipeTowerIntegration::append_tcr` / `append_tcr2` zero
+    // `filament_cooling_before_tower` on contact toolchanges and the first
+    // layer (modelled here as `enable_tower_interface_features` / layer 1).
+    if matches!(site, InjectionSite::FilamentChange) {
+        let on_first_layer = layer.map(|ctx| ctx.layer_num <= 1).unwrap_or(true);
+        let interface_features = config
+            .get_bool("enable_tower_interface_features")
+            .unwrap_or(false);
+        if on_first_layer || interface_features {
+            lookup.insert("filament_cooling_before_tower".to_string(), "0".to_string());
         }
     }
     lookup

@@ -219,12 +219,16 @@ is the authoritative catalog of their defaults and ranges.
 | `during_print_exhaust_fan_speed` | int | `60` | [0.0, 100.0] | — | `machine-gcode-emit` |
 | `enable_pressure_advance` | bool | `false` | — | — | `machine-gcode-emit` |
 | `enable_prime_tower` | bool | `false` | — | — | `machine-gcode-emit` |
+| `enable_tower_interface_cooldown_during_tower` | bool | `false` | — | — | `machine-gcode-emit` |
+| `enable_tower_interface_features` | bool | `false` | — | — | `machine-gcode-emit` |
 | `filament_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `filament_cooling_before_tower` | float | `10.0` | — | — | `machine-gcode-emit` |
 | `filament_end_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `filament_flush_temp` | int | `0` | [0.0, 1500.0] | — | `machine-gcode-emit` |
 | `filament_flush_volumetric_speed` | float | `0.0` | [0.0, 200.0] | — | `machine-gcode-emit` |
 | `filament_max_volumetric_speed` | float | `0.0` | >= 0.0 | — | `machine-gcode-emit` |
 | `filament_start_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `filament_tower_interface_print_temp` | int | `-1` | >= -1.0 | — | `machine-gcode-emit` |
 | `gcode_flavor` | string | `—` | — | — | `machine-gcode-emit` |
 | `layer_change_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `machine_end_gcode` | string | `"PRINT_END"` | — | — | `machine-gcode-emit` |
@@ -522,9 +526,15 @@ is the authoritative catalog of their defaults and ranges.
 | `belt_slice_rotation_angle` | float | `—` | — | — | `wipe-tower` |
 | `belt_support_floor_offset` | float | `—` | — | — | `wipe-tower` |
 | `belt_z_shift` | float | `—` | — | — | `wipe-tower` |
+| `enable_filament_ramming` | bool | `true` | — | — | `wipe-tower` |
 | `enable_prime_tower` | bool | `false` | — | — | `wipe-tower` |
+| `enable_tower_interface_features` | bool | `false` | — | — | `wipe-tower` |
 | `filament_minimal_purge_on_wipe_tower` | float-list | `—` | >= 0.0 | — | `wipe-tower` |
 | `filament_prime_volume` | float | `—` | >= 1.0 | — | `wipe-tower` |
+| `filament_tower_interface_pre_extrusion_dist` | float | `10.0` | >= 0.0 | — | `wipe-tower` |
+| `filament_tower_interface_pre_extrusion_length` | float | `0.0` | >= 0.0 | — | `wipe-tower` |
+| `filament_tower_interface_purge_volume` | float | `20.0` | >= 0.0 | — | `wipe-tower` |
+| `filament_tower_ironing_area` | float | `4.0` | >= 0.0 | — | `wipe-tower` |
 | `flush_into_infill` | bool | `false` | — | — | `wipe-tower` |
 | `flush_into_objects` | bool | `false` | — | — | `wipe-tower` |
 | `flush_into_support` | bool | `false` | — | — | `wipe-tower` |
@@ -535,6 +545,7 @@ is the authoritative catalog of their defaults and ranges.
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `wipe-tower` |
 | `prime_tower_brim_width` | float | `3.0` | >= -1.0 | — | `wipe-tower` |
 | `prime_tower_enable_framework` | bool | `false` | — | — | `wipe-tower` |
+| `prime_tower_flat_ironing` | bool | `false` | — | — | `wipe-tower` |
 | `prime_tower_infill_gap` | percent | `"150%"` | >= 100.0 | — | `wipe-tower` |
 | `prime_tower_skip_points` | bool | `true` | — | — | `wipe-tower` |
 | `prime_tower_width` | float | `60.0` | [1.0, 100.0] | — | `wipe-tower` |
