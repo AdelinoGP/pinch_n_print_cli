@@ -782,6 +782,8 @@ pub fn sliced_region_to_data_with_prepared(
         bottom_shell_index: view.bottom_shell_index(),
         top_solid_fill: ir_to_wit_expolygons(view.top_solid_fill()),
         bottom_solid_fill: ir_to_wit_expolygons(view.bottom_solid_fill()),
+        top_surface_polygons: ir_to_wit_expolygons(view.top_surface_polygons()),
+        bottom_surface_polygons: ir_to_wit_expolygons(view.bottom_surface_polygons()),
         internal_solid_fill: ir_to_wit_expolygons(view.internal_solid_fill()),
         is_bridge: view.is_bridge(),
         bridge_areas: ir_to_wit_expolygons(view.bridge_areas()),

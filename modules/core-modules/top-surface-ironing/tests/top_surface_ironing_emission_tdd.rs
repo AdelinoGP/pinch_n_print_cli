@@ -124,6 +124,11 @@ fn region_with(
     region.set_effective_layer_height(0.2);
     region.set_top_shell_index(top_shell_index);
     region.set_bottom_shell_index(bottom_shell_index);
+    // Synthetic fixtures use the same polygon for the full-width exposed top
+    // surface and the layer footprint; the wall-clipped fill polygon is set
+    // independently where a test exercises the post-partition geometry.
+    region.set_polygons(top_solid_fill.clone());
+    region.set_top_surface_polygons(top_solid_fill.clone());
     region.set_top_solid_fill(top_solid_fill);
     region
 }
@@ -626,6 +631,10 @@ fn configured_ironing_speed_emits_exact_feedrates() {
 
     fn feeds_for(paths: &[slicer_ir::ExtrusionPath3D], feedrate: FeedrateConfig) -> Vec<f32> {
         let layer = LayerCollectionIR {
+            // Non-first layer: packet 37's canonical first-layer speed override
+            // replaces the ironing base with `initial_layer_infill_speed` on
+            // layer 0; this test isolates the module's neutral speed_factor.
+            global_layer_index: 1,
             z: 1.0,
             ordered_entities: paths
                 .iter()
@@ -726,9 +735,12 @@ fn region_with_fills(
 }
 
 /// Five regions at disjoint 20 mm X bands:
-/// band 0 = exposed top (top_shell_index Some(0)) with top_solid_fill,
-/// band 1 = deeper top shell (Some(1)) with top_solid_fill,
-/// band 2 = bottom solid fill, band 3 = internal solid fill,
+/// band 0 = exposed top (top_shell_index Some(0)) with full-width top surface,
+/// band 1 = deeper top shell (Some(1)) with top_solid_fill and no exposed
+///          `stTop` surface (covered by the layer above),
+/// band 2 = exposed bottom (Some(0)) with full-width bottom surface,
+/// band 3 = internal solid fill with a non-solid sparse hole (so the region
+///          is not completely solid),
 /// band 4 = bridge-only region with no solid fills.
 fn banded_surface_regions() -> Vec<SliceRegionView> {
     let mut bridge_only = SliceRegionView::default();
@@ -736,6 +748,7 @@ fn banded_surface_regions() -> Vec<SliceRegionView> {
     bridge_only.set_region_id(0);
     bridge_only.set_z(1.0);
     bridge_only.set_is_bridge(true);
+    bridge_only.set_polygons(vec![square_polygon(90.0, 0.0, 8.0)]);
     bridge_only.set_bridge_areas(vec![square_polygon(90.0, 0.0, 8.0)]);
     vec![
         region_with_fills(
@@ -745,27 +758,36 @@ fn banded_surface_regions() -> Vec<SliceRegionView> {
             vec![],
             vec![],
         ),
-        region_with_fills(
-            Some(1),
-            None,
-            vec![square_polygon(30.0, 0.0, 8.0)],
-            vec![],
-            vec![],
-        ),
-        region_with_fills(
-            None,
-            Some(0),
-            vec![],
-            vec![square_polygon(50.0, 0.0, 8.0)],
-            vec![],
-        ),
-        region_with_fills(
-            None,
-            None,
-            vec![],
-            vec![],
-            vec![square_polygon(70.0, 0.0, 8.0)],
-        ),
+        {
+            let mut covered_shell = region_with_fills(
+                Some(1),
+                None,
+                vec![square_polygon(30.0, 0.0, 8.0)],
+                vec![],
+                vec![],
+            );
+            covered_shell.set_top_surface_polygons(Vec::new());
+            covered_shell
+        },
+        {
+            let bottom = square_polygon(50.0, 0.0, 8.0);
+            let mut region = region_with_fills(None, Some(0), vec![], vec![bottom.clone()], vec![]);
+            region.set_polygons(vec![bottom.clone()]);
+            region.set_bottom_surface_polygons(vec![bottom]);
+            region
+        },
+        {
+            let mut region = region_with_fills(
+                None,
+                None,
+                vec![],
+                vec![],
+                vec![square_polygon(70.0, 0.0, 6.0)],
+            );
+            region.set_polygons(vec![square_polygon(70.0, 0.0, 8.0)]);
+            region.set_sparse_infill_area(vec![square_polygon(78.0, 0.0, 1.0)]);
+            region
+        },
         bridge_only,
     ]
 }
@@ -825,14 +847,15 @@ fn ironing_type_topmost_emits_only_exposed_top_shell_region() {
 }
 
 #[test]
-fn ironing_type_top_also_emits_deeper_top_shell_regions() {
+fn ironing_type_top_emits_only_exposed_top_surface_regions() {
     let cfg = config_with_overrides(&[("ironing_type", ConfigValue::String("top".to_string()))]);
     let output = run_with(&cfg, &banded_surface_regions());
     assert_all_paths_ironing(output.ironing_paths());
     assert_eq!(
         emitted_bands(output.ironing_paths()),
-        std::collections::BTreeSet::from([0, 1]),
-        "top must include deeper top-shell regions but not bottom/internal fills"
+        std::collections::BTreeSet::from([0]),
+        "top selects every top-shell region but only exposed stTop surfaces emit; \
+         covered deeper shell solid fill and bottom/internal fills do not"
     );
 }
 
@@ -846,6 +869,20 @@ fn ironing_type_solid_emits_solid_fills_and_excludes_bridge_only() {
         std::collections::BTreeSet::from([0, 1, 2, 3]),
         "solid must emit top, bottom, and internal solid fills and skip the bridge-only region"
     );
+    // The internal-solid bucket (band 3) is a non-completely-solid region and
+    // must stay on its internal-fill footprint rather than the sparse hole.
+    for path in output.ironing_paths() {
+        let first = path.points.first().expect("an emitted path carries points");
+        if (first.x / 20.0).floor() as i32 == 3 {
+            for point in &path.points {
+                assert!(
+                    point.x <= 75.01,
+                    "solid ironing must not cover the non-solid sparse hole (point x={})",
+                    point.x
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1082,6 +1119,200 @@ fn ironing_inset_zero_uses_half_line_width_inset() {
             && (max_x - 4.8).abs() < 0.11
             && (max_y - 4.8).abs() < 0.11,
         "effective 0.2 mm inset must shrink the centered 10 mm square to [-4.8, 4.8]^2, got ({min_x}, {min_y}, {max_x}, {max_y})"
+    );
+}
+
+fn fixed_zero_angle_config(inset_mm: f64) -> ConfigView {
+    config_with_overrides(&[
+        ("ironing_type", ConfigValue::String("topmost".to_string())),
+        ("ironing_angle_fixed", ConfigValue::Bool(true)),
+        ("ironing_angle", ConfigValue::Float(0.0)),
+        ("ironing_inset", ConfigValue::Float(inset_mm)),
+        ("ironing_spacing", ConfigValue::Float(0.1)),
+    ])
+}
+
+#[test]
+fn ironing_covers_wall_footprint_to_outer_contour_minus_inset() {
+    // The post-partition `top_solid_fill` is wall-clipped to 18.4 mm
+    // (±9.2 mm), while the full outer contour is 20 mm (±10 mm). Ironing must
+    // follow the outer contour, not the wall-clipped fill: ±9.8 mm for the
+    // default 0.2 mm inset and ±9.0 mm for a 1.0 mm configured inset.
+    let outer = square_polygon(0.0, 0.0, 20.0);
+    let wall_clipped = square_polygon(0.0, 0.0, 18.4);
+    let make_region = || {
+        let mut region = region_with(Some(0), None, vec![wall_clipped.clone()]);
+        region.set_polygons(vec![outer.clone()]);
+        region.set_top_surface_polygons(vec![outer.clone()]);
+        region
+    };
+
+    let out_zero = run_with(&fixed_zero_angle_config(0.0), &[make_region()]);
+    assert_all_paths_ironing(out_zero.ironing_paths());
+    let (min_x, min_y, max_x, max_y) = point_bounds(out_zero.ironing_paths());
+    let tol = 0.11_f32;
+    assert!(
+        (min_x + 9.8).abs() <= tol
+            && (min_y + 9.8).abs() <= tol
+            && (max_x - 9.8).abs() <= tol
+            && (max_y - 9.8).abs() <= tol,
+        "zero inset must reach the outer-contour offset [-9.8, 9.8]^2, \
+         got ({min_x}, {min_y}, {max_x}, {max_y})"
+    );
+    assert!(
+        min_x < -9.2 - 0.3 && max_x > 9.2 + 0.3,
+        "ironing must extend over the wall footprint beyond the ±9.2 mm \
+         wall-clipped fill, got ({min_x}, {max_x})"
+    );
+
+    let out_one = run_with(&fixed_zero_angle_config(1.0), &[make_region()]);
+    assert_all_paths_ironing(out_one.ironing_paths());
+    let (one_min_x, one_min_y, one_max_x, one_max_y) = point_bounds(out_one.ironing_paths());
+    assert!(
+        (one_min_x + 9.0).abs() <= tol
+            && (one_min_y + 9.0).abs() <= tol
+            && (one_max_x - 9.0).abs() <= tol
+            && (one_max_y - 9.0).abs() <= tol,
+        "1.0 mm inset must shrink the 20 mm outer contour to [-9.0, 9.0]^2, \
+         got ({one_min_x}, {one_min_y}, {one_max_x}, {one_max_y})"
+    );
+    assert!(
+        (max_x - one_max_x) > 0.6 && (min_x - one_min_x) < -0.6,
+        "1.0 mm inset must move each edge ~0.8 mm inward relative to the \
+         zero-inset effective 0.2 mm inset: zero=({min_x}, {max_x}), \
+         one=({one_min_x}, {one_max_x})"
+    );
+}
+
+fn square_with_square_hole(outer_side: f32, hole_side: f32) -> ExPolygon {
+    let outer = square_polygon(0.0, 0.0, outer_side);
+    let hole = square_polygon(0.0, 0.0, hole_side);
+    let mut hole_points = hole.contour.points;
+    // Interior holes carry clockwise winding in the IR.
+    hole_points.reverse();
+    ExPolygon {
+        contour: outer.contour,
+        holes: vec![Polygon {
+            points: hole_points,
+        }],
+    }
+}
+
+#[test]
+fn stepped_deck_excludes_area_under_upper_tower_for_top_and_topmost() {
+    let outer = square_polygon(0.0, 0.0, 20.0);
+    let exposed_deck = square_with_square_hole(20.0, 6.0);
+    let wall_clipped_exposed = square_with_square_hole(18.4, 6.0);
+    let make_region = || {
+        let mut region = region_with(Some(0), None, vec![wall_clipped_exposed.clone()]);
+        region.set_polygons(vec![outer.clone()]);
+        region.set_top_surface_polygons(vec![exposed_deck.clone()]);
+        region
+    };
+
+    for mode in ["top", "topmost"] {
+        let cfg = config_with_overrides(&[
+            ("ironing_type", ConfigValue::String(mode.to_string())),
+            ("ironing_angle_fixed", ConfigValue::Bool(true)),
+            ("ironing_angle", ConfigValue::Float(0.0)),
+            ("ironing_inset", ConfigValue::Float(0.0)),
+            ("ironing_spacing", ConfigValue::Float(0.2)),
+        ]);
+        let output = run_with(&cfg, &[make_region()]);
+        assert_all_paths_ironing(output.ironing_paths());
+        let mut saw_over_wall = false;
+        let mut saw_deck = false;
+        for path in output.ironing_paths() {
+            for point in &path.points {
+                assert!(
+                    !(point.x.abs() < 3.0 - 1.0e-3 && point.y.abs() < 3.0 - 1.0e-3),
+                    "mode {mode}: point ({}, {}) lies under the upper tower",
+                    point.x,
+                    point.y
+                );
+                if point.x.abs() > 9.2 + 0.3 || point.y.abs() > 9.2 + 0.3 {
+                    saw_over_wall = true;
+                }
+                if point.x.abs() > 3.2 || point.y.abs() > 3.2 {
+                    saw_deck = true;
+                }
+            }
+        }
+        assert!(saw_deck, "mode {mode}: exposed deck must still be ironed");
+        assert!(
+            saw_over_wall,
+            "mode {mode}: ironing must reach over the deck's wall footprint \
+             beyond the ±9.2 mm wall-clipped fill"
+        );
+    }
+}
+
+#[test]
+fn covered_top_shell_layer_emits_no_ironing_for_top_and_topmost() {
+    let outer = square_polygon(0.0, 0.0, 10.0);
+    let inner = square_polygon(0.0, 0.0, 8.0);
+    for mode in ["top", "topmost"] {
+        let mut region = region_with(Some(1), None, vec![inner.clone()]);
+        region.set_polygons(vec![outer.clone()]);
+        region.set_top_surface_polygons(Vec::new());
+        let cfg = config_with_overrides(&[("ironing_type", ConfigValue::String(mode.to_string()))]);
+        let output = run_with(&cfg, &[region]);
+        assert!(
+            output.ironing_paths().is_empty(),
+            "mode {mode}: a covered top-shell layer (no exposed stTop surface) \
+             must not be ironed"
+        );
+    }
+}
+
+#[test]
+fn solid_mode_irons_full_width_exposed_faces_and_whole_solid_layer() {
+    let outer = square_polygon(0.0, 0.0, 20.0);
+    let wall_clipped = square_polygon(0.0, 0.0, 18.4);
+    // Non-completely-solid layer: exposed top and bottom faces are ironed on
+    // their full slice width (over the walls) while a sparse hole keeps the
+    // region out of the `iron_completely` branch.
+    let mut region = region_with(Some(0), Some(0), vec![wall_clipped.clone()]);
+    region.set_bottom_surface_polygons(vec![outer.clone()]);
+    region.set_bottom_solid_fill(vec![wall_clipped.clone()]);
+    region.set_polygons(vec![outer.clone()]);
+    region.set_top_surface_polygons(vec![outer.clone()]);
+    region.set_sparse_infill_area(vec![square_polygon(0.0, 0.0, 2.0)]);
+    let solid_cfg = config_with_overrides(&[
+        ("ironing_type", ConfigValue::String("solid".to_string())),
+        ("ironing_angle_fixed", ConfigValue::Bool(true)),
+        ("ironing_angle", ConfigValue::Float(0.0)),
+        ("ironing_inset", ConfigValue::Float(0.0)),
+        ("ironing_spacing", ConfigValue::Float(0.2)),
+    ]);
+    let output = run_with(&solid_cfg, &[region]);
+    assert_all_paths_ironing(output.ironing_paths());
+    let (min_x, min_y, max_x, max_y) = point_bounds(output.ironing_paths());
+    let tol = 0.21_f32;
+    assert!(
+        (min_x + 9.8).abs() <= tol
+            && (min_y + 9.8).abs() <= tol
+            && (max_x - 9.8).abs() <= tol
+            && (max_y - 9.8).abs() <= tol,
+        "solid mode must iron the full-width exposed faces over the walls \
+         ([-9.8, 9.8]^2), got ({min_x}, {min_y}, {max_x}, {max_y})"
+    );
+
+    // Completely solid layer (no sparse/bridge hole): canonical `solid` irons
+    // the whole slice footprint, not just the wall-clipped fill.
+    let mut solid_layer = region_with(Some(1), None, vec![wall_clipped]);
+    solid_layer.set_polygons(vec![outer.clone()]);
+    solid_layer.set_top_surface_polygons(Vec::new());
+    let output = run_with(&solid_cfg, &[solid_layer]);
+    assert_all_paths_ironing(output.ironing_paths());
+    let (min_x, min_y, max_x, max_y) = point_bounds(output.ironing_paths());
+    assert!(
+        (min_x + 9.8).abs() <= tol
+            && (min_y + 9.8).abs() <= tol
+            && (max_x - 9.8).abs() <= tol
+            && (max_y - 9.8).abs() <= tol,
+        "solid mode must iron the entire slice footprint on a completely solid \
+         layer ([-9.8, 9.8]^2), got ({min_x}, {min_y}, {max_x}, {max_y})"
     );
 }
 

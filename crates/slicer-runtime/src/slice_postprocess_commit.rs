@@ -114,6 +114,8 @@ impl std::error::Error for SlicePostProcessCommitError {}
 struct BucketUnion {
     top_solid_fill: Vec<ExPolygon>,
     bottom_solid_fill: Vec<ExPolygon>,
+    top_surface_polygons: Vec<ExPolygon>,
+    bottom_surface_polygons: Vec<ExPolygon>,
     bridge_areas: Vec<ExPolygon>,
     internal_solid_fill: Vec<ExPolygon>,
 }
@@ -231,6 +233,12 @@ pub fn apply_slice_mutator_output(
                     .bottom_solid_fill
                     .extend(region.bottom_solid_fill.iter().cloned());
                 union
+                    .top_surface_polygons
+                    .extend(region.top_surface_polygons.iter().cloned());
+                union
+                    .bottom_surface_polygons
+                    .extend(region.bottom_surface_polygons.iter().cloned());
+                union
                     .bridge_areas
                     .extend(region.bridge_areas.iter().cloned());
                 union
@@ -268,6 +276,9 @@ pub fn apply_slice_mutator_output(
             let polygons = region.polygons.clone();
             region.top_solid_fill = intersection_ex(&union.top_solid_fill, &polygons);
             region.bottom_solid_fill = intersection_ex(&union.bottom_solid_fill, &polygons);
+            region.top_surface_polygons = intersection_ex(&union.top_surface_polygons, &polygons);
+            region.bottom_surface_polygons =
+                intersection_ex(&union.bottom_surface_polygons, &polygons);
             region.bridge_areas = intersection_ex(&union.bridge_areas, &polygons);
             region.internal_solid_fill = intersection_ex(&union.internal_solid_fill, &polygons);
             // The re-clip can leave a bucket empty; `infill_areas` stays the

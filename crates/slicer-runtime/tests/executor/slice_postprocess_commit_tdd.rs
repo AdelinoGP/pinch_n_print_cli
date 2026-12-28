@@ -863,7 +863,7 @@ fn uncompensated_polygons_schema_is_additive() {
         slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
         slicer_ir::SemVer {
             major: 4,
-            minor: 11,
+            minor: 12,
             patch: 0
         }
     );

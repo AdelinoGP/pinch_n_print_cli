@@ -56,6 +56,8 @@ fn slice_ir() -> SliceIR {
                 bottom_shell_index: None,
                 top_solid_fill: Vec::new(),
                 bottom_solid_fill: Vec::new(),
+                top_surface_polygons: Vec::new(),
+                bottom_surface_polygons: Vec::new(),
                 is_bridge: false,
                 bridge_areas: Vec::new(),
                 bridge_orientation_deg: 0.0,

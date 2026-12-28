@@ -40,7 +40,8 @@ fn non_empty_slice() -> SliceIR {
             object_id: "parity-object".to_string(),
             region_id: 0,
             polygons: vec![polygon.clone()],
-            top_solid_fill: vec![polygon],
+            top_solid_fill: vec![polygon.clone()],
+            top_surface_polygons: vec![polygon],
             top_shell_index: Some(0),
             ..Default::default()
         }],

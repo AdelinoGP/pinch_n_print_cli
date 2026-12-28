@@ -675,6 +675,13 @@ Notable records/methods worth surfacing (not obvious from the resource names):
 - `slice-region-view` exposes `prev-layer-boundary: func() -> list<ex-polygon>`,
   returning the previous layer's slice boundary contours for the current
   region.
+- `slice-region-view` exposes `top-surface-polygons: func() -> list<ex-polygon>`
+  and `bottom-surface-polygons: func() -> list<ex-polygon>`, mirroring
+  `SlicedRegion.top_surface_polygons` / `bottom_surface_polygons` (schema
+  4.12.0): full-width exposed `stTop` / `stBottom` slice surfaces including the
+  wall footprint, with upper/lower-layer coverage excluded (`bottom` excludes
+  bottom bridge areas), authored before wall-inset fill partitioning. Empty on
+  covered layers.
 - `internal-solid-fill` is exposed in the canonical region WIT type and SDK
   view as `internal_solid_fill`.
 - `slice-region-view` exposes `internal-bridge-areas: func() -> list<ex-polygon>`

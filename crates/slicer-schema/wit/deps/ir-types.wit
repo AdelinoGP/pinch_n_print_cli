@@ -112,6 +112,11 @@ interface ir-handles {
         bottom-shell-index: func() -> option<u8>;
         top-solid-fill: func() -> list<ex-polygon>;
         bottom-solid-fill: func() -> list<ex-polygon>;
+        // Full-width exposed top/bottom slice surfaces (canonical stTop /
+        // stBottom, wall footprint included) before wall-inset fill
+        // partitioning. Empty on covered layers.
+        top-surface-polygons: func() -> list<ex-polygon>;
+        bottom-surface-polygons: func() -> list<ex-polygon>;
         // Rust binding: internal_solid_fill.
         internal-solid-fill: func() -> list<ex-polygon>;
         is-bridge: func() -> bool;

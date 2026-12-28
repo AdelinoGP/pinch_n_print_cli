@@ -124,6 +124,14 @@ pub struct SliceRegionView {
     top_solid_fill: Vec<ExPolygon>,
     /// Polygon-precise area to solid-fill from bottom shell projection.
     bottom_solid_fill: Vec<ExPolygon>,
+    /// Full-width exposed top surface polygons (canonical `stTop` slice
+    /// surfaces, wall footprint included) before wall-inset fill partitioning.
+    /// Empty on layers covered by an upper layer.
+    top_surface_polygons: Vec<ExPolygon>,
+    /// Full-width exposed bottom surface polygons (canonical `stBottom` slice
+    /// surfaces, wall footprint included, bottom bridges excluded) before
+    /// wall-inset fill partitioning. Empty on layers covered by a lower layer.
+    bottom_surface_polygons: Vec<ExPolygon>,
     /// Polygon-precise area to solid-fill from internal fill projection.
     internal_solid_fill: Vec<ExPolygon>,
     /// True when this region is classified as a bridge region by SurfaceClassificationIR.
@@ -198,6 +206,8 @@ impl Default for SliceRegionView {
             bottom_shell_index: None,
             top_solid_fill: Vec::new(),
             bottom_solid_fill: Vec::new(),
+            top_surface_polygons: Vec::new(),
+            bottom_surface_polygons: Vec::new(),
             internal_solid_fill: Vec::new(),
             is_bridge: false,
             bridge_areas: Vec::new(),
@@ -235,6 +245,8 @@ impl SliceRegionView {
             bottom_shell_index: region.bottom_shell_index,
             top_solid_fill: region.top_solid_fill.clone(),
             bottom_solid_fill: region.bottom_solid_fill.clone(),
+            top_surface_polygons: region.top_surface_polygons.clone(),
+            bottom_surface_polygons: region.bottom_surface_polygons.clone(),
             internal_solid_fill: region.internal_solid_fill.clone(),
             is_bridge: region.is_bridge,
             bridge_areas: region.bridge_areas.clone(),
@@ -346,6 +358,18 @@ impl SliceRegionView {
     #[doc(hidden)]
     pub fn set_bottom_solid_fill(&mut self, bottom_solid_fill: Vec<ExPolygon>) {
         self.bottom_solid_fill = bottom_solid_fill;
+    }
+
+    /// Override the full-width exposed top surface polygons (host-only, for testing).
+    #[doc(hidden)]
+    pub fn set_top_surface_polygons(&mut self, top_surface_polygons: Vec<ExPolygon>) {
+        self.top_surface_polygons = top_surface_polygons;
+    }
+
+    /// Override the full-width exposed bottom surface polygons (host-only, for testing).
+    #[doc(hidden)]
+    pub fn set_bottom_surface_polygons(&mut self, bottom_surface_polygons: Vec<ExPolygon>) {
+        self.bottom_surface_polygons = bottom_surface_polygons;
     }
 
     /// Override the bridge classification flag (host-only, for testing).
@@ -499,6 +523,29 @@ impl SliceRegionView {
     /// hook) it returns the raw `PrePass::ShellClassification` projection.
     pub fn top_solid_fill(&self) -> &[ExPolygon] {
         &self.top_solid_fill
+    }
+
+    /// Returns the full-width exposed top surface polygons for this region
+    /// (canonical `stTop` slice surfaces, wall footprint included).
+    ///
+    /// Unlike [`Self::top_solid_fill`], which is clipped to the perimeter wall
+    /// inset by `sync_perimeter_infill_areas_into_slice` at `Layer::Perimeters`
+    /// commit, these polygons keep the full slice footprint and exclude only
+    /// the area covered by an upper layer. Empty on layers with no exposed top
+    /// (and on pre-4.12.0 fixtures).
+    pub fn top_surface_polygons(&self) -> &[ExPolygon] {
+        &self.top_surface_polygons
+    }
+
+    /// Returns the full-width exposed bottom surface polygons for this region
+    /// (canonical `stBottom` slice surfaces, wall footprint included, bottom
+    /// bridges excluded).
+    ///
+    /// Unlike [`Self::bottom_solid_fill`], these polygons are not clipped to
+    /// the perimeter wall inset. Empty on layers with no exposed bottom (and
+    /// on pre-4.12.0 fixtures).
+    pub fn bottom_surface_polygons(&self) -> &[ExPolygon] {
+        &self.bottom_surface_polygons
     }
 
     /// Returns the polygon-precise internal solid fill area for this region.

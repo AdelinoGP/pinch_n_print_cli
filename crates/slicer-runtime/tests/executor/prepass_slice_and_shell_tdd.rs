@@ -298,6 +298,140 @@ fn shell_classification_top_and_bottom_layers_for_single_object_cuboid() {
 }
 
 #[test]
+fn shell_classification_publishes_exposed_full_width_surfaces_with_stepped_exclusion() {
+    fn square_at(min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> ExPolygon {
+        ExPolygon {
+            contour: Polygon {
+                points: vec![
+                    Point2::from_mm(min_x, min_y),
+                    Point2::from_mm(max_x, min_y),
+                    Point2::from_mm(max_x, max_y),
+                    Point2::from_mm(min_x, max_y),
+                ],
+            },
+            holes: vec![],
+        }
+    }
+
+    let object_id = "stepped-column";
+    let plan = make_plan(3, 0.2, object_id);
+    let region_map = make_region_map(&plan, 2, 1);
+    let mesh = cuboid_mesh(object_id, 0.6);
+    let mut bb = seeded_blackboard(mesh, plan, region_map);
+
+    // Cross-section stack: two 10x10 deck layers under a 4x4 tower layer.
+    // Layer 1 is the exposed deck top around the tower (upper-layer coverage
+    // = the tower footprint); layer 2 is the exposed tower top; layer 0 is
+    // covered from above (no exposed stTop surface).
+    let deck = square_at(-5.0, -5.0, 5.0, 5.0);
+    let tower = square_at(-2.0, -2.0, 2.0, 2.0);
+    let slice_vec: Vec<SliceIR> = vec![
+        SliceIR {
+            schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
+            global_layer_index: 0,
+            z: 0.2,
+            regions: vec![SlicedRegion {
+                object_id: object_id.to_string(),
+                region_id: 0,
+                polygons: vec![deck.clone()],
+                infill_areas: vec![deck.clone()],
+                ..Default::default()
+            }],
+        },
+        SliceIR {
+            schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
+            global_layer_index: 1,
+            z: 0.4,
+            regions: vec![SlicedRegion {
+                object_id: object_id.to_string(),
+                region_id: 0,
+                polygons: vec![deck.clone()],
+                infill_areas: vec![deck.clone()],
+                ..Default::default()
+            }],
+        },
+        SliceIR {
+            schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
+            global_layer_index: 2,
+            z: 0.6,
+            regions: vec![SlicedRegion {
+                object_id: object_id.to_string(),
+                region_id: 0,
+                polygons: vec![tower.clone()],
+                infill_areas: vec![tower.clone()],
+                ..Default::default()
+            }],
+        },
+    ];
+    bb.commit_slice_ir(Arc::new(slice_vec))
+        .expect("commit_slice_ir");
+    commit_shell_classification_builtin(&mut bb).expect("PrePass::ShellClassification");
+
+    let classified = bb.slice_ir().expect("classified slice_ir");
+
+    // Deck-top layer: exposed top surface keeps the full outer contour and
+    // excludes the upper tower footprint; the Pass-2 shell shadow merged into
+    // `top_solid_fill` must not leak into `top_surface_polygons`.
+    let deck_top = &classified[1].regions[0];
+    assert_eq!(deck_top.top_shell_index, Some(0));
+    assert!(
+        !deck_top.top_surface_polygons.is_empty(),
+        "exposed deck must carry full-width top surface polygons"
+    );
+    let tower_overlap = slicer_core::polygon_ops::intersection_ex(
+        &deck_top.top_surface_polygons,
+        std::slice::from_ref(&tower),
+    );
+    assert!(
+        tower_overlap.is_empty(),
+        "deck top_surface_polygons must exclude the area under the upper \
+         tower, got overlap {tower_overlap:?}"
+    );
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    for poly in &deck_top.top_surface_polygons {
+        for point in &poly.contour.points {
+            let x = slicer_ir::units_to_mm(point.x);
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+        }
+    }
+    assert!(
+        (min_x + 5.0).abs() < 0.01 && (max_x - 5.0).abs() < 0.01,
+        "deck top_surface_polygons must keep the full 10 mm outer contour \
+         (wall footprint included), got x range [{min_x}, {max_x}]"
+    );
+
+    // Tower-top layer: exposed stTop surface is the 4x4 tower footprint.
+    let tower_top = &classified[2].regions[0];
+    assert_eq!(tower_top.top_shell_index, Some(0));
+    assert!(
+        !tower_top.top_surface_polygons.is_empty(),
+        "tower top must carry exposed top surface polygons"
+    );
+    let deck_overlap = slicer_core::polygon_ops::difference_ex(
+        &tower_top.top_surface_polygons,
+        std::slice::from_ref(&tower),
+    );
+    assert!(
+        deck_overlap.is_empty(),
+        "tower top_surface_polygons must stay within the tower footprint"
+    );
+
+    // Covered lower layer: no exposed stTop surface, while the bottom face
+    // carries full-width bottom surface polygons.
+    let covered = &classified[0].regions[0];
+    assert!(
+        covered.top_surface_polygons.is_empty(),
+        "a layer covered by an upper layer must have empty top_surface_polygons"
+    );
+    assert!(
+        !covered.bottom_surface_polygons.is_empty(),
+        "exposed bottom must carry full-width bottom surface polygons"
+    );
+}
+
+#[test]
 fn shell_classification_anchors_bottom_shell_at_first_non_raft_layer() {
     let mesh = cuboid_mesh("cube", 1.4);
     let mut plan = make_plan(7, 0.2, "cube");

@@ -851,7 +851,7 @@ fn typed_modifier_kind_mesh_ir_minor_contract() {
 ///
 /// Asserts that:
 ///   (a) CURRENT_SURFACE_CLASSIFICATION_SCHEMA_VERSION == SemVer { 2, 0, 0 }
-///   (b) CURRENT_SLICE_IR_SCHEMA_VERSION == SemVer { 4, 11, 0 }
+///   (b) CURRENT_SLICE_IR_SCHEMA_VERSION == SemVer { 4, 12, 0 }
 ///   (c) SurfaceClassificationIR::default().schema_version == CURRENT_SURFACE_CLASSIFICATION_SCHEMA_VERSION
 ///   (d) SliceIR::default().schema_version == CURRENT_SLICE_IR_SCHEMA_VERSION
 ///
@@ -897,14 +897,18 @@ fn bridge_detector_schema_versions_are_constant_sourced() {
     //       `SlicedRegion.uncompensated_polygons` carrier for canonical's
     //       `lslices_elfoot_uncompensated` footprint. `#[serde(default)]`
     //       keeps 4.10.0 documents decoding with `None`.
+    //       minor bump to 4.12.0 — additive
+    //       `SlicedRegion.top_surface_polygons` / `bottom_surface_polygons`
+    //       carriers for canonical `stTop` / `stBottom` full-width exposed
+    //       slice surfaces before wall-inset fill partitioning.
     assert_eq!(
         slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
         slicer_ir::SemVer {
             major: 4,
-            minor: 11,
+            minor: 12,
             patch: 0
         },
-        "CURRENT_SLICE_IR_SCHEMA_VERSION must be (4, 11, 0)"
+        "CURRENT_SLICE_IR_SCHEMA_VERSION must be (4, 12, 0)"
     );
 
     // (c)

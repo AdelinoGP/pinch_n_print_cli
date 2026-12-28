@@ -1166,6 +1166,8 @@ fn execute_prepass_slice_single_layer_impl(
             bottom_shell_index: None,
             top_solid_fill: Vec::new(),
             bottom_solid_fill: Vec::new(),
+            top_surface_polygons: Vec::new(),
+            bottom_surface_polygons: Vec::new(),
             is_bridge: false,
             bridge_areas: vec![],
             bridge_orientation_deg: 0.0,

@@ -244,8 +244,14 @@ pub fn commit_shell_classification_builtin(
                 if let Some(fill) = edit.update.top_solid_fill {
                     region.top_solid_fill = fill;
                 }
+                if let Some(surfaces) = edit.update.top_surface_polygons {
+                    region.top_surface_polygons = surfaces;
+                }
                 if let Some(fill) = edit.update.bottom_solid_fill {
                     region.bottom_solid_fill = fill;
+                }
+                if let Some(surfaces) = edit.update.bottom_surface_polygons {
+                    region.bottom_surface_polygons = surfaces;
                 }
                 if let Some(fill) = edit.update.internal_solid_fill {
                     region.internal_solid_fill = fill;
@@ -367,7 +373,9 @@ struct RegionUpdate {
     bottom_shell_index: Option<u8>,
     top_solid_fill: Option<Vec<ExPolygon>>,
     top_solid_seed: Option<Vec<ExPolygon>>,
+    top_surface_polygons: Option<Vec<ExPolygon>>,
     bottom_solid_fill: Option<Vec<ExPolygon>>,
+    bottom_surface_polygons: Option<Vec<ExPolygon>>,
     internal_solid_fill: Option<Vec<ExPolygon>>,
 }
 
@@ -624,13 +632,22 @@ fn compute_region_updates(
                 };
                 update.top_shell_index = Some(0);
                 update.top_solid_seed = Some(new_top.clone());
-                update.top_solid_fill = Some(new_top);
+                update.top_solid_fill = Some(new_top.clone());
+                update.top_surface_polygons = Some(new_top);
                 touched = true;
             }
 
             if !bot_diff.is_empty() {
                 update.bottom_shell_index = Some(0);
+                let bottom_surface = {
+                    let bridge_areas = snapshot[slice_idx]
+                        .find_region(source_key)
+                        .map(|region| region.bridge_areas.as_slice())
+                        .unwrap_or_default();
+                    difference(&bot_diff, bridge_areas)
+                };
                 update.bottom_solid_fill = Some(bot_diff);
+                update.bottom_surface_polygons = Some(bottom_surface);
                 touched = true;
             }
 
