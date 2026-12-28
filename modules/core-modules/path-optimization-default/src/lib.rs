@@ -28,7 +28,9 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
-use slicer_ir::{ConfigValue, ConfigView, ExtrusionRole, RetractMode};
+use slicer_ir::{
+    ConfigValue, ConfigView, ExPolygon, ExtrusionRole, Polygon, RegionKey, RetractMode,
+};
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::layer_collection_builder::LayerCollectionBuilder;
 use slicer_sdk::postpass_builders::{GcodeMoveCmd, GcodeOutputBuilder};
@@ -148,6 +150,93 @@ fn tool_index_of(entity: &OrderedEntityView) -> u32 {
     entity.tool_index
 }
 
+/// Deterministic inclusive segment–segment intersection test in millimetres
+/// (`travel_segment_inside_expolygon` boundary check).
+fn segments_intersect(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
+    const EPS: f64 = 1e-9;
+    let orient = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| -> f64 {
+        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+    };
+    let sign = |value: f64| -> i8 {
+        if value > EPS {
+            1
+        } else if value < -EPS {
+            -1
+        } else {
+            0
+        }
+    };
+    let on_segment = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| -> bool {
+        r.0 >= p.0.min(q.0) - EPS
+            && r.0 <= p.0.max(q.0) + EPS
+            && r.1 >= p.1.min(q.1) - EPS
+            && r.1 <= p.1.max(q.1) + EPS
+    };
+    let o1 = sign(orient(a, b, c));
+    let o2 = sign(orient(a, b, d));
+    let o3 = sign(orient(c, d, a));
+    let o4 = sign(orient(c, d, b));
+    if o1 * o2 < 0 && o3 * o4 < 0 {
+        return true;
+    }
+    (o1 == 0 && on_segment(a, b, c))
+        || (o2 == 0 && on_segment(a, b, d))
+        || (o3 == 0 && on_segment(c, d, a))
+        || (o4 == 0 && on_segment(c, d, b))
+}
+
+/// Full segment containment in one `ExPolygon` (packet orca-feature-gaps_24).
+///
+/// Both endpoints must lie inside the outer contour and outside every hole,
+/// and the travel segment must not intersect any contour or hole boundary
+/// edge. Ring points convert through [`Point2::to_mm`]; point classification
+/// uses [`slicer_ir::point_in_polygon_winding`] / [`slicer_ir::point_in_contour_winding`].
+fn travel_segment_inside_expolygon(
+    start: (f64, f64),
+    end: (f64, f64),
+    expolygon: &ExPolygon,
+) -> bool {
+    if expolygon.contour.points.len() < 3 {
+        return false;
+    }
+    if !slicer_ir::point_in_polygon_winding(expolygon, start.0, start.1, 0.0)
+        || !slicer_ir::point_in_polygon_winding(expolygon, end.0, end.1, 0.0)
+    {
+        return false;
+    }
+    for hole in &expolygon.holes {
+        if hole.points.len() >= 3
+            && (slicer_ir::point_in_contour_winding(hole, start.0, start.1, 0.0)
+                || slicer_ir::point_in_contour_winding(hole, end.0, end.1, 0.0))
+        {
+            return false;
+        }
+    }
+    let hits_ring = |ring: &Polygon| -> bool {
+        let point_count = ring.points.len();
+        if point_count < 2 {
+            return false;
+        }
+        for (index, point) in ring.points.iter().enumerate() {
+            let (ax, ay) = point.to_mm();
+            let (bx, by) = ring.points[(index + 1) % point_count].to_mm();
+            if segments_intersect(
+                start,
+                end,
+                (f64::from(ax), f64::from(ay)),
+                (f64::from(bx), f64::from(by)),
+            ) {
+                return true;
+            }
+        }
+        false
+    };
+    if hits_ring(&expolygon.contour) {
+        return false;
+    }
+    !expolygon.holes.iter().any(hits_ring)
+}
+
 /// Tool change record emitted at a tool-index boundary during path optimization.
 #[derive(Debug, Clone, Copy)]
 struct ToolChangeRecord {
@@ -168,6 +257,12 @@ pub struct PathOptimizationDefault {
     retraction_speed: f32,
     z_hop: f32,
     retract_mode: RetractMode,
+    /// Canonical `reduce_infill_retraction` (`GCode::needs_retraction` in
+    /// `GCode.cpp`): skip internal-travel retraction when the travel segment
+    /// lies fully inside the destination region's sparse-infill area.
+    reduce_infill_retraction: bool,
+    /// Canonical `sparse_infill_density` percent magnitude (default 20).
+    sparse_infill_density: f32,
 }
 
 impl Default for PathOptimizationDefault {
@@ -178,6 +273,8 @@ impl Default for PathOptimizationDefault {
             retraction_speed: DEFAULT_RETRACTION_SPEED,
             z_hop: DEFAULT_Z_HOP,
             retract_mode: RetractMode::default(),
+            reduce_infill_retraction: false,
+            sparse_infill_density: 20.0,
         }
     }
 }
@@ -309,6 +406,106 @@ impl PathOptimizationDefault {
 
         (final_permutation, tool_change_records)
     }
+
+    /// Canonical `GCode::needs_retraction` (`GCode.cpp`) suppression predicate:
+    /// skip the retract/unretract/Z-hop pair iff
+    /// `!is_perimeter(role) && reduce_infill_retraction && sparse_infill_density > 0
+    ///  && travel_inside_internal_regions(...)`.
+    ///
+    /// The port reads the destination region's `sparse_infill_area()` and
+    /// additionally requires an exact `RegionKey` match between the two
+    /// consecutive entities.
+    #[allow(clippy::too_many_arguments)]
+    fn should_suppress_retraction(
+        &self,
+        start: (f64, f64),
+        end: (f64, f64),
+        previous_key: &RegionKey,
+        destination_key: &RegionKey,
+        destination_role: &ExtrusionRole,
+        regions: &[PerimeterRegionView],
+    ) -> bool {
+        if !self.reduce_infill_retraction || self.sparse_infill_density <= 0.0 {
+            return false;
+        }
+        if previous_key != destination_key {
+            return false;
+        }
+        if matches!(
+            destination_role,
+            ExtrusionRole::OuterWall | ExtrusionRole::InnerWall | ExtrusionRole::ThinWall
+        ) {
+            return false;
+        }
+        let Some(destination_region) = regions.iter().find(|region| {
+            region.object_id() == &destination_key.object_id
+                && *region.region_id() == destination_key.region_id
+                && region.variant_chain() == destination_key.variant_chain.as_slice()
+        }) else {
+            return false;
+        };
+        destination_region
+            .sparse_infill_area()
+            .iter()
+            .any(|area| travel_segment_inside_expolygon(start, end, area))
+    }
+
+    /// Emit the configured travel retract sequence for one consecutive
+    /// ordered-entity transition unless `reduce_infill_retraction` suppresses
+    /// it. Order: Retract → ZHop (when configured) → travel Move → Unretract.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_travel_transition(
+        &self,
+        start: (f64, f64),
+        end: (f64, f64),
+        previous_key: &RegionKey,
+        destination_key: &RegionKey,
+        destination_role: &ExtrusionRole,
+        regions: &[PerimeterRegionView],
+        output: &mut GcodeOutputBuilder,
+    ) -> Result<(), ModuleError> {
+        if self.should_suppress_retraction(
+            start,
+            end,
+            previous_key,
+            destination_key,
+            destination_role,
+            regions,
+        ) {
+            return Ok(());
+        }
+        output
+            .push_retract(
+                self.retraction_length,
+                self.retraction_speed,
+                self.retract_mode,
+            )
+            .map_err(|e| ModuleError::fatal(2, e))?;
+        // ZHop before the travel move (OrcaSlicer canonical: lift, then move).
+        if self.z_hop > 0.0 {
+            output
+                .push_z_hop(0, self.z_hop)
+                .map_err(|e| ModuleError::fatal(3, e))?;
+        }
+        output
+            .push_move(GcodeMoveCmd::new(
+                Some(end.0 as f32),
+                Some(end.1 as f32),
+                None,
+                None,
+                None,
+                ExtrusionRole::Custom("travel".to_string()),
+            ))
+            .map_err(|e| ModuleError::fatal(4, e))?;
+        output
+            .push_unretract(
+                self.retraction_length,
+                self.retraction_speed,
+                self.retract_mode,
+            )
+            .map_err(|e| ModuleError::fatal(5, e))?;
+        Ok(())
+    }
 }
 
 #[slicer_module]
@@ -346,12 +543,22 @@ impl LayerModule for PathOptimizationDefault {
             },
             _ => RetractMode::default(),
         };
+        let reduce_infill_retraction = config.get_bool("reduce_infill_retraction").unwrap_or(false);
+        let sparse_infill_density = match config.get("sparse_infill_density") {
+            Some(ConfigValue::Float(value)) => *value as f32,
+            Some(ConfigValue::Int(value)) => *value as f32,
+            Some(ConfigValue::Percent(value)) => *value as f32,
+            Some(ConfigValue::FloatOrPercent { value, .. }) => *value as f32,
+            _ => 20.0,
+        };
         Ok(Self {
             emit_layer_markers,
             retraction_length,
             retraction_speed,
             z_hop,
             retract_mode,
+            reduce_infill_retraction,
+            sparse_infill_density,
         })
     }
 
@@ -364,18 +571,17 @@ impl LayerModule for PathOptimizationDefault {
         _config: &ConfigView,
     ) -> Result<(), ModuleError> {
         let snapshot = collection.get_ordered_entities();
-        if !snapshot.is_empty() {
+        let pending_order = if snapshot.is_empty() {
+            None
+        } else {
             let (items, tool_changes) = self.group_then_nearest_neighbor(snapshot);
-            collection
-                .set_entity_order(items)
-                .map_err(|e| ModuleError::fatal(6, e))?;
-
             for record in tool_changes {
                 output
                     .push_tool_change(record.after_entity_index, record.from_tool, record.to_tool)
                     .map_err(|e| ModuleError::fatal(7, e))?;
             }
-        }
+            Some(items)
+        };
 
         if self.emit_layer_markers {
             let region_count = regions.len();
@@ -415,59 +621,81 @@ impl LayerModule for PathOptimizationDefault {
                 .map_err(|e| ModuleError::fatal(9, e))?;
         }
 
-        // Emit inter-region travel retract decisions (external travel).
-        // Each gap between consecutive PerimeterRegionView instances is an external
-        // travel: the path crosses outside the current region boundary.
-        // Intra-region gaps between wall loops are internal and are suppressed.
-        for i in 0..regions.len().saturating_sub(1) {
-            let from_region = &regions[i];
-            let to_region = &regions[i + 1];
-
-            let from_pt = from_region
-                .wall_loops()
-                .last()
-                .and_then(|w| w.path.points.last())
-                .cloned();
-            let to_pt = to_region
-                .wall_loops()
-                .first()
-                .and_then(|w| w.path.points.first())
-                .cloned();
-
-            if let (Some(_from), Some(to)) = (from_pt, to_pt) {
-                output
-                    .push_retract(
-                        self.retraction_length,
-                        self.retraction_speed,
-                        self.retract_mode,
-                    )
-                    .map_err(|e| ModuleError::fatal(2, e))?;
-                // ZHop before the travel move (OrcaSlicer canonical: lift, then move).
-                // The entity index is normalized to the global anchor by the host dispatch
-                // so that ZHop, Retract, and TravelMove all land at the same entity position.
-                if self.z_hop > 0.0 {
-                    output
-                        .push_z_hop(0, self.z_hop)
-                        .map_err(|e| ModuleError::fatal(3, e))?;
-                }
-                output
-                    .push_move(GcodeMoveCmd::new(
-                        Some(to.x),
-                        Some(to.y),
-                        None,
-                        None,
-                        None,
-                        ExtrusionRole::Custom("travel".to_string()),
-                    ))
-                    .map_err(|e| ModuleError::fatal(4, e))?;
-                output
-                    .push_unretract(
-                        self.retraction_length,
-                        self.retraction_speed,
-                        self.retract_mode,
-                    )
-                    .map_err(|e| ModuleError::fatal(5, e))?;
+        // Ordered-entity travel retract decisions (packet orca-feature-gaps_24,
+        // canonical `GCode::needs_retraction` in `GCode.cpp`). Evaluate each
+        // consecutive ordered-entity transition (`end_point` → `start_point`)
+        // against the destination region's `sparse_infill_area()`. When no
+        // ordered-entity snapshot is staged (legacy unit fixtures), the
+        // regions' wall loops stand in as the ordered entity sequence.
+        if !snapshot.is_empty() {
+            for pair in snapshot.windows(2) {
+                let previous = &pair[0];
+                let destination = &pair[1];
+                self.emit_travel_transition(
+                    (
+                        f64::from(previous.end_point.x),
+                        f64::from(previous.end_point.y),
+                    ),
+                    (
+                        f64::from(destination.start_point.x),
+                        f64::from(destination.start_point.y),
+                    ),
+                    &previous.region_key,
+                    &destination.region_key,
+                    &destination.role,
+                    regions,
+                    output,
+                )?;
             }
+        } else {
+            struct PseudoEntity {
+                start: (f64, f64),
+                end: (f64, f64),
+                role: ExtrusionRole,
+                region_key: RegionKey,
+            }
+            let mut pseudo_entities: Vec<PseudoEntity> = Vec::new();
+            for region in regions {
+                let key = RegionKey {
+                    global_layer_index: layer_index,
+                    object_id: region.object_id().clone(),
+                    region_id: *region.region_id(),
+                    variant_chain: region.variant_chain().to_vec(),
+                };
+                for wall_loop in region.wall_loops() {
+                    let Some(first) = wall_loop.path.points.first() else {
+                        continue;
+                    };
+                    let Some(last) = wall_loop.path.points.last() else {
+                        continue;
+                    };
+                    pseudo_entities.push(PseudoEntity {
+                        start: (f64::from(first.x), f64::from(first.y)),
+                        end: (f64::from(last.x), f64::from(last.y)),
+                        role: wall_loop.path.role.clone(),
+                        region_key: key.clone(),
+                    });
+                }
+            }
+            for pair in pseudo_entities.windows(2) {
+                let previous = &pair[0];
+                let destination = &pair[1];
+                self.emit_travel_transition(
+                    previous.end,
+                    destination.start,
+                    &previous.region_key,
+                    &destination.region_key,
+                    &destination.role,
+                    regions,
+                    output,
+                )?;
+            }
+        }
+
+        if let Some(items) = pending_order {
+            collection
+                .set_entity_order(items)
+                .map_err(|e| ModuleError::fatal(6, e))?;
         }
 
         Ok(())

@@ -761,6 +761,38 @@ impl ResolvedConfig {
         self.extension_bool("emit_machine_limits_to_gcode", true)
     }
 
+    /// Whether the emitter should bracket object runs with firmware
+    /// object-exclusion commands (`exclude_object`, canonical `coBool` default
+    /// `false`, `PrintConfigDef::init_fff_params` in `PrintConfig.cpp`).
+    /// Host-runtime carrier: read from `extensions`; absent reads as the
+    /// canonical default.
+    pub fn exclude_object(&self) -> Result<bool, String> {
+        self.extension_bool("exclude_object", false)
+    }
+
+    /// Whether the emitter should bracket object runs with
+    /// `; OBJECT_START id=...` / `; OBJECT_END id=...` comments
+    /// (`gcode_label_objects`, canonical `coBool` default `true`,
+    /// `PrintConfigDef::init_fff_params` in `PrintConfig.cpp`).
+    pub fn gcode_label_objects(&self) -> Result<bool, String> {
+        self.extension_bool("gcode_label_objects", true)
+    }
+
+    /// Whether the emitter should add per-entity verbose extrusion
+    /// diagnostics (`gcode_comments`, canonical `coBool` default `false`,
+    /// `PrintConfigDef::init_fff_params` in `PrintConfig.cpp`).
+    pub fn gcode_comments(&self) -> Result<bool, String> {
+        self.extension_bool("gcode_comments", false)
+    }
+
+    /// Whether `ThumbnailAwareSerializer::serialize_gcode` should omit the
+    /// `; CONFIG_BLOCK_START .. ; CONFIG_BLOCK_END` block
+    /// (`gcode_skip_config_block`, canonical `coBool` default `false`,
+    /// `GCode::_do_export` in `GCode.cpp`).
+    pub fn gcode_skip_config_block(&self) -> Result<bool, String> {
+        self.extension_bool("gcode_skip_config_block", false)
+    }
+
     /// Power-loss recovery mode (`enable_power_loss_recovery`, canonical
     /// `coEnum` default `printer_configuration`). Legacy `"1"`/`"true"`
     /// normalize to [`PowerLossRecoveryMode::Enable`] and `"0"`/`"false"` to
@@ -4510,6 +4542,50 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         selector: false,
         denied_scopes: EXTRUDER_CAPABLE_SCOPES,
         vector_scope: VectorScope::Extruder,
+    },
+    // Packet orca-feature-gaps_24: G-code output modes. Canonical
+    // `PrintConfig.cpp` `PrintConfigDef::init_fff_params` declarations, read
+    // by `DefaultGCodeEmitter` and `ThumbnailAwareSerializer` through the
+    // extension accessors (frozen `RegionMapIR` layout).
+    HostRuntimeKey {
+        key: "exclude_object",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "gcode_label_objects",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("true"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "gcode_comments",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "gcode_skip_config_block",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
 ];
 

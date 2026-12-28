@@ -947,6 +947,99 @@ fn host_consumed_keys_survive_the_drop() {
     }
 }
 
+// ── Packet orca-feature-gaps_24: G-code output mode host keys ──────────────
+
+/// AC-N1: the four G-code output-mode host-runtime keys are declared in the
+/// live registry, reject non-bool values at validation
+/// (`assemble_registry` → `resolve_scope_stack` → `validate_extension`) with a
+/// typed `TypeMismatch` naming the key, and seed their canonical defaults.
+///
+/// Canonical CLI bool spellings (`"true"`, `"yes"`, `"on"`, `"1"`, ...) are
+/// accepted across the registry by `cli_bool_spelling` (pinned by packet 35 /
+/// packet 66), so the rejecting fixture uses `"maybe"` — not a canonical bool
+/// spelling — while still naming the key. A wrong non-string variant is also
+/// rejected.
+#[test]
+fn gcode_output_modes_reject_invalid_bools() {
+    let registry = real_registry();
+    let keys = [
+        "exclude_object",
+        "gcode_label_objects",
+        "gcode_comments",
+        "gcode_skip_config_block",
+    ];
+    for key in keys {
+        let entry = registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("fixture assumption: {key} is a registered host key"));
+        assert_eq!(entry.field_type, "bool", "{key} must be declared bool");
+
+        for invalid in [
+            ConfigValue::String("maybe".to_owned()),
+            ConfigValue::Float(1.0),
+        ] {
+            let error = resolve_scope_stack(
+                &registry,
+                &scoped([(ConfigScope::Global, delta([(key, invalid.clone())]))]),
+                &ResolutionTarget::default(),
+                &expansion(),
+            )
+            .expect_err("a non-bool value must reject at validation");
+            match error {
+                ResolutionError::Application(ConfigResolutionError::TypeMismatch {
+                    key: got_key,
+                    expected,
+                    actual,
+                }) => {
+                    assert_eq!(got_key, key, "error must name the offending key");
+                    assert_eq!(expected, "Bool", "{key} expected type");
+                    assert_eq!(
+                        actual,
+                        match invalid {
+                            ConfigValue::String(_) => "String",
+                            ConfigValue::Float(_) => "Float",
+                            _ => unreachable!("fixture only supplies two invalid shapes"),
+                        },
+                        "{key} actual type"
+                    );
+                }
+                other => panic!("expected Application(TypeMismatch), got {other:?}"),
+            }
+        }
+    }
+
+    // Canonical defaults seed through the same assemble → resolve → validate
+    // path (no authored values anywhere).
+    let resolved = resolve_scope_stack(
+        &registry,
+        &ScopedConfig::default(),
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect("an empty scope stack must resolve the live registry defaults");
+    for (key, expected) in [
+        ("exclude_object", false),
+        ("gcode_label_objects", true),
+        ("gcode_comments", false),
+        ("gcode_skip_config_block", false),
+    ] {
+        assert_eq!(
+            resolved.extensions.get(key),
+            Some(&ConfigValue::Bool(expected)),
+            "{key} canonical default in extensions"
+        );
+        assert_eq!(
+            resolved.to_config_map().get(key),
+            Some(&ConfigValue::Bool(expected)),
+            "{key} canonical default in the effective config map"
+        );
+    }
+    assert_eq!(resolved.exclude_object(), Ok(false));
+    assert_eq!(resolved.gcode_label_objects(), Ok(true));
+    assert_eq!(resolved.gcode_comments(), Ok(false));
+    assert_eq!(resolved.gcode_skip_config_block(), Ok(false));
+}
+
 /// Regression: the serialization-only `flat_bridge_closing_join` carrier must not
 /// reappear in `CONFIG_BLOCK`.
 ///

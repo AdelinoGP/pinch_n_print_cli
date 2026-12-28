@@ -248,6 +248,15 @@ fn extract_layer_z_sequence(gcode: &str) -> Vec<f32> {
         if !(line.starts_with("G0") || line.starts_with("G1")) {
             continue;
         }
+        // Pure-Z moves are z-hop lifts/lowering within a layer (canonical
+        // `GCode::needs_retraction` z_hop); they are not layer Z transitions.
+        // Only XY-carrying moves contribute to the layer Z sequence.
+        let has_xy = line
+            .split_whitespace()
+            .any(|tok| tok.starts_with('X') || tok.starts_with('Y'));
+        if !has_xy {
+            continue;
+        }
         for tok in line.split_whitespace() {
             if let Some(rest) = tok.strip_prefix('Z') {
                 if let Ok(z) = rest.parse::<f32>() {
@@ -725,6 +734,66 @@ fn wedge_per_region_config_delivery_structural_canary() {
         wall_count.saturating_sub(1) * outer,
         "wall structure drift: {outer} outer loops should carry {wall_count} walls \
          ({wall_count} - 1 inner) each, got {inner}"
+    );
+}
+
+/// AC-8 / AC-N2 (packet orca-feature-gaps_24): the four host-runtime output
+/// mode keys and the path-optimization module key are registry-declared,
+/// `reduce_infill_retraction` is gone from `ORCA_CONFIG_PADDING`, no padding
+/// row shadows a registry key, and the retired `support_object_skip_flush` /
+/// `filename_format` keys stay undeclared.
+#[test]
+fn gcode_output_modes_padding_and_retired_keys_contract() {
+    let modules = load_modules_from_roots(std::slice::from_ref(&core_modules_dir()))
+        .unwrap_or_else(|error| panic!("load core module schemas failed: {error:?}"))
+        .modules;
+    let declarations: Vec<ModuleDeclaration> = modules
+        .iter()
+        .map(|module| ModuleDeclaration {
+            module_id: module.id().to_owned(),
+            schema: module.config_schema().clone(),
+            claim_exclusive_group: None,
+        })
+        .collect();
+    let registry: ConfigSchemaRegistry =
+        assemble_registry(&declarations, &HostChannels::from_live())
+            .unwrap_or_else(|error| panic!("assemble registry from live schemas failed: {error}"))
+            .registry;
+
+    for key in [
+        "exclude_object",
+        "gcode_label_objects",
+        "gcode_comments",
+        "gcode_skip_config_block",
+        "reduce_infill_retraction",
+    ] {
+        assert!(
+            registry.entry(key).is_some(),
+            "packet 24 key {key} must be registry-declared"
+        );
+    }
+    for key in ["support_object_skip_flush", "filename_format"] {
+        assert!(
+            registry.entry(key).is_none(),
+            "AC-N2: {key} must remain undeclared (ticket 203 / host-export queue)"
+        );
+    }
+
+    let padding = slicer_gcode::config_block_padding_rows();
+    assert!(
+        !padding
+            .iter()
+            .any(|(key, _)| *key == "reduce_infill_retraction"),
+        "the reduce_infill_retraction padding twin must be deleted"
+    );
+    let shadowing: Vec<&str> = padding
+        .iter()
+        .map(|(key, _)| *key)
+        .filter(|key| registry.entry(key).is_some())
+        .collect();
+    assert!(
+        shadowing.is_empty(),
+        "ORCA_CONFIG_PADDING rows must not name a registry key; shadowing rows: {shadowing:?}"
     );
 }
 

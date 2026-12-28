@@ -438,9 +438,11 @@ is the authoritative catalog of their defaults and ranges.
 | `wipe_speed` | float | `96.0` | >= 0.0 | — | `part-cooling` |
 | `wipe_tower_max_purge_speed` | float | `90.0` | >= 0.0 | — | `part-cooling` |
 | `path_optimization_emit_layer_markers` | bool | `true` | — | — | `path-optimization-default` |
+| `reduce_infill_retraction` | bool | `false` | — | — | `path-optimization-default` |
 | `retract_mode` | enum | `"gcode"` | — (values: gcode|firmware) | — | `path-optimization-default` |
 | `retraction_length` | float | `0.8` | — | — | `path-optimization-default` |
 | `retraction_speed` | float | `30.0` | — | — | `path-optimization-default` |
+| `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `path-optimization-default` |
 | `z_hop` | float | `0.4` | [0.0, 5.0] | — | `path-optimization-default` |
 | `raft_contact_distance` | float | `0.1` | >= 0.0 | — | `raft-default` |
 | `raft_expansion` | float | `1.5` | >= 0.0 | — | `raft-default` |
@@ -847,6 +849,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `enable_power_loss_recovery` | string | `"printer_configuration"` | — (canonical coEnum printer_configuration | enable | disable, default printer_configuration; legacy 1/true/0/false accepted; Marlin2 emits M413 S1 at layer 2 and M413 S0 at end when enabled) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `eng_plate_temp` | int | `45` | — (canonical coInts Engineering Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `eng_plate_temp_initial_layer` | int | `45` | — (canonical coInts Engineering Plate initial-layer temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `exclude_object` | bool | `false` | — (canonical coBool, default false; emit flavor-specific firmware object-exclusion markers (Klipper EXCLUDE_OBJECT_*, Marlin/Marlin2/RepRapFirmware M486, none for Repetier) around object runs/instances) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `extruder_clearance_height_to_lid` | float | `120.0` | — (canonical coFloat `extruder_clearance_height_to_lid`, default 120 mm, min 0; vertical limit when no later instance overlaps in Y) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `extruder_clearance_height_to_rod` | float | `40.0` | — (canonical coFloat `extruder_clearance_height_to_rod`, default 40 mm, min 0; vertical limit when a later instance overlaps in Y) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `extruder_clearance_radius` | float | `40.0` | — (canonical coFloat `extruder_clearance_radius`, default 40 mm, min 0; per-hull inflation radius) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -856,6 +859,9 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `first_layer_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; gated by set_other_flow_ratios, layer 0 except Brim and Skirt, includes WipeTower) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `gap_fill_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; gated by set_other_flow_ratios, GapFill) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `gcode_add_line_number` | bool | `false` | — (prefix every exported G-code line with N<line> (canonical PostProcessor.cpp::gcode_add_line_number); false = byte-identical output (wayfinder ticket 91 / P84)) | — | `run.rs::DEFAULT_GCODE_ADD_LINE_NUMBER` |
+| `gcode_comments` | bool | `false` | — (canonical coBool, default false; opt-in per-entity ; filament: tool=<n> role=<label> diagnostics before each extrusion entity's first extruding move) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `gcode_label_objects` | bool | `true` | — (canonical coBool, default true; emit independent ; OBJECT_START id=... / ; OBJECT_END id=... comments around object runs/instances) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `gcode_skip_config_block` | bool | `false` | — (canonical coBool, default false; suppress the whole ; CONFIG_BLOCK_START .. ; CONFIG_BLOCK_END appendix in ThumbnailAwareSerializer) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `hot_plate_temp` | int | `45` | — (canonical coInts High Temp Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `hot_plate_temp_initial_layer` | int | `45` | — (canonical coInts High Temp Plate initial-layer temp, default 45, range 0 to 300 (port sets min 0; canonical omits def->min); VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `idle_temperature` | int | `0` | 0 to 1500 (canonical coInts, default 0, range [0, 1500]; per-filament absolute standby temperature, 0 disables the absolute branch; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
