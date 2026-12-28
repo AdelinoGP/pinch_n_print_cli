@@ -6,6 +6,7 @@
 //! no dependency on `wasmtime`, the WIT host, the scheduler, or the runtime
 //! blackboard — the seam confirmed in Step 1.
 
+mod arc_fitter;
 pub mod compat;
 pub mod emit;
 pub mod error;

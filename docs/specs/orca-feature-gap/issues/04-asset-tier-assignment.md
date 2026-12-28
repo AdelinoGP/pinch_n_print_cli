@@ -127,7 +127,7 @@ source-missing `*_filament_id` siblings − ticket 89's preset-management
 | Quality / Line width | B | support-planner | `support_line_width` in Flow.cpp / TreeSupport.cpp (support flow) |
 | Quality / Overhangs | B | `com.core.conical-overhang` (`PrePass::SliceTransform`) | canonical `PrintObjectSlice.cpp::apply_conical_overhang` |
 | Quality / Bridging | B (split) | pattern keys (2) → infill modules; bridge-over-infill (3) → host prepass qualification + InfillPostProcess construction seam; bridge-angle + flow (2) → perimeters/emitter; perimeter (1) → classic/arachne | canonical `Fill.cpp::Layer::make_fills`, `PrintObject.cpp::bridge_over_infill`, `GCode::_extrude`, `PerimeterGenerator::process_no_bridge`, `LayerRegion.cpp` |
-| Quality / Precision | C/B | new modules: elefant-foot (2), polyhole (3), contour-compensation (2); `enable_arc_fitting` → emitter; `precise_z_height` → layer-planner; `resolution` → emitter/generation-time (re-adjudicated in ticket 105) | canonical `PrintObject::slice` transforms; arc fitting is G2/G3 emission; z-height is layer-z generation |
+| Quality / Precision | C/B | new modules: elefant-foot (2), polyhole (3), contour-compensation (2); `enable_arc_fitting` → emitter (`crates/slicer-gcode`) + both perimeter modules (`classic-perimeters`, `arachne-perimeters`); `precise_z_height` → layer-planner; `resolution` → **dissolved (already live)** in `ResolvedConfig`/`slicer-sdk::contour_resolution`/both perimeter modules (re-adjudicated in ticket 105) | canonical `PrintObject::slice` transforms; arc fitting is G2/G3 emission plus the `0.2 × resolution` perimeter simplification tightening; z-height is layer-z generation |
 | Others / Fuzzy Skin | A | fuzzy-skin | canonical `Feature/FuzzySkin/FuzzySkin.cpp::apply_fuzzy_skin` |
 | Others / Brim, Skirt | A | skirt-brim | canonical `Brim.cpp::make_brim`, `Print.cpp::_make_skirt`, `GCode.cpp::generate_skirt` |
 | Cooling / Notes | A/B | part-cooling (17) + tool-ordering (1) + layer-planner (1) | canonical CoolingBuffer.cpp / GCode.cpp emission-time cooling; `max_layer_height` in ToolOrdering.cpp; `min_layer_height` in Slicing.cpp |
@@ -534,12 +534,12 @@ findings (the one flagged row was a stale-asset artifact).
 ### Quality / Precision
 | `elefant_foot_compensation` | C | `com.core.slice-compensation` (`PrePass::SliceTransform`) |
 | `elefant_foot_compensation_layers` | C | `com.core.slice-compensation` (`PrePass::SliceTransform`) |
-| `enable_arc_fitting` | B | crates/slicer-gcode (G2/G3 emission) |
+| `enable_arc_fitting` | B | crates/slicer-gcode (G2/G3 emission) + `classic-perimeters` + `arachne-perimeters` (`0.2 × resolution` contour tightening) |
 | `hole_to_polyhole` | C | `com.core.polyhole` (`PrePass::SliceTransform`) |
 | `hole_to_polyhole_threshold` | C | `com.core.polyhole` (`PrePass::SliceTransform`) |
 | `hole_to_polyhole_twisted` | C | `com.core.polyhole` (`PrePass::SliceTransform`) |
 | `precise_z_height` | B | layer-planner (Slicing.cpp generate_object_layers) — **blocked, unimplemented** by ticket 77: live coBool (default false, per-object) whose last-5-layer redistribution clamps every adjusted height to the min/max envelope the port lacks (no ticket-27 hazard — `layer-planner-default`'s `generate_object_layers` is the direct analog); user ruling (grilled 2026-09-09) waits for the real envelope rather than a substitute clamp; re-filed as ticket 145, blocked on 141 + 144 |
-| `resolution` | B | crates/slicer-gcode / generation-time simplify — re-adjudicated in ticket 105 (canonical `PerimeterGenerator.cpp` `ex.simplify_p`, `Brim.cpp`, `Fill.cpp`, `GCodeWriter.cpp` arc density; the host's emit-time per-role `gcode_resolution` is not the same decision point) |
+| `resolution` | B | **dissolved (already live)** — `ResolvedConfig::resolution()`, `RESOLUTION_FLOOR_MM`, `slicer-sdk::contour_resolution::tolerance_units`, consumed by both perimeter modules; `gcode_resolution` / `infill_resolution` / `support_resolution` stay as PnP-specific emit-time per-role tolerances (ticket 105) |
 | `xy_contour_compensation` | C | `com.core.slice-compensation` (`PrePass::SliceTransform`) |
 | `xy_hole_compensation` | C | `com.core.slice-compensation` (`PrePass::SliceTransform`) |
 

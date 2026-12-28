@@ -98,6 +98,7 @@ bottom_surface_filament_id = { default = 0, owner = "resolved_config.rs::HOST_RU
 inner_wall_filament_id    = { default = 0, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt, 1-based tool for inner-wall roles; 0 = inherit (wayfinder ticket 46 / P39)" }
 outer_wall_filament_id    = { default = 0, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt, 1-based tool for outer-wall roles; 0 = inherit (wayfinder ticket 46 / P39)" }
 nozzle_temperature_range_high = { default = 240, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts, first entry scalar-subset; fallback for a zero filament_flush_temp" }
+enable_arc_fitting        = { default = false, type = "bool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coBool, default false; enables G2/G3 arc fitting in the G-code emitter and the 0.2 x resolution contour tightening in classic/arachne perimeters" }
 
 # Packet 57: sequential-print clearance validation. `print_sequence` gates the
 # pre-slice validator; the four hardware keys feed its horizontal and vertical

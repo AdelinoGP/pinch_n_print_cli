@@ -1084,6 +1084,105 @@ fn config_block_omits_the_serialization_only_carrier() {
     }
 }
 
+// ── Packet orca-feature-gaps_30: enable_arc_fitting validation ─────────────
+
+/// AC-N1: `enable_arc_fitting` is declared `bool` in the live registry and
+/// rejects non-bool values through `assemble_registry` → `resolve_scope_stack`
+/// → `validate_extension`, naming the key. Its canonical default is `false`,
+/// seeded as a bool extension and exposed through `ResolvedConfig::enable_arc_fitting`.
+///
+/// Reconciles the AC's literal `"yes"` fixture with the registry-wide CLI
+/// bool spelling policy (`cli_bool_spelling` accepts `"yes"` for every bool
+/// key; see the packet 35 / packet 66 / packet 24 precedents). Non-canonical
+/// strings and wrong typed variants are rejected; strict ingestion rejects
+/// `"yes"` as well.
+#[test]
+fn enable_arc_fitting_rejects_non_bool() {
+    let registry = live_host_registry();
+    let entry = registry
+        .entry("enable_arc_fitting")
+        .expect("enable_arc_fitting must be a registered host key");
+    assert_eq!(entry.field_type, "bool", "enable_arc_fitting must be bool");
+
+    for invalid in [
+        ConfigValue::String("maybe".to_owned()),
+        ConfigValue::Float(1.0),
+    ] {
+        let error = resolve_scope_stack(
+            &registry,
+            &scoped([(
+                ConfigScope::Global,
+                delta([("enable_arc_fitting", invalid.clone())]),
+            )]),
+            &ResolutionTarget::default(),
+            &expansion(),
+        )
+        .expect_err("a non-bool value must reject at validation");
+        match error {
+            ResolutionError::Application(ConfigResolutionError::TypeMismatch {
+                key,
+                expected,
+                actual,
+            }) => {
+                assert_eq!(
+                    key, "enable_arc_fitting",
+                    "error must name the offending key"
+                );
+                assert_eq!(expected, "Bool");
+                assert_eq!(
+                    actual,
+                    match invalid {
+                        ConfigValue::String(_) => "String",
+                        ConfigValue::Float(_) => "Float",
+                        _ => unreachable!("fixture supplies two invalid shapes"),
+                    }
+                );
+            }
+            other => panic!("expected Application(TypeMismatch), got {other:?}"),
+        }
+    }
+
+    // Strict ingestion rejects `"yes"` as a bool value; its acceptance through
+    // tolerant validation is the registry-wide CLI spelling policy.
+    let mut ingestor = ConfigIngestor::new(&registry);
+    let ingest = ingestor.ingest_flat(&HashMap::from([(
+        "enable_arc_fitting".to_owned(),
+        ConfigValue::String("yes".to_owned()),
+    )]));
+    assert!(
+        ingest.is_err(),
+        "strict ingestion must reject the untyped `yes` string"
+    );
+
+    // Canonical default seeds as Bool(false).
+    let resolved = resolve_scope_stack(
+        &registry,
+        &ScopedConfig::default(),
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect("empty stack must resolve live defaults");
+    assert_eq!(
+        resolved.extensions.get("enable_arc_fitting"),
+        Some(&ConfigValue::Bool(false)),
+        "enable_arc_fitting default must seed as Bool(false)"
+    );
+    assert!(!resolved.enable_arc_fitting());
+
+    // Explicit true resolves and reaches the accessor.
+    let enabled = resolve_scope_stack(
+        &registry,
+        &scoped([(
+            ConfigScope::Global,
+            delta([("enable_arc_fitting", ConfigValue::Bool(true))]),
+        )]),
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect("explicit bool true must resolve");
+    assert!(enabled.enable_arc_fitting());
+}
+
 // ── Ticket 128 ───────────────────────────────────────────────────────────────
 
 /// Percent keys enforce `max` as well as `min`: a `200%` value against a

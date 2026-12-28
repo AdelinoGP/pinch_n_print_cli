@@ -179,7 +179,6 @@ pub const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     ("interface_shells", "0"),
     ("seam_slope_type", "none"),
     ("fuzzy_skin_mode", "displacement"),
-    ("enable_arc_fitting", "0"),
     ("is_infill_first", "0"),
     ("top_surface_density", "100%"),
     ("precise_z_height", "0"),
