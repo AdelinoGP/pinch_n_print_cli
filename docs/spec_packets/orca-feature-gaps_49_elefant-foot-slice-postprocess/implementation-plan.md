@@ -29,15 +29,15 @@ Paste command, versions, models, and port-vs-Orca table into closure record; fil
 
 ## Step 0: Preflight
 
-- [ ] Confirm the exact 4 padding twins in `crates/slicer-gcode/src/serialize.rs` (`xy_hole_compensation`, `xy_contour_compensation`, `elefant_foot_compensation`, `elefant_foot_compensation_layers`).
-- [ ] Confirm exact config-view key names for raft layers (`support_raft_layers` vs `raft_layers`), `slice_closing_radius`, and `outer_wall_line_width`.
-- [ ] Check whether `MeshObjectView.paint_layers` already exposes both MM-painted and fuzzy-skin-painted flags for canonical's XY suppression check (file Rule 9 follow-up ticket if not).
-- [ ] Check `slicer_core::polygon_ops::offset` sign convention for clockwise holes inside `ExPolygon` before writing `_shrink_contour_holes`.
-- [ ] Re-derive `max(DEV-*)` in `docs/DEVIATION_LOG.md`.
+- [x] Confirm the exact 4 padding twins in `crates/slicer-gcode/src/serialize.rs` (`xy_hole_compensation`, `xy_contour_compensation`, `elefant_foot_compensation`, `elefant_foot_compensation_layers`).
+- [x] Confirm exact config-view key names for raft layers (`support_raft_layers` vs `raft_layers`), `slice_closing_radius`, and `outer_wall_line_width`.
+- [x] Check whether `MeshObjectView.paint_layers` already exposes both MM-painted and fuzzy-skin-painted flags for canonical's XY suppression check (file Rule 9 follow-up ticket if not).
+- [x] Check `slicer_core::polygon_ops::offset` sign convention for clockwise holes inside `ExPolygon` before writing `_shrink_contour_holes`.
+- [x] Re-derive `max(DEV-*)` in `docs/DEVIATION_LOG.md`.
 
 ## Step 1: Ensure `slice-postprocess-view.region-config` exists
 
-- [ ] Reuse `_43` D1's `slice-postprocess-view.region-config` if already landed; otherwise implement `_43` Step 1 once here.
+- [x] Reuse `_43` D1's `slice-postprocess-view.region-config` if already landed; otherwise implement `_43` Step 1 once here.
 
 ## Step 2: Ungated pure kernels
 
@@ -49,10 +49,10 @@ Files:
 - `crates/slicer-core/tests/algo_xy_size_compensation_tdd.rs` (ungated)
 
 Tasks:
-- [ ] Port `elephant_foot_compensation` using `slicer_ir::UNITS_PER_MM` / `mm_to_units()` and `slicer_core::polygon_ops`.
-- [ ] Port `_shrink_contour_holes` and coupled single-/multi-region layer logic, skipping `MODIFIER_FOOTPRINT_REGION_ID` (`crates/slicer-ir/src/region_id.rs`).
-- [ ] Write AC-2, AC-3, AC-4 tests with hand-computed expectations.
-- [ ] Verify bare `cargo test -p slicer-core --test algo_elephant_foot_tdd --test algo_xy_size_compensation_tdd` passes non-zero tests.
+- [x] Port `elephant_foot_compensation` using `slicer_ir::UNITS_PER_MM` / `mm_to_units()` and `slicer_core::polygon_ops`.
+- [x] Port `_shrink_contour_holes` and coupled single-/multi-region layer logic, skipping `MODIFIER_FOOTPRINT_REGION_ID` (`crates/slicer-ir/src/region_id.rs`).
+- [x] Write AC-2, AC-3, AC-4 tests with hand-computed expectations.
+- [x] Verify bare `cargo test -p slicer-core --test algo_elephant_foot_tdd --test algo_xy_size_compensation_tdd` passes non-zero tests.
 
 ## Step 3: Core WASM module `com.core.slice-compensation` + delete padding twins
 
@@ -63,11 +63,11 @@ Files:
 - Guest discovery / workspace registration matching sibling core modules.
 
 Tasks:
-- [ ] Manifest sets `[stage] id = "PrePass::SliceTransform"`, `[module] priority = 200`, `[compatibility] after = ["com.core.conical-overhang"]`, empty `holds`/`requires`, `reads`/`writes = ["SliceIR"]`, and declares all 4 keys at canonical defaults and `min` bounds.
-- [ ] Implement `PrepassModule::run_slice_transform`: read per-region config from `regions.region_config(&key)`, resolve `min_contour_width` via `slicer_core::flow::{resolve_role_width, line_width_to_spacing}` (returning fatal `ModuleError` on `NegativeSpacingError`), run coupled XY + EFC pass, emit `set_uncompensated_polygons` on EFC layers and `set_polygons` on mutated regions.
-- [ ] Delete the 4 `ORCA_CONFIG_PADDING` twins in `crates/slicer-gcode/src/serialize.rs` in the **same commit**.
-- [ ] Write AC-1, AC-5, AC-7, AC-N1, AC-N2, AC-N3 tests.
-- [ ] Run `cargo xtask build-guests && cargo xtask build-guests --check`.
+- [x] Manifest sets `[stage] id = "PrePass::SliceTransform"`, `[module] priority = 200`, `[compatibility] after = ["com.core.conical-overhang"]`, empty `holds`/`requires`, `reads`/`writes = ["SliceIR"]`, and declares all 4 keys at canonical defaults and `min` bounds.
+- [x] Implement `PrepassModule::run_slice_transform`: read per-region config from `regions.region_config(&key)`, resolve `min_contour_width` via `slicer_core::flow::{resolve_role_width, line_width_to_spacing}` (returning fatal `ModuleError` on `NegativeSpacingError`), run coupled XY + EFC pass, emit `set_uncompensated_polygons` on EFC layers and `set_polygons` on mutated regions.
+- [x] Delete the 4 `ORCA_CONFIG_PADDING` twins in `crates/slicer-gcode/src/serialize.rs` in the **same commit**.
+- [x] Write AC-1, AC-5, AC-7, AC-N1, AC-N2, AC-N3 tests.
+- [x] Run `cargo xtask build-guests && cargo xtask build-guests --check`.
 
 ## Step 4: Executor integration tests
 
@@ -75,11 +75,11 @@ Files:
 - `crates/slicer-runtime/tests/executor/slice_compensation_tdd.rs` (register `mod` in `crates/slicer-runtime/tests/executor/main.rs`)
 
 Tasks:
-- [ ] AC-6: coupled taper + `uncompensated_polygons` + zero spurious rim in `OverhangAnnotation`, `ShellClassification` (`classify_unsupported_bridges_in_slices`), and `SupportAnalysis` (with and without `PaintSegmentation` split).
-- [ ] AC-8: `ConfigScope::Object` isolation, `MODIFIER_FOOTPRINT_REGION_ID` exclusion, soft ordering after `com.core.conical-overhang` (when both loaded and when conical overhang unloaded), and WASM == native parity.
+- [x] AC-6: coupled taper + `uncompensated_polygons` + zero spurious rim in `OverhangAnnotation`, `ShellClassification` (`classify_unsupported_bridges_in_slices`), and `SupportAnalysis` (with and without `PaintSegmentation` split).
+- [x] AC-8: `ConfigScope::Object` isolation, `MODIFIER_FOOTPRINT_REGION_ID` exclusion, soft ordering after `com.core.conical-overhang` (when both loaded and when conical overhang unloaded), and WASM == native parity.
 
 ## Step 5: Rule 8 differential, docs & closure gates
 
-- [ ] Run Rule 8 live differential against `orca-slicer.exe` and record table.
-- [ ] Run `cargo xtask gen-config-docs`, update tier/packet assets (`_51` superseded by `_49`), append `DEV-###` row (re-derived) if needed.
-- [ ] Run all verification commands in `packet.spec.md` §Verification, then `cargo xtask test --summary --workspace`.
+- [x] Run Rule 8 live differential against `orca-slicer.exe` and record table.
+- [x] Run `cargo xtask gen-config-docs`, update tier/packet assets (`_51` superseded by `_49`), append `DEV-###` row (re-derived) if needed.
+- [x] Run all verification commands in `packet.spec.md` §Verification, then `cargo xtask test --summary --workspace`.

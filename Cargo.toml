@@ -63,6 +63,7 @@ members = [
     "modules/core-modules/wave-overhangs",
     "modules/core-modules/z-anti-aliasing",
     "modules/core-modules/conical-overhang",
+    "modules/core-modules/slice-compensation",
     "crates/slicer-wasm-host/test-guests/sdk-finalization-guest",
     "crates/slicer-wasm-host/test-guests/sdk-layer-pathopt-guest",
     "crates/slicer-wasm-host/test-guests/sdk-infill-postprocess-view-guest",

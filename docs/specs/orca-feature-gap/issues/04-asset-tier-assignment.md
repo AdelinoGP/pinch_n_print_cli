@@ -532,16 +532,16 @@ findings (the one flagged row was a stale-asset artifact).
 | `make_overhang_printable_hole_size` | B | `com.core.conical-overhang` (`PrePass::SliceTransform`) |
 
 ### Quality / Precision
-| `elefant_foot_compensation` | C | new elefant-foot module |
-| `elefant_foot_compensation_layers` | C | new elefant-foot module |
+| `elefant_foot_compensation` | C | `com.core.slice-compensation` (`PrePass::SliceTransform`) |
+| `elefant_foot_compensation_layers` | C | `com.core.slice-compensation` (`PrePass::SliceTransform`) |
 | `enable_arc_fitting` | B | crates/slicer-gcode (G2/G3 emission) |
 | `hole_to_polyhole` | C | new polyhole module |
 | `hole_to_polyhole_threshold` | C | new polyhole module |
 | `hole_to_polyhole_twisted` | C | new polyhole module |
 | `precise_z_height` | B | layer-planner (Slicing.cpp generate_object_layers) — **blocked, unimplemented** by ticket 77: live coBool (default false, per-object) whose last-5-layer redistribution clamps every adjusted height to the min/max envelope the port lacks (no ticket-27 hazard — `layer-planner-default`'s `generate_object_layers` is the direct analog); user ruling (grilled 2026-09-09) waits for the real envelope rather than a substitute clamp; re-filed as ticket 145, blocked on 141 + 144 |
 | `resolution` | B | crates/slicer-gcode / generation-time simplify — re-adjudicated in ticket 105 (canonical `PerimeterGenerator.cpp` `ex.simplify_p`, `Brim.cpp`, `Fill.cpp`, `GCodeWriter.cpp` arc density; the host's emit-time per-role `gcode_resolution` is not the same decision point) |
-| `xy_contour_compensation` | C | new contour-compensation module |
-| `xy_hole_compensation` | C | new contour-compensation module |
+| `xy_contour_compensation` | C | `com.core.slice-compensation` (`PrePass::SliceTransform`) |
+| `xy_hole_compensation` | C | `com.core.slice-compensation` (`PrePass::SliceTransform`) |
 
 ### Quality / Seam
 | `has_scarf_joint_seam` | B | crates/slicer-gcode (GCode::extrude_loop clipping) |

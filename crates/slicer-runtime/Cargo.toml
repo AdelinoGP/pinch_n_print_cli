@@ -76,6 +76,7 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "wipe-tower",
     "z-anti-aliasing",
     "conical-overhang",
+    "slice-compensation",
 ] }
 slicer-gcode = { path = "../slicer-gcode" }
 # Model validators reached from the slice path (build-volume height gate in
@@ -146,6 +147,9 @@ path = "../../modules/core-modules/wave-overhangs"
 
 [dev-dependencies.conical-overhang]
 path = "../../modules/core-modules/conical-overhang"
+
+[dev-dependencies.slice-compensation]
+path = "../../modules/core-modules/slice-compensation"
 
 [dev-dependencies.gyroid-infill]
 path = "../../modules/core-modules/gyroid-infill"

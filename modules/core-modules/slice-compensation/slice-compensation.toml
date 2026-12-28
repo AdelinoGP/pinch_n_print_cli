@@ -1,0 +1,124 @@
+[module]
+id           = "com.core.slice-compensation"
+version      = "0.1.0"
+display-name = "Slice Size Compensation"
+description  = "Coupled XY contour/hole size compensation and elephant-foot compensation (canonical PrintObject::slice_volumes)"
+author       = "modular-slicer"
+license      = "MIT"
+priority     = 200
+
+[stage]
+id = "PrePass::SliceTransform"
+
+[ir-access]
+reads  = ["SliceIR"]
+writes = ["SliceIR"]
+
+[claims]
+holds    = []
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+after             = ["com.core.conical-overhang"]
+before            = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+# ── P86/P88 compensation keys (per-object, ConfigScope::Object) ────────────
+[config.schema.elefant_foot_compensation]
+type    = "float"
+default = 0.0
+min     = 0.0
+unit    = "mm"
+display = "Elephant foot compensation"
+description = "Shrinks the first layer(s) on the build plate to compensate for the elephant foot effect."
+group   = "Quality"
+# PrintObjectConfig key: object scope only, narrower scopes denied.
+denied_scopes = ["layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.elefant_foot_compensation_layers]
+type    = "int"
+default = 1
+min     = 1
+unit    = "layers"
+display = "Elephant foot compensation layers"
+description = "Number of layers over which elephant foot compensation tapers linearly to zero."
+group   = "Quality"
+denied_scopes = ["layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.xy_contour_compensation]
+type    = "float"
+default = 0.0
+unit    = "mm"
+display = "X-Y contour compensation"
+description = "Expands or contracts object contours in the XY plane; positive values make contours bigger."
+group   = "Quality"
+denied_scopes = ["layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.xy_hole_compensation]
+type    = "float"
+default = 0.0
+unit    = "mm"
+display = "X-Y hole compensation"
+description = "Expands or contracts holes in the XY plane; positive values make holes bigger."
+group   = "Quality"
+denied_scopes = ["layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+# ── Read-only support config declared so the module's ConfigView carries it ─
+[config.schema.support_raft_layers]
+type    = "int"
+default = 0
+min     = 0
+max     = 20
+display = "Support Raft Layers"
+description = "PnP's equivalent of OrcaSlicer raft_layers; non-zero disables elephant-foot compensation, mirroring PrintObject::slice_volumes."
+group   = "Support"
+
+# Host-owned typed/schema keys: defaults come from the host channel, so the
+# module declaration intentionally omits `default` to keep host defaults authoritative.
+[config.schema.slice_closing_radius]
+type = "float"
+min  = 0.0
+group = "Quality"
+
+[config.schema.layer_height]
+type = "float"
+min  = 0.0
+group = "Quality"
+
+[config.schema.line_width]
+type = "float"
+min  = 0.0
+group = "Quality"
+
+[config.schema.nozzle_diameter]
+type         = "float"
+vector_scope = "extruder"
+group        = "Quality"
+
+[config.schema.outer_wall_line_width]
+type     = "float_or_percent"
+base_key = "nozzle_diameter"
+default  = 0.0
+min      = 0.0
+max      = 2.0
+unit     = "mm"
+display  = "Outer Wall Line Width"
+group    = "Walls"
+
+[config.schema.initial_layer_line_width]
+type     = "float_or_percent"
+base_key = "nozzle_diameter"
+default  = 0.0
+min      = 0.0
+max      = 2.0
+unit     = "mm"
+display  = "Initial Layer Line Width"
+group    = "Walls"
+
+[hints]
+estimated-ms-per-layer = 5
+layer-parallel-safe    = false

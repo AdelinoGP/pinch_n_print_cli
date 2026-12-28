@@ -4217,6 +4217,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "slice-compensation"
+version = "0.1.0"
+dependencies = [
+ "slicer-config",
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "toml 0.8.23",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "slicer-config"
 version = "0.1.0"
 dependencies = [
@@ -4329,6 +4342,7 @@ dependencies = [
  "seam-placer",
  "seam-planner-default",
  "skirt-brim",
+ "slice-compensation",
  "slicer-scheduler",
  "slicer-schema",
  "slicer-sdk",
@@ -4454,6 +4468,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "skirt-brim",
+ "slice-compensation",
  "slicer-config",
  "slicer-core",
  "slicer-gcode",

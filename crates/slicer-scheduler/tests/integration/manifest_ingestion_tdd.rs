@@ -629,11 +629,11 @@ fn core_modules_directory_is_discoverable_and_all_load() {
     // + Packet 14 (monotonicline-infill, alignedrectilinear-infill, concentric-infill,
     //   hilbert-curve-infill, archimedean-chords-infill, octagram-spiral-infill)
     // + Packet 74 (z-anti-aliasing) + Packet 43 (conical-overhang)
-    // + Packet 53 (traditional-support-body-grid) = 43.
+    // + Packet 53 (traditional-support-body-grid) + Packet 49 (slice-compensation) = 44.
     assert_eq!(
         report.modules.len(),
-        43,
-        "the core-module tree must report exactly 43 core modules"
+        44,
+        "the core-module tree must report exactly 44 core modules"
     );
 
     // Verify no errors in diagnostics (warnings are ok)
