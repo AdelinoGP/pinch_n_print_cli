@@ -925,6 +925,112 @@ fn p92_thermal_and_exhaust_bounds() {
     );
 }
 
+/// Packet 20 AC-12: the new prime-tower body keys enforce their manifest
+/// bounds, enum domain, and whole-print-only `wipe_tower_no_sparse_layers`
+/// denial; `"110%"`, `-1.0`, and a tool-scoped `filament_prime_volume`
+/// override are accepted.
+#[test]
+fn p20_prime_tower_body_bounds_and_scopes() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/wipe-tower/wipe-tower.toml");
+    let wasm = manifest.with_extension("wasm");
+    let module =
+        load_module_from_paths(&manifest, &wasm).expect("real wipe-tower manifest must load");
+    let bounds =
+        ConfigBoundsIndex::try_from_modules([&module]).expect("wipe-tower schema reconciles");
+
+    let rejected = [
+        ("wipe_tower_filament", ConfigValue::Int(-1)),
+        (
+            "prime_tower_infill_gap",
+            ConfigValue::String("99%".to_string()),
+        ),
+        ("prime_tower_brim_width", ConfigValue::Float(-2.0)),
+        ("filament_prime_volume", ConfigValue::Float(0.5)),
+        ("timelapse_type", ConfigValue::String("spiral".to_string())),
+    ];
+    for (key, value) in rejected {
+        let source = HashMap::from([(key.to_string(), value)]);
+        let error = resolve_global_config(&source, &bounds)
+            .expect_err("out-of-range/invalid prime-tower value must reject");
+        match error {
+            ConfigResolutionError::OutOfRange {
+                key: ref rejected_key,
+                ..
+            }
+            | ConfigResolutionError::TypeMismatch {
+                key: ref rejected_key,
+                ..
+            } => assert_eq!(
+                rejected_key, key,
+                "rejection must name the offending key {key}"
+            ),
+            other => panic!("expected OutOfRange/TypeMismatch naming {key}, got {other:?}"),
+        }
+    }
+
+    // `wipe_tower_no_sparse_layers` is whole-print-only: rejected at tool scope.
+    let tool_scope = HashMap::from([(
+        "tool_config:0:wipe_tower_no_sparse_layers".to_string(),
+        ConfigValue::Bool(true),
+    )]);
+    let error = resolve_config(
+        &tool_scope,
+        &bounds,
+        &ResolutionTarget {
+            tool_index: Some(0),
+            ..ResolutionTarget::default()
+        },
+        &ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        },
+    )
+    .expect_err("wipe_tower_no_sparse_layers at tool scope must be denied");
+    assert_eq!(
+        error,
+        ResolutionError::ScopeDenied {
+            key: "wipe_tower_no_sparse_layers".to_owned(),
+            scope: slicer_config::ConfigScope::Tool(0),
+        }
+    );
+
+    // Accepted: 110% gap (>= 100), -1.0 auto brim (>= -1.0), and a tool-scoped
+    // per-filament prime volume (vector_scope = "tool").
+    resolve_global_config(
+        &HashMap::from([(
+            "prime_tower_infill_gap".to_string(),
+            ConfigValue::String("110%".to_string()),
+        )]),
+        &bounds,
+    )
+    .expect("prime_tower_infill_gap = 110% must be accepted");
+    resolve_global_config(
+        &HashMap::from([(
+            "prime_tower_brim_width".to_string(),
+            ConfigValue::Float(-1.0),
+        )]),
+        &bounds,
+    )
+    .expect("prime_tower_brim_width = -1.0 (auto) must be accepted");
+    resolve_config(
+        &HashMap::from([(
+            "tool_config:1:filament_prime_volume".to_string(),
+            ConfigValue::Float(60.0),
+        )]),
+        &bounds,
+        &ResolutionTarget {
+            tool_index: Some(1),
+            ..ResolutionTarget::default()
+        },
+        &ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        },
+    )
+    .expect("tool_config:1:filament_prime_volume = 60.0 must be accepted");
+}
+
 /// AC-4 (packet 09 steps 4-5): a module-schema disagreement must become a typed
 /// `Err` instead of a panic. The step-4 failing-first RED drove the old
 /// panicking constructor (since deleted) and panicked inside

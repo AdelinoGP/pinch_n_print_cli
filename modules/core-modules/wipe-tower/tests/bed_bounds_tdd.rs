@@ -314,11 +314,13 @@ fn bed_220x200() -> ConfigValue {
 /// `support_test_modifier_normal_in_tree_gui.3mf` places the tower at
 /// `(3, 172.972)`, `prime_tower_width = 60`, on a 220 x 200 mm bed; the sidecar
 /// `..._gui.config.json` sets `line_width = 0.42` and the layer height is 0.2.
-/// The purge box is therefore rows = trunc(45 / (0.42 * 0.2 * 60)) + 1 = 9
-/// rows x 0.42 mm = 3.78 mm deep, reaching y = 176.752 — comfortably on the
-/// bed. The old `width x width` square reached
-/// y = 172.972 + 60 = 232.972 and failed the slice with
-/// "wipe-tower corner (63.000, 232.972) lies outside bed polygon".
+/// With the canonical 150% `prime_tower_infill_gap`, the purge box is
+/// rows = trunc(45 / (0.42 * 0.2 * 60)) + 1 = 9 rows x 0.63 mm pitch = 5.67 mm
+/// deep, reaching y = 178.642 — comfortably on the bed. The first-layer brim
+/// is disabled here (`prime_tower_brim_width = 0.0`) so this test isolates the
+/// depth-vs-square footprint; the brim is covered by the AC-15 cases below.
+/// The old `width x width` square reached y = 172.972 + 60 = 232.972 and failed
+/// the slice with "wipe-tower corner (63.000, 232.972) lies outside bed polygon".
 #[test]
 fn shallow_tower_near_far_bed_edge_is_accepted() {
     let config = config_from_pairs(&[
@@ -329,6 +331,7 @@ fn shallow_tower_near_far_bed_edge_is_accepted() {
         ("prime_volume", ConfigValue::Float(45.0)),
         ("line_width", ConfigValue::Float(0.42)),
         ("retract_length", ConfigValue::Float(2.0)),
+        ("prime_tower_brim_width", ConfigValue::Float(0.0)),
         ("printable_area", bed_220x200()),
     ]);
 
@@ -353,10 +356,13 @@ fn shallow_tower_near_far_bed_edge_is_accepted() {
 /// corrected.
 ///
 /// Same bed and position, `prime_volume = 400` mm^3: rows =
-/// trunc(400 / (0.42 * 0.2 * 60)) + 1 = 80, so the depth is 80 x 0.42 = 33.6 mm
-/// and the far corners sit at y = 206.572 > 200. (At the old 200 mm^3 the
-/// corrected depth is only 40 rows x 0.42 = 16.8 mm, reaching y = 189.772 —
-/// the tower fits and the rejection would pass vacuously.)
+/// trunc(400 / (0.42 * 0.2 * 60)) + 1 = 80, so at the canonical 150% pitch
+/// (0.63 mm) the deepest planned layer is 80 x 0.63 = 50.4 mm and tower-wide
+/// `max_depth` adds one perimeter line_width (0.42 mm) as
+/// `WipeTower2::plan_tower` does, reaching y = 172.972 + 50.82 = 223.792 > 200.
+/// (Brim is disabled to isolate the depth term; the old 200 mm^3 volume would
+/// be 40 rows x 0.63 = 25.2 mm, reaching y = 198.592 — the tower would fit
+/// and the rejection would pass vacuously.)
 #[test]
 fn deep_tower_overrunning_far_bed_edge_is_rejected() {
     let config = config_from_pairs(&[
@@ -367,6 +373,7 @@ fn deep_tower_overrunning_far_bed_edge_is_rejected() {
         ("prime_volume", ConfigValue::Float(400.0)),
         ("line_width", ConfigValue::Float(0.42)),
         ("retract_length", ConfigValue::Float(2.0)),
+        ("prime_tower_brim_width", ConfigValue::Float(0.0)),
         ("printable_area", bed_220x200()),
     ]);
 
@@ -377,12 +384,12 @@ fn deep_tower_overrunning_far_bed_edge_is_rejected() {
 
     let err = tower
         .run_finalization(&sdk_layers, &mut output, &config)
-        .expect_err("a 33.6 mm deep tower at y = 172.972 overruns the 200 mm bed edge");
+        .expect_err("a 50.4 mm deep tower at y = 172.972 overruns the 200 mm bed edge");
     assert!(err.fatal, "bed rejection must stay fatal: {}", err.message);
     assert!(
-        err.message.contains("206.5"),
-        "the error must name the y the real footprint reaches (206.572), not the \
-         square's 232.972. Got: {}",
+        err.message.contains("223.792") && err.message.contains("printable_area"),
+        "the error must name the y the real footprint reaches (223.792), not the \
+         square's 232.972, and name printable_area. Got: {}",
         err.message
     );
 }
@@ -480,6 +487,9 @@ fn unusable_printable_area_still_rejects_a_tower_off_the_default_bed() {
         ("prime_volume", ConfigValue::Float(45.0)),
         ("line_width", ConfigValue::Float(0.4)),
         ("retract_length", ConfigValue::Float(2.0)),
+        // Isolate the right-edge x coordinate: default brim would widen it to
+        // 262.857 and mask which term produced the message.
+        ("prime_tower_brim_width", ConfigValue::Float(0.0)),
         ("printable_area", unusable_printable_area()),
     ]);
 
@@ -497,4 +507,137 @@ fn unusable_printable_area_still_rejects_a_tower_off_the_default_bed() {
         "the error must name the tower's right edge (260.000) measured against the default polygon, not the configured tower_x (200.000). Got: {}",
         err.message
     );
+}
+
+// ── Packet 20 AC-15: widened footprint with brim + bed_exclude_area ─────────
+
+fn bed_250() -> ConfigValue {
+    ConfigValue::List(vec![
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(250.0),
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(250.0),
+        ConfigValue::Float(250.0),
+        ConfigValue::Float(0.0),
+        ConfigValue::Float(250.0),
+    ])
+}
+
+fn width_check_layer() -> slicer_ir::LayerCollectionIR {
+    layer_with_tool_change()
+}
+
+/// The printable_area check must include `brim_extent = loops * spacing`.
+/// Tower at x = 2.0 is inside the 250 mm bed without brim (x 2..62) but the
+/// default 3.0 mm brim (8 loops * 0.35708 = 2.8566 mm) pushes the left corner
+/// to -0.857, which must be rejected naming printable_area and that corner.
+#[test]
+fn brim_extent_widens_the_printable_area_check() {
+    let config = config_from_pairs(&[
+        ("enable_prime_tower", ConfigValue::Bool(true)),
+        ("wipe_tower_x", ConfigValue::Float(2.0)),
+        ("wipe_tower_y", ConfigValue::Float(10.0)),
+        ("prime_tower_width", ConfigValue::Float(60.0)),
+        ("prime_volume", ConfigValue::Float(45.0)),
+        ("line_width", ConfigValue::Float(0.4)),
+        ("retract_length", ConfigValue::Float(2.0)),
+        ("printable_area", bed_250()),
+    ]);
+    let tower = WipeTower::from_config(&config).expect("config");
+    let layers = vec![LayerCollectionView::new(width_check_layer())];
+    let mut output = FinalizationOutputBuilder::new();
+    let err = tower
+        .run_finalization(&layers, &mut output, &config)
+        .expect_err("brim-expanded tower at x=2 must leave the 250 mm bed");
+    assert!(err.fatal, "bed rejection must be fatal: {}", err.message);
+    assert!(
+        err.message.contains("printable_area") && err.message.contains("-0.857"),
+        "error must name printable_area and the brim-expanded corner (-0.857); got: {}",
+        err.message
+    );
+}
+
+fn exclude_config(exclude: ConfigValue) -> slicer_ir::ConfigView {
+    config_from_pairs(&[
+        ("enable_prime_tower", ConfigValue::Bool(true)),
+        ("wipe_tower_x", ConfigValue::Float(10.0)),
+        ("wipe_tower_y", ConfigValue::Float(10.0)),
+        ("prime_tower_width", ConfigValue::Float(60.0)),
+        ("prime_volume", ConfigValue::Float(45.0)),
+        ("line_width", ConfigValue::Float(0.4)),
+        ("retract_length", ConfigValue::Float(2.0)),
+        ("printable_area", bed_250()),
+        ("bed_exclude_area", exclude),
+    ])
+}
+
+fn run_exclude(config: &slicer_ir::ConfigView) -> Result<(), slicer_sdk::error::ModuleError> {
+    let tower = WipeTower::from_config(config).expect("config");
+    let layers = vec![LayerCollectionView::new(width_check_layer())];
+    let mut output = FinalizationOutputBuilder::new();
+    tower
+        .run_finalization(&layers, &mut output, config)
+        .map(|_| ())
+}
+
+/// AC-15: a tower corner inside a non-degenerate `bed_exclude_area` fails
+/// fatally naming the key and offending corner, in both the Orca point-string
+/// spelling and the interleaved-float spelling. The default 3.0 mm brim puts
+/// the first corner at (7.143, 7.143).
+#[test]
+fn bed_exclude_area_rejects_a_tower_corner_inside_both_spellings() {
+    for exclude in [
+        ConfigValue::List(vec![
+            ConfigValue::String("0x0".into()),
+            ConfigValue::String("10x0".into()),
+            ConfigValue::String("10x10".into()),
+            ConfigValue::String("0x10".into()),
+        ]),
+        ConfigValue::List(vec![
+            ConfigValue::Float(0.0),
+            ConfigValue::Float(0.0),
+            ConfigValue::Float(10.0),
+            ConfigValue::Float(0.0),
+            ConfigValue::Float(10.0),
+            ConfigValue::Float(10.0),
+            ConfigValue::Float(0.0),
+            ConfigValue::Float(10.0),
+        ]),
+    ] {
+        let config = exclude_config(exclude);
+        let err =
+            run_exclude(&config).expect_err("a corner inside bed_exclude_area must fail fatally");
+        assert!(err.fatal, "excluded-bed rejection must be fatal");
+        assert!(
+            err.message.contains("bed_exclude_area") && err.message.contains("7.143"),
+            "error must name bed_exclude_area and the offending corner (7.143); got: {}",
+            err.message
+        );
+    }
+}
+
+/// AC-15: absent/empty/odd/<6-value `bed_exclude_area` polygons exclude
+/// nothing (`PrintConfig.cpp::get_bed_excluded_area`), while a non-degenerate
+/// polygon elsewhere on the bed still accepts the tower. The control polygon
+/// over the corner fails above, so these passes are not vacuous.
+#[test]
+fn degenerate_or_distant_bed_exclude_area_excludes_nothing() {
+    for exclude in [
+        ConfigValue::List(vec![ConfigValue::String("0x0".into())]),
+        ConfigValue::List(vec![
+            ConfigValue::String("0x0".into()),
+            ConfigValue::String("10x0".into()),
+        ]),
+        ConfigValue::List(vec![ConfigValue::Float(0.0), ConfigValue::Float(0.0)]),
+        ConfigValue::List(vec![
+            ConfigValue::String("100x100".into()),
+            ConfigValue::String("120x100".into()),
+            ConfigValue::String("120x120".into()),
+            ConfigValue::String("100x120".into()),
+        ]),
+    ] {
+        let config = exclude_config(exclude);
+        run_exclude(&config).expect("degenerate or distant bed_exclude_area must not reject");
+    }
 }

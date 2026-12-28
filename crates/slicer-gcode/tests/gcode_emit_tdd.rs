@@ -3015,3 +3015,133 @@ fn second_layer_nozzle_temperature_multi_tool_used_only() {
         "only used tool 0 differs from its initial-layer temperature; tool 1 matches and unused tool 2 must not emit"
     );
 }
+
+// ============================================================================
+// Packet 20 AC-17: `tool_change_on_wipe_tower` pre-Tx travel
+// ============================================================================
+
+fn toolchange_fixture_emitter(
+    tool_change_on_wipe_tower: Option<bool>,
+    belt_purge_tower_enabled: bool,
+) -> DefaultGCodeEmitter {
+    let mut resolved = ResolvedConfig {
+        enable_prime_tower: true,
+        ..ResolvedConfig::default()
+    };
+    resolved
+        .extensions
+        .insert("wipe_tower_x".to_string(), ConfigValue::Float(12.5));
+    resolved
+        .extensions
+        .insert("wipe_tower_y".to_string(), ConfigValue::Float(34.5));
+    if let Some(enabled) = tool_change_on_wipe_tower {
+        resolved.extensions.insert(
+            "tool_change_on_wipe_tower".to_string(),
+            ConfigValue::Bool(enabled),
+        );
+    }
+    if belt_purge_tower_enabled {
+        resolved.extensions.insert(
+            "belt_purge_tower_enabled".to_string(),
+            ConfigValue::Bool(true),
+        );
+    }
+    DefaultGCodeEmitter::new("packet-20-toolchange".to_string()).with_resolved_config(resolved)
+}
+
+fn toolchange_fixture_layer() -> LayerCollectionIR {
+    let entity = |entity_id: u64, x: f32, tool: u32, role: ExtrusionRole| {
+        let mut entity = print_entity_fixture_with_id(
+            vec![
+                point3_with_width(x, 0.0, 0.2),
+                point3_with_width(x + 1.0, 0.0, 0.2),
+            ],
+            role,
+            entity_id,
+        );
+        entity.tool_index = tool;
+        entity
+    };
+    let mut layer = layer_collection_fixture(0, 0.2);
+    // The WipeTower entity satisfies the emitter's `MissingToolchangePurge`
+    // guard for enable_prime_tower=true.
+    layer.ordered_entities = vec![
+        entity(1, 0.0, 0, ExtrusionRole::OuterWall),
+        entity(2, 10.0, 1, ExtrusionRole::OuterWall),
+        entity(3, 20.0, 1, ExtrusionRole::WipeTower),
+    ];
+    layer.tool_changes = vec![ToolChange {
+        after_entity_index: 0,
+        from_tool: 0,
+        to_tool: 1,
+    }];
+    layer
+}
+
+fn is_tower_travel(command: &GCodeCommand) -> bool {
+    matches!(
+        command,
+        GCodeCommand::Move {
+            x: Some(x),
+            y: Some(y),
+            e: None,
+            role: ExtrusionRole::Custom(role),
+            ..
+        } if (*x - 12.5).abs() < 1e-4
+            && (*y - 34.5).abs() < 1e-4
+            && role == "Travel"
+    )
+}
+
+#[test]
+fn tool_change_on_wipe_tower_travels_to_tower_before_toolchange() {
+    // Enabled: a zero-E travel to the configured tower position immediately
+    // precedes the ToolChange command (`GCode.cpp::append_tcr2`).
+    let gcode_ir = toolchange_fixture_emitter(Some(true), false)
+        .emit_gcode(&[toolchange_fixture_layer()])
+        .expect("enabled fixture must emit");
+    let tool_change_at = position_of(&gcode_ir, |command| {
+        matches!(command, GCodeCommand::ToolChange { .. })
+    })
+    .expect("a ToolChange must be emitted");
+    assert!(
+        tool_change_at > 0,
+        "ToolChange must have a preceding command"
+    );
+    let before = &gcode_ir.commands[tool_change_at - 1];
+    assert!(
+        is_tower_travel(before),
+        "immediately before ToolChange must be the zero-E tower travel to (12.5, 34.5); got {before:?} in {:#?}",
+        gcode_ir.commands
+    );
+
+    // Disabled (default absent and explicit false): no pre-Tx tower travel.
+    for disabled in [None, Some(false)] {
+        let gcode_ir = toolchange_fixture_emitter(disabled, false)
+            .emit_gcode(&[toolchange_fixture_layer()])
+            .expect("disabled fixture must emit");
+        assert!(
+            !gcode_ir.commands.iter().any(is_tower_travel),
+            "tool_change_on_wipe_tower={disabled:?} must emit zero pre-Tx tower travels; got {:#?}",
+            gcode_ir.commands
+        );
+        assert!(
+            position_of(&gcode_ir, |command| matches!(
+                command,
+                GCodeCommand::ToolChange { .. }
+            ))
+            .is_some(),
+            "the ToolChange itself must still be emitted"
+        );
+    }
+
+    // Belt purge tower owns the travel: no duplicate pre-Tx tower move.
+    let gcode_ir = toolchange_fixture_emitter(Some(true), true)
+        .emit_gcode(&[toolchange_fixture_layer()])
+        .expect("belt fixture must emit");
+    assert!(
+        !gcode_ir.commands.iter().any(is_tower_travel),
+        "belt_purge_tower_enabled must suppress the pre-Tx tower travel; got {:#?}",
+        gcode_ir.commands
+    );
+}

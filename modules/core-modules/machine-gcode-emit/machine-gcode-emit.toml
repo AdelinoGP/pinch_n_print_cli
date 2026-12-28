@@ -409,6 +409,37 @@ display = "Manual filament change"
 group   = "Machine G-code"
 description = "OrcaSlicer coBool key manual_filament_change; when true the first change_filament_gcode injection is skipped (manual swap via M600/PAUSE)."
 
+# Prime-tower body parity (packet 20): co-declared with `wipe-tower` so both
+# modules reconcile on identical type/default/enum domain/denied scopes.
+# Canonical spellings `0` / `1` are ingested by the readers' explicit adapter.
+[config.schema.timelapse_type]
+type          = "enum"
+values        = ["traditional", "smooth"]
+default       = "traditional"
+vector_scope  = "none"
+display       = "Timelapse"
+group         = "Machine G-code"
+description   = "OrcaSlicer coEnum key timelapse_type (canonical spellings 0=traditional, 1=smooth); smooth mode suppresses traditional timelapse snapshots."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.enable_prime_tower]
+type          = "bool"
+default       = false
+vector_scope  = "none"
+display       = "Wipe Tower Enabled"
+group         = "Machine G-code"
+description   = "OrcaSlicer coBool key enable_prime_tower (default false); master enable for the prime/wipe tower."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.wait_for_temp_on_wipe_tower]
+type          = "bool"
+default       = false
+vector_scope  = "none"
+display       = "Wait for temperature on wipe tower"
+group         = "Machine G-code"
+description   = "OrcaSlicer coBool key wait_for_temp_on_wipe_tower (default false); raises the incoming tool temperature non-blocking before Tx and blocks at the tower."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
 [config.overridable-per-region]
 keys = []
 

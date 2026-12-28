@@ -43,7 +43,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use slicer_ir::ConfigView;
-use slicer_ir::{ConfigValue, GCodeCommand};
+use slicer_ir::{ConfigValue, ExtrusionRole, GCodeCommand};
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::postpass_builders::{GcodeMoveCmd, GcodeOutputBuilder};
 use slicer_sdk::slicer_module;
@@ -388,11 +388,19 @@ impl PostpassModule for MachineGcodeEmit {
         //    through `host-services.extruder-count`, so this reads the real
         //    machine instead of inferring it from toolchanges in the stream.
         let multi_tool = slicer_sdk::host::extruder_count() > 1;
-        let structure_suppresses_timelapse = !multi_tool
+        let structure_suppresses_timelapse = (!multi_tool
             && matches!(
                 config.get("printer_structure"),
                 Some(ConfigValue::String(s)) if matches!(s.as_str(), "corexy" | "hbot" | "delta")
-            );
+            ))
+            || (config.get_bool("enable_prime_tower").unwrap_or(false)
+                && matches!(
+                    config.get("timelapse_type"),
+                    Some(ConfigValue::String(s)) if matches!(s.as_str(), "smooth" | "1")
+                ));
+        let wait_for_temp_on_wipe_tower = config
+            .get_bool("wait_for_temp_on_wipe_tower")
+            .unwrap_or(false);
         let templates: Vec<Option<String>> = if structure_suppresses_timelapse {
             INJECTION_POINTS
                 .iter()
@@ -558,6 +566,10 @@ impl PostpassModule for MachineGcodeEmit {
         };
         let mut toolchange_count = 0u32;
         let mut last_extrusion_role = String::new();
+        // Deferred blocking temperature wait for `wait_for_temp_on_wipe_tower`:
+        // set by the non-blocking pre-Tx raise, consumed immediately before
+        // the first wipe-tower extrusion of that tool change.
+        let mut pending_tower_wait: Option<(u32, f32)> = None;
         let mut i = 0usize;
         while i < commands.len() {
             // By-object transition: every `;OBJECT:` marker after the first
@@ -743,6 +755,39 @@ impl PostpassModule for MachineGcodeEmit {
                                 })?;
                             }
                         }
+                    }
+                }
+            }
+
+            if wait_for_temp_on_wipe_tower {
+                if let GCodeCommand::ToolChange { to, .. } = &commands[i] {
+                    let on_first_layer = ctx.layer_num <= 1;
+                    let target = wait_target_temperature(config, *to, on_first_layer);
+                    if target > 0 {
+                        let celsius = target as f32;
+                        output.push_temperature(*to, celsius, false).map_err(|e| {
+                            ModuleError::fatal(
+                                14,
+                                format!("push_temperature wait-for-temp preheat: {e}"),
+                            )
+                        })?;
+                        pending_tower_wait = Some((*to, celsius));
+                    } else {
+                        pending_tower_wait = None;
+                    }
+                } else if let Some((tool, celsius)) = pending_tower_wait {
+                    if matches!(
+                        &commands[i],
+                        GCodeCommand::Move { role, .. }
+                            if matches!(role, ExtrusionRole::WipeTower | ExtrusionRole::PrimeTower)
+                    ) {
+                        output.push_temperature(tool, celsius, true).map_err(|e| {
+                            ModuleError::fatal(
+                                15,
+                                format!("push_temperature wait-for-temp tower wait: {e}"),
+                            )
+                        })?;
+                        pending_tower_wait = None;
                     }
                 }
             }
@@ -1132,16 +1177,24 @@ fn used_tools_from_commands(commands: &[GCodeCommand], tool_count: u32) -> BTree
 
 /// Reads `key` from the per-tool child view when the module view carries one,
 /// falling back to the root view so `ConfigView::from_map` fixtures without
-/// child `tool_views` resolve index 0 cleanly.
+/// child `tool_views` resolve the root vector/scalar for `tool`.
 fn tool_config_value<'a>(config: &'a ConfigView, tool: u32, key: &str) -> Option<&'a ConfigValue> {
-    config
-        .for_tool(tool)
-        .and_then(|view| view.get(key))
-        .or_else(|| config.get(key))
+    if let Some(value) = config.for_tool(tool).and_then(|view| view.get(key)) {
+        return Some(value);
+    }
+    match config.get(key)? {
+        // A root-level vector stands in for the per-tool child views on
+        // fixture paths that call `ConfigView::from_map` directly: index by
+        // the tool being read, falling back to the first element for
+        // scalar-typed fixtures (`get_at(0)` shape leniency).
+        ConfigValue::List(items) => items.get(tool as usize).or_else(|| items.first()),
+        other => Some(other),
+    }
 }
 
-/// Typed `Int` read through [`tool_config_value`]. A `List` contributes its
-/// first element for scalar-typed fixtures, mirroring canonical's `get_at(0)`
+/// Typed `Int` read through [`tool_config_value`]. A nested `List` (for
+/// example a per-tool child view carrying a vector) contributes its first
+/// element for scalar-typed fixtures, mirroring canonical's `get_at(0)`
 /// scalar reads.
 fn tool_config_i64(config: &ConfigView, tool: u32, key: &str) -> Option<i64> {
     match tool_config_value(config, tool, key)? {
@@ -1183,6 +1236,28 @@ fn filament_temp_for_tool(config: &ConfigView, tool: u32, on_first_layer: bool) 
         tool_config_i64(config, tool, "nozzle_temperature_initial_layer").unwrap_or(0)
     } else {
         other
+    }
+}
+
+/// Target temperature for `wait_for_temp_on_wipe_tower` (`GCode::set_extruder`
+/// `defer_temp_wait` / `WipeTower2::toolchange_Change`): the print
+/// temperature, or the initial-layer temperature on the first layer / when
+/// `nozzle_temperature` is zero. Falls back to whichever of the two is
+/// positive so a fixture carrying only one of them still gets a target.
+fn wait_target_temperature(config: &ConfigView, tool: u32, on_first_layer: bool) -> i64 {
+    let other = tool_config_i64(config, tool, "nozzle_temperature").unwrap_or(0);
+    let initial = tool_config_i64(config, tool, "nozzle_temperature_initial_layer").unwrap_or(0);
+    let target = if on_first_layer || other <= 0 {
+        initial
+    } else {
+        other
+    };
+    if target > 0 {
+        target
+    } else if other > 0 {
+        other
+    } else {
+        initial
     }
 }
 
