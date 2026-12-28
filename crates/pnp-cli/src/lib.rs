@@ -8,3 +8,4 @@ pub mod plugin_cmd;
 pub mod profile_cmd;
 pub mod support_preview;
 pub mod visual_debug;
+pub mod visual_debug_v2;

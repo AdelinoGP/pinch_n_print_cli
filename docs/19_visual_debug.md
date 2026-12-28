@@ -860,6 +860,94 @@ tap or selector aborts before the model or modules load, no `manifest.json` or
 PNG is written, and a pre-existing bundle is never mutated. It also rejects a
 non-empty output directory unless `--overwrite` is supplied.
 
+## Visual Debugger v2 — Direct G-code Shaded Renders And Compare (Track A)
+
+`pnp_cli visual-debug` also has two direct-G-code subcommands (`render` and
+`compare`) that require no request JSON and are 100% additive to the legacy
+`--request --output [--overwrite]` bundle mode documented above. They are
+implemented in pure Rust with deterministic PNG output; the approved spec is
+saved at `docs/specs/visual-debugger-v2.md`.
+
+### `pnp_cli visual-debug render`
+
+```text
+pnp_cli visual-debug render --input model.gcode --out out_dir \
+  [--view shaded_beads|isometric_3d|cross-section-xz|cross-section-yz] \
+  [--layers 0,5,10-20|all] [--color-by role|speed|width|tool] \
+  [--ghost-prev-layer] [--show-travels] [--size 1024] \
+  [--layer-height MM] [--line-width MM] \
+  [--slice-y MM|mid] [--slice-x MM|mid] [--slab-thickness 0.5] \
+  [--camera iso-ne|iso-nw|front|side] [--max-layer N] [--z-scale 1.0]
+```
+
+- **`shaded_beads`** (default): one PNG per selected layer
+  (`shaded_beads_layer_<n>.png`), dark slate `#1e222a` background, OrcaSlicer
+  semantic role colors (custom roles hashed through FNV-1a), and shaded
+  cylindrical capsules so adjacent beads and sub-mm gaps are visible.
+  `--ghost-prev-layer` draws the previous layer underneath at low opacity.
+- **Bead width from flow:** filament diameter is read from
+  `; filament_diameter = 1.75[,1.75]` or the header form
+  `; filament_diameter: 1.75` (default 1.75 mm); layer height `h` comes from
+  `--layer-height`, else `;HEIGHT:`, else the `;Z:` delta. For an extruding
+  move of XY length `L > 0` and `ΔE > 0`:
+  `A = ΔE·π(d/2)² / L`, `w = A/h + h·(1 − π/4)`, clamped to
+  `[0.08, 4.0]` mm. When `ΔE == 0` or `h <= 0` it falls back to
+  `--line-width` (default 0.4 mm).
+- **`cross-section-xz` / `cross-section-yz`:** one vertical slice PNG
+  (`cross_section_xz.png` / `cross_section_yz.png`). `--slice-y` selects the
+  `Y` plane for XZ; `--slice-x` selects the `X` plane for YZ (`mid` resolves
+  to the model bounds midpoint; default `mid`). Extrusions within
+  `|coord − plane| <= slab_thickness / 2` (default 0.5 mm) project as shaded
+  rounded cross-sections `(w × h)`.
+- **`isometric_3d`:** orthographic software renderer with a floating-point
+  Z-buffer (`isometric_3d.png`, or one progressive cutaway per selected layer
+  named `isometric_3d_layer_<n>.png` when `--layers` is given). Cameras:
+  `iso-ne` (default), `iso-nw`, `front`, `side`. `--max-layer N` renders
+  layers `0..=N`; `--z-scale` vertically exaggerates Z (and bead height) for
+  ZAA / spiral-vase inspection.
+- **`--color-by`** (shared by all three views): `role` (default), `speed`
+  (modal `F` feedrate heatmap, fixed 0–300 mm/s domain with legend bar),
+  `width` (`ΔE`-derived bead width heatmap, fixed 0–1.5 mm domain with legend
+  bar), `tool` (extruder index palette). `--show-travels` overlays faint cyan
+  travel moves.
+- Writes `render_summary.json` (view, color_by, canvas, per-image layer/Z,
+  legend metadata, parser warnings) beside the PNGs.
+
+### `pnp_cli visual-debug compare`
+
+```text
+pnp_cli visual-debug compare --pnp pnp.gcode --ref orca.gcode --out cmp_dir \
+  [--layers ...] [--align-by-index] \
+  [--views shaded_beads,isometric_3d,cross_section] [--panel-size 512] \
+  [--color-by ...] [--ghost-prev-layer] [--show-travels] \
+  [--slice-x ...] [--slice-y ...] [--slab-thickness 0.5] \
+  [--camera ...] [--z-scale 1.0] [--layer-height MM] [--line-width MM]
+```
+
+- **Layer alignment:** nearest `;Z:` marker by default (ties keep the lower
+  reference index; ΔZ reported); `--align-by-index` pairs equal layer indices
+  instead. `--layers` filters the PnP layers compared.
+- **XY alignment:** both files are framed in one shared viewport after
+  aligning PnP's extrusion bounding-box centroid to the reference. The raw
+  `(ΔX, ΔY)` shift (`PnP − Ref` mm, and the applied `−raw` shift) is written
+  to the summary and the panel header; bed-centering differences do not
+  create false coverage diffs.
+- **3-panel composite PNG:** with the default single view this is
+  `layer_<n>_compare.png`; with multiple `--views` it is
+  `layer_<n>_<view>_compare.png`. Layout: `[PnP] | [OrcaSlicer] | [Coverage
+  Diff]` where green = matched extrusion coverage, red = PnP-only, blue =
+  Orca-only, with a bitmap-font header strip showing layer indices, Z, ΔZ,
+  raw XY shift, IoU %, PnP-only %, and Orca-only %. `isometric_3d` compares
+  layers `0..=matched`; `cross_section` compares the vertical slice built up
+  to the matched layer (plane defaults to mid of shared bounds; `--slice-x`
+  selects the YZ plane, `--slice-y` the XZ plane).
+- **Quantitative summary (`compare_summary.json` + `compare_summary.md`):**
+  per-role move counts, extruded filament length `ΣΔE` (mm), and volume
+  (mm³) for PnP vs Orca with ratios; per-layer/view coverage IoU %,
+  PnP-only %, Orca-only %; automatic warning flags when a role's move count
+  or volume diverges by `> 2.0×` (including a role present in only one file)
+  or when uncovered Orca-only coverage exceeds `5.0%` of the union.
+
 ## Related Tools
 
 - `docs/17_agent_debugging.md` and `.agents/skills/debug-pipeline/SKILL.md`:
