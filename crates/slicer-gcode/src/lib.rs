@@ -10,6 +10,7 @@ pub mod compat;
 pub mod emit;
 pub mod error;
 pub mod estimator;
+pub mod flow_ratios;
 pub mod m73;
 pub mod roles;
 pub mod serialize;

@@ -106,6 +106,24 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "support_multi_bed_types",
     // Packet orca-feature-gaps_69: scalar nozzle hardness override.
     "nozzle_hrc",
+    // Packet orca-feature-gaps_33: flow ratios and small-area infill flow
+    // compensation.
+    "print_flow_ratio",
+    "top_solid_infill_flow_ratio",
+    "bottom_solid_infill_flow_ratio",
+    "brim_flow_ratio",
+    "set_other_flow_ratios",
+    "outer_wall_flow_ratio",
+    "inner_wall_flow_ratio",
+    "overhang_flow_ratio",
+    "sparse_infill_flow_ratio",
+    "internal_solid_infill_flow_ratio",
+    "gap_fill_flow_ratio",
+    "support_flow_ratio",
+    "support_interface_flow_ratio",
+    "first_layer_flow_ratio",
+    "small_area_infill_flow_compensation",
+    "small_area_infill_flow_compensation_model",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool
@@ -137,6 +155,8 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
     // Packet orca-feature-gaps_69: per-extruder type and per-tool HRC.
     "nozzle_type",
     "required_nozzle_HRC",
+    // Packet orca-feature-gaps_33: per-filament flow ratio (ADR-0075).
+    "filament_flow_ratio",
 ];
 
 /// Packet 11's host-published per-object key: canonical-model denied set

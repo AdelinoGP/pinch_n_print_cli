@@ -1999,6 +1999,12 @@ pub const DEFAULT_INTERNAL_SOLID_FILL_HOLDER: &str = "rectilinear-infill";
 /// absent. The registry row is unseeded; readers fall back to `0.0`.
 pub const DEFAULT_MODEL_ROTATION_DEG: f64 = 0.0;
 
+/// Canonical ten-pair default for `small_area_infill_flow_compensation_model`
+/// (`PrintConfig.cpp` `PrintConfigDef::init_fff_params`, rendered as the
+/// newline-joined string the host config surface carries).
+pub const DEFAULT_SMALL_AREA_INFILL_FLOW_COMPENSATION_MODEL: &str =
+    "0,0\n0.2,0.4444\n0.4,0.6145\n0.6,0.7059\n0.8,0.7619\n1.5,0.8571\n2,0.8889\n3,0.9231\n5,0.9520\n10,1";
+
 /// Denied scopes for a key that can only be stated once per whole print.
 ///
 /// Every sub-print scope is denied. Canonical order, low scope first; the
@@ -3281,6 +3287,237 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         selector: false,
         denied_scopes: TOOL_CAPABLE_SCOPES,
         vector_scope: VectorScope::Tool,
+    },
+    // Packet orca-feature-gaps_33: extrusion flow ratios and small-area infill
+    // flow compensation (canonical `GCode.cpp` `GCode::_extrude` and
+    // `SmallAreaInfillFlowCompensator`). Carried in `extensions` (frozen
+    // RegionMapIR layout) except per-tool `filament_flow_ratio`, which rides
+    // `VectorScope::Tool` (ADR-0075).
+    HostRuntimeKey {
+        key: "print_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.01),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "filament_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_FILAMENT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: TOOL_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Tool,
+    },
+    HostRuntimeKey {
+        key: "top_solid_infill_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "bottom_solid_infill_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "brim_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "set_other_flow_ratios",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "outer_wall_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "inner_wall_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "overhang_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "sparse_infill_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "internal_solid_infill_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "gap_fill_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "support_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "support_interface_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "first_layer_flow_ratio",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("1.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(2.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "small_area_infill_flow_compensation",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "small_area_infill_flow_compensation_model",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some(DEFAULT_SMALL_AREA_INFILL_FLOW_COMPENSATION_MODEL),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
     },
 ];
 
@@ -6176,6 +6413,24 @@ mod scope_eligibility_tests {
         "pnp_disabled_modules",
         // Packet orca-feature-gaps_69: scalar nozzle hardness override.
         "nozzle_hrc",
+        // Packet orca-feature-gaps_33: flow ratios and small-area infill flow
+        // compensation.
+        "print_flow_ratio",
+        "top_solid_infill_flow_ratio",
+        "bottom_solid_infill_flow_ratio",
+        "brim_flow_ratio",
+        "set_other_flow_ratios",
+        "outer_wall_flow_ratio",
+        "inner_wall_flow_ratio",
+        "overhang_flow_ratio",
+        "sparse_infill_flow_ratio",
+        "internal_solid_infill_flow_ratio",
+        "gap_fill_flow_ratio",
+        "support_flow_ratio",
+        "support_interface_flow_ratio",
+        "first_layer_flow_ratio",
+        "small_area_infill_flow_compensation",
+        "small_area_infill_flow_compensation_model",
     ];
 
     /// AC-1 tool-capable host keys. `nozzle_diameter` and `extruder_offset`
@@ -6191,6 +6446,8 @@ mod scope_eligibility_tests {
         // Packet orca-feature-gaps_69: per-extruder type and per-tool HRC.
         "nozzle_type",
         "required_nozzle_HRC",
+        // Packet orca-feature-gaps_33: per-filament flow ratio (ADR-0075).
+        "filament_flow_ratio",
     ];
 
     /// Packet 11: host-published per-object key with its own denied set
