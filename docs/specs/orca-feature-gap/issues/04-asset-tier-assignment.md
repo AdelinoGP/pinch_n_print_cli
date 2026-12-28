@@ -586,17 +586,18 @@ findings (the one flagged row was a stale-asset artifact).
 | `top_solid_infill_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 288) |
 
 ### Speed / Acceleration
-| `accel_to_decel_enable` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
-| `accel_to_decel_factor` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
-| `bridge_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
-| `default_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
-| `initial_layer_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
-| `inner_wall_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
-| `internal_solid_infill_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
-| `outer_wall_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
-| `sparse_infill_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
-| `top_surface_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
-| `travel_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
+| `accel_to_decel_enable` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, per-extruder `VectorScope::Extruder`; packet 289 legacy id) |
+| `accel_to_decel_factor` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, per-extruder `VectorScope::Extruder`; packet 289 legacy id) |
+| `bridge_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, per-extruder `VectorScope::Extruder`; packet 289 legacy id) |
+| `default_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, per-extruder `VectorScope::Extruder`; packet 289 legacy id) |
+| `initial_layer_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, per-extruder `VectorScope::Extruder`; packet 289 legacy id) |
+| `inner_wall_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, per-extruder `VectorScope::Extruder`; packet 289 legacy id) |
+| `internal_solid_infill_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, per-extruder `VectorScope::Extruder`; packet 289 legacy id) |
+| `outer_wall_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, per-extruder `VectorScope::Extruder`; packet 289 legacy id) |
+| `sparse_infill_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, per-extruder `VectorScope::Extruder`; packet 289 legacy id) |
+| `top_surface_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, per-extruder `VectorScope::Extruder`; packet 289 legacy id) |
+| `travel_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, per-extruder `VectorScope::Extruder`; packet 289 legacy id) |
+| `initial_layer_travel_acceleration` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **implemented in packet 35** (`orca-feature-gaps_35_speed-acceleration-emitter`, ticket 166 fold, `base_key = travel_acceleration`) |
 
 ### Speed / Advanced (Speed)
 | `extrusion_rate_smoothing_external_perimeter_only` | B | crates/slicer-gcode (post-loop smoothing stage over `GCodeIR` moves) — **in packet 290** by ticket 64 |

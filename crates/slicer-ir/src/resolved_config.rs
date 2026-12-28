@@ -2173,6 +2173,13 @@ pub struct HostKeyMeta {
     /// emission would change `CONFIG_BLOCK` bytes for every print (P96 AC-8),
     /// and on the fork-only `thumbnail_path` runtime row.
     pub omit_from_config_block: bool,
+    /// Key supplying the absolute base for relative (`%`) values.
+    ///
+    /// Mirrors `ConfigFieldEntry::base_key` for host declarations so the
+    /// reconciled registry carries it (`selected_base_key`) and
+    /// `expand_automatic_values` can expand a host-owned `float_or_percent`
+    /// value against its declared base.
+    pub base_key: Option<&'static str>,
 }
 
 impl HostKeyMeta {
@@ -2189,6 +2196,7 @@ impl HostKeyMeta {
         wire_type: None,
         advanced: false,
         omit_from_config_block: false,
+        base_key: None,
     };
 }
 
@@ -4106,6 +4114,170 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
         vector_scope: VectorScope::None,
+    },
+    // Packet orca-feature-gaps_35: per-role and travel acceleration emission
+    // (`GCode::_extrude`, `GCode::travel_to`, `GCodeWriter::set_acceleration_internal`,
+    // `GCodeWriter::set_accel_and_jerk`; canonical `PrintConfig.cpp`
+    // `PrintConfigDef::init_fff_params`). All twelve ride the `extensions`
+    // carrier (frozen `RegionMapIR` Postcard layout) and stay emitted to the
+    // G-code CONFIG_BLOCK (`omit_from_config_block: false`).
+    HostRuntimeKey {
+        key: "accel_to_decel_enable",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("true"),
+        meta: HostKeyMeta::NONE,
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "accel_to_decel_factor",
+        field_type: "percent",
+        scope: SCOPE_PRINT,
+        default: Some("50"),
+        meta: HostKeyMeta {
+            min: Some(1.0),
+            max: Some(100.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "default_acceleration",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("500"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "initial_layer_acceleration",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("300"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "inner_wall_acceleration",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("10000"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "outer_wall_acceleration",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("500"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "top_surface_acceleration",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("500"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "travel_acceleration",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("10000"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "bridge_acceleration",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("50%"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            base_key: Some("outer_wall_acceleration"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "sparse_infill_acceleration",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("100%"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            base_key: Some("default_acceleration"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "internal_solid_infill_acceleration",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("100%"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            base_key: Some("default_acceleration"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "initial_layer_travel_acceleration",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("100%"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            base_key: Some("travel_acceleration"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
     },
 ];
 
@@ -7017,6 +7189,31 @@ mod scope_eligibility_tests {
         "pnp_disabled_modules",
         // Packet orca-feature-gaps_69: scalar nozzle hardness override.
         "nozzle_hrc",
+        // P38 + P78 (packet 70): printer-level bed selection and compat gate.
+        "curr_bed_type",
+        "bed_temperature_formula",
+        "support_multi_bed_types",
+        // Packet 27: machine envelope, input shaping, and PLR.
+        "emit_machine_limits_to_gcode",
+        "enable_power_loss_recovery",
+        "input_shaping_emit",
+        "input_shaping_type",
+        "input_shaping_freq_x",
+        "input_shaping_freq_y",
+        "input_shaping_damp_x",
+        "input_shaping_damp_y",
+        "machine_max_acceleration_x",
+        "machine_max_acceleration_y",
+        "machine_max_acceleration_z",
+        "machine_max_acceleration_e",
+        "machine_max_junction_deviation",
+        "machine_min_extruding_rate",
+        "machine_min_travel_rate",
+        // Packet 71 (P42): multimaterial ooze prevention & preheat backtrace.
+        "ooze_prevention",
+        "standby_temperature_delta",
+        "preheat_time",
+        "preheat_steps",
         // Packet orca-feature-gaps_33: flow ratios and small-area infill flow
         // compensation.
         "print_flow_ratio",
@@ -7035,6 +7232,9 @@ mod scope_eligibility_tests {
         "first_layer_flow_ratio",
         "small_area_infill_flow_compensation",
         "small_area_infill_flow_compensation_model",
+        // Packet orca-feature-gaps_35: Klipper accel_to_decel print-wide flags.
+        "accel_to_decel_enable",
+        "accel_to_decel_factor",
     ];
 
     /// AC-1 tool-capable host keys. `nozzle_diameter` and `extruder_offset`
@@ -7050,8 +7250,35 @@ mod scope_eligibility_tests {
         // Packet orca-feature-gaps_69: per-extruder type and per-tool HRC.
         "nozzle_type",
         "required_nozzle_HRC",
+        // P38 + P78 (packet 70): 12 per-filament plate-temperature vectors.
+        "cool_plate_temp",
+        "cool_plate_temp_initial_layer",
+        "eng_plate_temp",
+        "eng_plate_temp_initial_layer",
+        "hot_plate_temp",
+        "hot_plate_temp_initial_layer",
+        "textured_plate_temp",
+        "textured_plate_temp_initial_layer",
+        "textured_cool_plate_temp",
+        "textured_cool_plate_temp_initial_layer",
+        "supertack_plate_temp",
+        "supertack_plate_temp_initial_layer",
+        // Packet 71 (P42): per-filament absolute standby temperature.
+        "idle_temperature",
         // Packet orca-feature-gaps_33: per-filament flow ratio (ADR-0075).
         "filament_flow_ratio",
+        // Packet orca-feature-gaps_35: per-extruder accelerations
+        // (`EXTRUDER_CAPABLE_SCOPES`, equal denied set to `TOOL_CAPABLE_SCOPES`).
+        "default_acceleration",
+        "initial_layer_acceleration",
+        "inner_wall_acceleration",
+        "outer_wall_acceleration",
+        "top_surface_acceleration",
+        "travel_acceleration",
+        "bridge_acceleration",
+        "sparse_infill_acceleration",
+        "internal_solid_infill_acceleration",
+        "initial_layer_travel_acceleration",
     ];
 
     /// Packet 11: host-published per-object key with its own denied set

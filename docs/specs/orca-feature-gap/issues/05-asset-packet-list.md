@@ -587,11 +587,13 @@ consumed.
 
 **Re-sized by ticket 62 (2026-09-07): 5 ratios + small-area pair in, one key returned, packet 288 authored.** `reduce_crossing_wall` (perimeter-avoiding travel enable) is returned to the queue as unimplemented with the missing planner named (no avoidance planner in tree — ticket-61 detour precedent; no new ticket). `set_other_flow_ratios` shed to P54 by ticket 61 — 9→8 there; P55 8→7+1 with a backward FORWARD-DEP on draft packet 287's gate (referenced, never redeclared). No queue-count change.
 
-### P56 — Speed / Acceleration — emitter (11 keys, Tier B; packet 289)
+### P56 — Speed / Acceleration — emitter (12 keys, Tier B; packet 289 / packet 35)
 
-`accel_to_decel_enable`, `accel_to_decel_factor`, `bridge_acceleration`, `default_acceleration`, `initial_layer_acceleration`, `inner_wall_acceleration`, `internal_solid_infill_acceleration`, `outer_wall_acceleration`, `sparse_infill_acceleration`, `top_surface_acceleration`, `travel_acceleration`
+`accel_to_decel_enable`, `accel_to_decel_factor`, `bridge_acceleration`, `default_acceleration`, `initial_layer_acceleration`, `inner_wall_acceleration`, `internal_solid_infill_acceleration`, `outer_wall_acceleration`, `sparse_infill_acceleration`, `top_surface_acceleration`, `travel_acceleration`, `initial_layer_travel_acceleration`
 
-**Authored by ticket 63 (2026-09-07): all 11 keys in, none shed, packet 289.** Tier B held, owner `crates/slicer-gcode` stands (all canonical reads emission-time; unwired `set_acceleration`/`set_travel_acceleration` reused, never forked); scalar-global is a recorded simplification (DEV-181(b) — canonical declares nine keys per-nozzle vector, model stays with ticket 125).
+**Authored by ticket 63 (2026-09-07): all 11 keys in, none shed, packet 289.** Tier B held, owner `crates/slicer-gcode` stands (all canonical reads emission-time; unwired `set_acceleration`/`set_travel_acceleration` reused, never forked); scalar-global was the legacy simplification (DEV-181(b)).
+
+**Implemented in `orca-feature-gaps_35_speed-acceleration-emitter` (2026-12-28):** all 11 keys plus `initial_layer_travel_acceleration` folded from ticket 166 are live in `HOST_RUNTIME_KEYS` with `omit_from_config_block: false`; all ten acceleration keys use ADR-0075 `VectorScope::Extruder` + `EXTRUDER_CAPABLE_SCOPES` (scalar-global retired), the four `float_or_percent` keys expand through `HostKeyMeta::base_key`, and Klipper `ACCEL_TO_DECEL` / `set_accel_and_jerk` are live. Short-travel overrides, the calibration-PA `outer_wall_acceleration` arm, `WipeTower::set_accelerations`, and warn-and-cap diagnostics are Rule 9 deferrals recorded in DEV-226.
 
 ### P57 — Speed / Advanced (Speed) — emitter (3 keys, Tier B; packet 290)
 

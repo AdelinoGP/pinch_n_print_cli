@@ -525,11 +525,12 @@ fn config_block_map_is_registry_driven() {
             "pnp_disabled_modules",
             "silent_mode",
             "support_base_fill_holder",
+            "support_interface_fill_holder",
             "thumbnail_path",
         ]
         .into_iter()
         .collect::<BTreeSet<_>>(),
-        "exactly the ten declared keys carry config_block = false"
+        "exactly the eleven declared keys carry config_block = false"
     );
 
     assert!(

@@ -1313,6 +1313,7 @@ fn live_host_channels_carry_the_adr_0075_vector_axes() {
             "hot_plate_temp_initial_layer",
             "idle_temperature",
             "nozzle_temperature_range_high",
+            // Packet orca-feature-gaps_69: per-tool filament hardness requirement.
             "required_nozzle_HRC",
             "supertack_plate_temp",
             "supertack_plate_temp_initial_layer",
@@ -1325,12 +1326,25 @@ fn live_host_channels_carry_the_adr_0075_vector_axes() {
     assert_eq!(
         keys_with(VectorScope::Extruder),
         [
+            // Packet orca-feature-gaps_35: ten per-extruder acceleration keys.
+            "bridge_acceleration",
+            "default_acceleration",
             "enable_pressure_advance",
+            // Packet 68: per-extruder XY offset.
             "extruder_offset",
+            "initial_layer_acceleration",
+            "initial_layer_travel_acceleration",
+            "inner_wall_acceleration",
+            "internal_solid_infill_acceleration",
             "nozzle_diameter",
+            // Packet orca-feature-gaps_69: per-extruder nozzle material.
             "nozzle_type",
+            "outer_wall_acceleration",
             "pressure_advance",
             "retract_length",
+            "sparse_infill_acceleration",
+            "top_surface_acceleration",
+            "travel_acceleration",
         ]
     );
     let machine_pairs = registry

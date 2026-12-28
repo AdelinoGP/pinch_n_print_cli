@@ -946,7 +946,7 @@ fn declaration_from_host_parts(
         vector_scope,
         selector,
         omit_from_config_block: meta.omit_from_config_block,
-        base_key: None,
+        base_key: meta.base_key.map(str::to_owned),
         host_meta: Some(meta),
         module_meta: None,
         is_host: true,

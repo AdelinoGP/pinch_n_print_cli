@@ -767,14 +767,18 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `support_top_z_distance` | float | `0.2` | >= 0 | — | `resolved_config.rs::ResolvedConfig` |
 | `top_fill_holder` | string | `"rectilinear-infill"` | — (holder of claim:top-fill (packet 37)) | — | `resolved_config.rs::ResolvedConfig` |
 | `top_shell_layers` | int | `3` | [1, 10] (deviates from OrcaSlicer's 4) | — | `resolved_config.rs::ResolvedConfig` |
+| `accel_to_decel_enable` | bool | `true` | — (canonical coBool, default true; Klipper SET_VELOCITY_LIMIT ACCEL_TO_DECEL suffix gate) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `accel_to_decel_factor` | percent | `50` | [1, 100] (canonical coPercent, default 50, min 1, max 100; Klipper ACCEL_TO_DECEL = accel * factor / 100 integer division) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `align_infill_direction_to_model` | bool | `false` | — (canonical coBool, default false; each angle-computing fill module adds the model rotation to its fill angle (canonical Layer::make_fills)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `bed_temperature_formula` | string | `"by_highest_temp"` | — (canonical coEnum BedTempFormula (by_first_filament | by_highest_temp), default by_highest_temp; selects first-filament vs max-over-used-tools bed temperature) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `bottom_solid_infill_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; unconditional multiplier for BottomSolidInfill) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `bottom_surface_filament_id` | int | `0` | — (canonical coInt, 1-based tool for bottom-surface roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `bridge_acceleration` | float_or_percent | `"50%"` | >= 0 (canonical coFloatsOrPercents nullable, default 50%, min 0; relative to outer_wall_acceleration) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `brim_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat (ticket 166), default 1.0, min 0, max 2; unconditional multiplier for Brim, unaffected by first_layer_flow_ratio) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `cool_plate_temp` | int | `35` | — (canonical coInts Cool Plate other-layers temp, default 35, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `cool_plate_temp_initial_layer` | int | `35` | — (canonical coInts Cool Plate initial-layer temp, default 35, range 0 to 120; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `curr_bed_type` | string | `"Cool Plate"` | — (canonical coEnum BedType (wire enum, 6 selectable plates), default Cool Plate; selects the active plate's *_plate_temp_initial_layer / *_plate_temp vector pair) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `default_acceleration` | float | `500` | >= 0 (canonical coFloats nullable, default 500 mm/s², min 0; master gate and print-path fallback) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `emit_machine_limits_to_gcode` | bool | `true` | — (canonical coBool, default true; outer gate of GCode::print_machine_envelope (Marlin, Marlin2, RepRapFirmware only)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `enable_power_loss_recovery` | string | `"printer_configuration"` | — (canonical coEnum printer_configuration | enable | disable, default printer_configuration; legacy 1/true/0/false accepted; Marlin2 emits M413 S1 at layer 2 and M413 S0 at end when enabled) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `eng_plate_temp` | int | `45` | — (canonical coInts Engineering Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -791,6 +795,9 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `hot_plate_temp` | int | `45` | — (canonical coInts High Temp Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `hot_plate_temp_initial_layer` | int | `45` | — (canonical coInts High Temp Plate initial-layer temp, default 45, range 0 to 300 (port sets min 0; canonical omits def->min); VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `idle_temperature` | int | `0` | 0 to 1500 (canonical coInts, default 0, range [0, 1500]; per-filament absolute standby temperature, 0 disables the absolute branch; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `initial_layer_acceleration` | float | `300` | >= 0 (canonical coFloats nullable, default 300 mm/s², min 0; first-layer print acceleration) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `initial_layer_travel_acceleration` | float_or_percent | `"100%"` | >= 0 (canonical coFloatsOrPercents nullable, default 100%, min 0; relative to travel_acceleration; first-layer travels (ticket 166)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `inner_wall_acceleration` | float | `10000` | >= 0 (canonical coFloats nullable, default 10000 mm/s², min 0; InnerWall / ThinWall) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `inner_wall_filament_id` | int | `0` | — (canonical coInt, 1-based tool for inner-wall roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `inner_wall_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; gated by set_other_flow_ratios, InnerWall and ThinWall) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `input_shaping_damp_x` | float | `0.1` | 0 to 1 (canonical coFloat damping ratio, default 0.1, range 0 to 1) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -800,6 +807,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `input_shaping_freq_y` | float | `0.0` | 0 to 1000 (canonical coFloat Hz, default 0, range 0 to 1000; 0 uses firmware frequency) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `input_shaping_type` | string | `"Default"` | — (canonical coEnum Default | MZV | ZV | ZVD | ZVDD | ZVDDD | EI | EI2 | 2HUMP_EI | EI3 | 3HUMP_EI | DAA | Disable; Disable forces M593 F0.00) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `internal_solid_filament_id` | int | `0` | — (canonical coInt, 1-based tool for internal-solid roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `internal_solid_infill_acceleration` | float_or_percent | `"100%"` | >= 0 (canonical coFloatsOrPercents nullable, default 100%, min 0; relative to default_acceleration; InternalSolidInfill) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `internal_solid_infill_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; gated by set_other_flow_ratios, InternalSolidInfill) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `machine_max_acceleration_e` | float-list | `[]` | >= 0 (canonical coFloats {normal, stealth} pair, element min 0; unseeded (M201 E)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `machine_max_acceleration_x` | float-list | `[]` | >= 0 (canonical coFloats {normal, stealth} pair, element min 0; unseeded so absent keys keep the envelope silent (M201 X)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -815,6 +823,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `nozzle_temperature_range_high` | int | `240` | — (canonical coInts, first entry scalar-subset; fallback for a zero filament_flush_temp) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `nozzle_type` | enum | `"undefine"` | — (canonical coEnums per-extruder nozzle material (undefine, hardened_steel, stainless_steel, tungsten_carbide, brass); vector_scope = "extruder") | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `ooze_prevention` | bool | `false` | — (canonical coBool, default false; parks the inactive extruder at standby and enables the preheat backtrace) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `outer_wall_acceleration` | float | `500` | >= 0 (canonical coFloats nullable, default 500 mm/s², min 0; OuterWall and bridge_acceleration base) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `outer_wall_filament_id` | int | `0` | — (canonical coInt, 1-based tool for outer-wall roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `outer_wall_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; gated by set_other_flow_ratios, OuterWall) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `overhang_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; gated by set_other_flow_ratios, applies to wall points carrying overhang_quartile) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -830,6 +839,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `set_other_flow_ratios` | bool | `false` | — (canonical coBool, default false; master gate for the nine role/overhang/first-layer flow ratios) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `small_area_infill_flow_compensation` | bool | `false` | — (canonical coBool, default false; enables per-segment PCHIP small-area infill flow compensation on solid roles) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `small_area_infill_flow_compensation_model` | string | `"0,0\n0.2,0.4444\n0.4,0.6145\n0.6,0.7059\n0.8,0.…"` | — (canonical coStrings `small_area_infill_flow_compensation_model`, ten (length_mm, factor) pairs joined by newlines; parsed by SmallAreaInfillFlowCompensator (Fritsch-Carlson PCHIP)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `sparse_infill_acceleration` | float_or_percent | `"100%"` | >= 0 (canonical coFloatsOrPercents nullable, default 100%, min 0; relative to default_acceleration; SparseInfill) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `sparse_infill_filament_id` | int | `0` | — (canonical coInt, 1-based tool for sparse-infill roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `sparse_infill_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; gated by set_other_flow_ratios, SparseInfill) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `standby_temperature_delta` | int | `-5` | -1500 to 1500 (canonical coInt, default -5, range [-1500, 1500]; delta applied when the per-filament idle_temperature is 0) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -845,10 +855,12 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `textured_plate_temp_initial_layer` | int | `45` | — (canonical coInts Textured PEI Plate initial-layer temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `thumbnail_path` | string | `""` | — (absent/empty = no THUMBNAIL_BLOCK; CLI --thumbnail overrides (packet 55)) | — | `pipeline.rs::DEFAULT_THUMBNAIL_PATH` |
 | `top_solid_infill_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; unconditional multiplier for TopSolidInfill) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `top_surface_acceleration` | float | `500` | >= 0 (canonical coFloats nullable, default 500 mm/s², min 0; TopSolidInfill) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `top_surface_expansion` | float | `0.0` | — (canonical coFloat mm, default 0.0, min 0; grows each connected island's exposed top surface by this distance (PrePass::ShellClassification) and gates inner-wall replacement under only_one_wall_top) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `top_surface_expansion_direction` | string | `"inward_and_outward"` | — (canonical coEnum TopSurfaceExpansionDirection (inward_and_outward | inward | outward), wire enum; filters growth to holes, past the outer edge, or both) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `top_surface_expansion_margin` | float | `0.0` | — (canonical coFloat mm, default 0.0, range 0 to 10; holds the expanded top surface clear of the wall band by this margin) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `top_surface_filament_id` | int | `0` | — (canonical coInt, 1-based tool for top-surface roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `travel_acceleration` | float | `10000` | >= 0 (canonical coFloats nullable, default 10000 mm/s², min 0; layer-1+ travels and initial_layer_travel_acceleration base) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `use_relative_e_distances` | bool | `true` | — (false selects M82; serializer issues G92 E0 on mode change (packet 54)) | — | `run.rs::DEFAULT_USE_RELATIVE_E_DISTANCES` |
 | `wall_generator` | string | `"classic"` | — (values classic or arachne; selects the perimeter-generator claim holder (com.core.classic-perimeters vs com.core.arachne-perimeters) at module-load time, before ResolvedConfig exists (packet 112 Step 10)) | — | `slicer-scheduler::execution_plan::DEFAULT_WALL_GENERATOR` |
 <!-- END GENERATED: host-speeds -->

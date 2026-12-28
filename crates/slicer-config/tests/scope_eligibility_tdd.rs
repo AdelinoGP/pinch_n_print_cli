@@ -145,6 +145,9 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "first_layer_flow_ratio",
     "small_area_infill_flow_compensation",
     "small_area_infill_flow_compensation_model",
+    // Packet orca-feature-gaps_35: Klipper accel_to_decel print-wide flags.
+    "accel_to_decel_enable",
+    "accel_to_decel_factor",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool
@@ -180,6 +183,18 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
     "idle_temperature",
     // Packet orca-feature-gaps_33: per-filament flow ratio (ADR-0075).
     "filament_flow_ratio",
+    // Packet orca-feature-gaps_35: per-extruder accelerations
+    // (`EXTRUDER_CAPABLE_SCOPES`, equal denied set to `TOOL_CAPABLE_SCOPES`).
+    "default_acceleration",
+    "initial_layer_acceleration",
+    "inner_wall_acceleration",
+    "outer_wall_acceleration",
+    "top_surface_acceleration",
+    "travel_acceleration",
+    "bridge_acceleration",
+    "sparse_infill_acceleration",
+    "internal_solid_infill_acceleration",
+    "initial_layer_travel_acceleration",
 ];
 
 /// Packet 11's host-published per-object key: canonical-model denied set
@@ -828,6 +843,70 @@ fn denied_scope_is_rejected_atomically() {
             scope: modifier_scope,
         },
         "the error must name the exact denied pair"
+    );
+}
+
+/// Packet orca-feature-gaps_35 AC-4: the per-extruder acceleration rows carry
+/// `EXTRUDER_CAPABLE_SCOPES`, so an object-scope override is rejected naming
+/// the key while the extruder scope is admitted and reaches the resolved
+/// extension carrier.
+#[test]
+fn acceleration_object_scope_is_denied_while_extruder_scope_resolves() {
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .expect("live host registry must assemble")
+        .registry;
+
+    let object_scope = ConfigScope::Object("obj-a".to_owned());
+    let error = resolve_scope_stack(
+        &registry,
+        &scoped([(
+            object_scope.clone(),
+            delta([("outer_wall_acceleration", ConfigValue::Float(2000.0))]),
+        )]),
+        &ResolutionTarget {
+            object_id: "obj-a".to_owned(),
+            ..ResolutionTarget::default()
+        },
+        &expansion(),
+    )
+    .expect_err("object-scope outer_wall_acceleration must be rejected");
+    assert_eq!(
+        error,
+        ResolutionError::ScopeDenied {
+            key: "outer_wall_acceleration".to_owned(),
+            scope: object_scope.clone(),
+        }
+    );
+    assert!(
+        error.to_string().contains("outer_wall_acceleration"),
+        "the rejection must name the key, got {error}"
+    );
+
+    let resolved = resolve_scope_stack(
+        &registry,
+        &scoped([(
+            ConfigScope::Extruder(1),
+            delta([("outer_wall_acceleration", ConfigValue::Float(2000.0))]),
+        )]),
+        &ResolutionTarget {
+            extruder_index: Some(1),
+            ..ResolutionTarget::default()
+        },
+        &expansion(),
+    )
+    .expect("extruder-scope outer_wall_acceleration must resolve");
+    assert_eq!(
+        resolved.extensions.get("outer_wall_acceleration"),
+        Some(&ConfigValue::Float(2000.0)),
+        "the extruder override must reach the resolved extensions"
+    );
+    assert_eq!(
+        resolved.extensions.get("bridge_acceleration"),
+        Some(&ConfigValue::FloatOrPercent {
+            value: 1000.0,
+            is_percent: false,
+        }),
+        "bridge_acceleration 50% must expand against the extruder outer_wall_acceleration"
     );
 }
 
