@@ -137,7 +137,7 @@ fn outer_wall_f_values(gcode_ir: &GCodeIR) -> Vec<f32> {
 fn zero_role_speed_uses_move_geometry_and_volumetric_limit() {
     // 8.0 mm³/s ÷ (0.4 × 0.2 × 1.0) = 100 mm/s × 60 = F6000.
     let layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: Z_FIRST_LAYER,
         ordered_entities: vec![outer_wall_entity(
             1,
@@ -205,7 +205,7 @@ fn per_tool_volumetric_auto_and_explicit_speed_are_distinct() {
     tool_configs.insert(0, config_with_volumetric_max(HEIGHT_MM, 8.0));
     tool_configs.insert(1, config_with_volumetric_max(HEIGHT_MM, 12.0));
     let layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: Z_FIRST_LAYER,
         ordered_entities: vec![
             outer_wall_entity(1, 0, two_point_path(Z_FIRST_LAYER, WIDTH_MM, FLOW), 1.0),
@@ -244,7 +244,7 @@ fn per_tool_volumetric_auto_and_explicit_speed_are_distinct() {
     // `max = 8.0` also proves the explicit value is not replaced by auto speed.
     for max in [0.0f32, 1.0f32, 8.0f32] {
         let layer = LayerCollectionIR {
-            global_layer_index: 0,
+            global_layer_index: 1,
             z: Z_FIRST_LAYER,
             ordered_entities: vec![outer_wall_entity(
                 1,
@@ -283,7 +283,7 @@ fn missing_tool_volumetric_maximum_uses_global_value() {
     let mut tool_configs: BTreeMap<u32, ResolvedConfig> = BTreeMap::new();
     tool_configs.insert(0, config_with_volumetric_max(HEIGHT_MM, 8.0));
     let layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: Z_FIRST_LAYER,
         ordered_entities: vec![outer_wall_entity(
             1,
@@ -352,7 +352,7 @@ fn try_auto_emit_with_configs(
     speed_factor: f32,
 ) -> Result<GCodeIR, GCodeEmitError> {
     let layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: Z_FIRST_LAYER,
         ordered_entities: vec![outer_wall_entity(
             1,
@@ -571,7 +571,7 @@ fn automatic_invalid_tool_override_does_not_fall_back_to_global() {
 #[test]
 fn zero_role_speed_auto_base_tracks_width_flow_factor_clamp_and_layer_height() {
     let first_layer = LayerCollectionIR {
-        global_layer_index: 0,
+        global_layer_index: 1,
         z: Z_FIRST_LAYER,
         ordered_entities: vec![
             // Per-point width on the destination point: 0.5 → 80 mm/s → F4800,
@@ -595,7 +595,7 @@ fn zero_role_speed_auto_base_tracks_width_flow_factor_clamp_and_layer_height() {
         ..Default::default()
     };
     let second_layer = LayerCollectionIR {
-        global_layer_index: 1,
+        global_layer_index: 2,
         // 0.5 − 0.2 = 0.3 mm height delta → 8.0 ÷ (0.4 × 0.3) = 66.667 mm/s
         // → F4000, proving the live layer delta (not the first-layer seed).
         z: 0.5,

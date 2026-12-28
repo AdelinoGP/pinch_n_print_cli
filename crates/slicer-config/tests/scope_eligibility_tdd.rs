@@ -155,6 +155,8 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "gcode_label_objects",
     "gcode_comments",
     "gcode_skip_config_block",
+    // Packet orca-feature-gaps_37: first-layer speeds and slow-down ramp.
+    "slow_down_layers",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool

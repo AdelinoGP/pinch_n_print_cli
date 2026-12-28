@@ -358,6 +358,39 @@ fn host_runtime_keys_match_constants() {
         "physical_extruder_map is a whole-print int-list, not a vector-scope key"
     );
 
+    // Packet orca-feature-gaps_37: `slow_down_layers` doc row mirrors its live
+    // `HOST_RUNTIME_KEYS` declaration (int, default 0, min 0, scalar-global).
+    let slow_down_layers = rows
+        .iter()
+        .find(|row| row.key == "slow_down_layers")
+        .expect("HOST_RUNTIME_KEYS must declare slow_down_layers");
+    assert_eq!(slow_down_layers.field_type, "int");
+    assert_eq!(slow_down_layers.scope, "print");
+    assert_eq!(slow_down_layers.default, Some("0"));
+    assert_eq!(slow_down_layers.meta.min, Some(0.0));
+    assert!(!slow_down_layers.meta.omit_from_config_block);
+    assert_eq!(slow_down_layers.vector_scope, slicer_ir::VectorScope::None);
+    assert_eq!(
+        t["slow_down_layers"]["type"].as_str(),
+        Some(slow_down_layers.field_type),
+        "host-keys.toml slow_down_layers type != HOST_RUNTIME_KEYS field_type"
+    );
+    assert_eq!(
+        doc_num(&t["slow_down_layers"]),
+        slow_down_layers
+            .default
+            .expect("slow_down_layers has a default")
+            .parse::<f64>()
+            .expect("slow_down_layers default is numeric"),
+        "host-keys.toml slow_down_layers default != HOST_RUNTIME_KEYS default"
+    );
+    let mut config = ResolvedConfig::default();
+    assert_eq!(config.slow_down_layers(), 0);
+    config
+        .extensions
+        .insert("slow_down_layers".to_owned(), ConfigValue::Int(3));
+    assert_eq!(config.slow_down_layers(), 3);
+
     // Packet orca-feature-gaps_69: the nozzle hardness trio doc rows mirror
     // their live `HOST_RUNTIME_KEYS` declarations.
     for key in ["nozzle_hrc", "nozzle_type", "required_nozzle_HRC"] {

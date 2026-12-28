@@ -373,8 +373,9 @@ fn host_runtime_rows_are_exact() {
     // jerk and first-layer JD rows + four packet-74 ZAA rows + eight packet-22
     // retraction/restart/lift/cut-placeholder rows + five packet-25 spiral-vase
     // rows + four packet-24 G-code output-mode rows + one packet-48
-    // counterbore-hole-bridging row = 167.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 167);
+    // counterbore-hole-bridging row + one packet orca-feature-gaps_37
+    // slow_down_layers row = 168.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 168);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -757,6 +758,8 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "gcode_skip_config_block",
             // Packet orca-feature-gaps_48 (`_48(b)`): counterbore hole bridging.
             "counterbore_hole_bridging",
+            // Packet orca-feature-gaps_37: first-layer speeds and slow-down ramp.
+            "slow_down_layers",
         ]
     );
 

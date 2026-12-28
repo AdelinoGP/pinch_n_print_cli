@@ -453,6 +453,21 @@ impl ResolvedConfig {
         }
     }
 
+    /// Number of initial model layers over which canonical
+    /// `GCode::_extrude` linearly ramps from the first-layer speeds to the
+    /// per-role speed (`slow_down_layers`, `coInt`, default 0, min 0).
+    ///
+    /// Carried in [`ResolvedConfig::extensions`] rather than as a typed field
+    /// so the frozen `RegionMapIR` Postcard layout is untouched. Absent or
+    /// negative values read as `0`.
+    #[must_use]
+    pub fn slow_down_layers(&self) -> u32 {
+        match self.extensions.get("slow_down_layers") {
+            Some(ConfigValue::Int(value)) if *value >= 0 => *value as u32,
+            _ => 0,
+        }
+    }
+
     /// Module ID holding `claim:internal-solid-fill` (ADR-0076).
     ///
     /// The internal-solid fill axis is an extension holder key declared as a
@@ -4985,6 +5000,24 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    // Packet orca-feature-gaps_37: canonical `slow_down_layers` (`coInt`,
+    // default 0, min 0; `PrintConfig.cpp::PrintConfigDef::init_fff_params`).
+    // Linear ramp from the first-layer speeds to the role speed over the first
+    // N model layers (`GCode.cpp::_extrude`). Carried in `extensions` to keep
+    // the frozen `RegionMapIR` Postcard layout untouched.
+    HostRuntimeKey {
+        key: "slow_down_layers",
+        field_type: "int",
+        scope: SCOPE_PRINT,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
         vector_scope: VectorScope::None,
     },
 ];

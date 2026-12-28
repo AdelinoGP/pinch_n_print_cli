@@ -261,7 +261,14 @@ pub const SPEED_META: [Option<HostKeyMeta>; SPEED_KEY_COUNT] = [
     None, // travel_speed_z (Orca identity)
     None, // initial_layer_speed (Orca identity)
     None, // initial_layer_infill_speed (Orca identity)
-    None, // initial_layer_travel_speed (Orca identity)
+    Some(HostKeyMeta {
+        // initial_layer_travel_speed — canonical coFloatsOrPercents over
+        // travel_speed (`PrintConfigDef::init_fff_params`), so the registry
+        // must retain the percent bit for `FeedrateConfig::from_raw_config`
+        // to resolve `50%` against `travel_speed` (packet 37, Rule 8 case 7).
+        wire_type: Some("float_or_percent"),
+        ..HOST_META_NONE
+    }),
     None, // wipe_speed (Orca identity)
     Some(HostKeyMeta {
         // overhang_1_4_speed

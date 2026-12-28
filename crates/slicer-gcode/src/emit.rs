@@ -262,6 +262,17 @@ pub trait GCodeEmitter {
         None
     }
 
+    /// Resolved travel feedrate in mm/min for finalization-aware travel
+    /// inserts on `layer_index`.
+    ///
+    /// Canonical `GCodeWriter.cpp` selects `initial_layer_travel_speed` for the
+    /// first layer (`m_is_first_layer`) and `travel_speed` afterwards. The
+    /// default layer-unaware implementation delegates to
+    /// [`Self::travel_feedrate_mm_per_min`].
+    fn travel_feedrate_for_layer_mm_per_min(&self, _layer_index: u32) -> Option<f32> {
+        self.travel_feedrate_mm_per_min()
+    }
+
     /// Whether this emitter should retain structured layers for Preview IR.
     ///
     /// The default is false so existing emitters and legacy slices pay no
@@ -825,7 +836,7 @@ impl DefaultGCodeEmitter {
             y: Some(ly - new_offset.1),
             z: None,
             e: None,
-            f: self.travel_feedrate_mm_per_min(),
+            f: self.travel_feedrate_for_layer_mm_per_min(layer_index),
             role: ExtrusionRole::Custom("Travel".to_string()),
         });
     }
@@ -1359,7 +1370,7 @@ impl DefaultGCodeEmitter {
             y: Some(y),
             z: None,
             e: None,
-            f: self.travel_feedrate_mm_per_min(),
+            f: self.travel_feedrate_for_layer_mm_per_min(layer_index),
             role: ExtrusionRole::Custom("Travel".to_string()),
         });
     }
@@ -1675,14 +1686,21 @@ impl DefaultGCodeEmitter {
         &self,
         role: &ExtrusionRole,
         tool: u32,
+        layer_index: u32,
         speed_factor: f32,
         width: f32,
         height_delta: f32,
         flow_factor: f32,
     ) -> Result<f32, GCodeEmitError> {
         let base_speed = self.role_base_speed_mm_per_s(role);
-        if base_speed != 0.0 {
-            return Ok(self.feedrate_from_base_mm_per_s(base_speed, speed_factor));
+        let adjusted_base = self.adjust_layer_speed(role, base_speed, layer_index);
+        if base_speed != 0.0 || adjusted_base != 0.0 {
+            // A nonzero base, or a first-layer / over-raft / skirt override
+            // that already selected a speed from a zero placeholder base (e.g.
+            // `skirt_speed = 0` on layer 0), bypasses the volumetric AUTO
+            // branch. Canonical's auto branch only fires when no speed was
+            // selected at all; the first-layer branch then replaces it.
+            return Ok(self.feedrate_from_base_mm_per_s(adjusted_base, speed_factor));
         }
 
         // A non-finite factor cannot be clamped meaningfully (`f32::clamp`
@@ -1782,7 +1800,8 @@ impl DefaultGCodeEmitter {
         // factor overflows f32; a tiny base rounds to `F0`), so the actual
         // returned value — not just the inputs that seeded it — must be
         // validated before it reaches the command stream.
-        let f_value = self.feedrate_from_base_mm_per_s(base_speed, speed_factor);
+        let adjusted = self.adjust_layer_speed(role, base_speed, layer_index);
+        let f_value = self.feedrate_from_base_mm_per_s(adjusted, speed_factor);
         if !(f_value.is_finite() && f_value > 0.0) {
             return Err(GCodeEmitError::Emit(format!(
                 "automatic volumetric speed: derived feedrate must be finite and positive after \
@@ -1792,6 +1811,91 @@ impl DefaultGCodeEmitter {
         }
         Ok(f_value)
     }
+
+    /// Applies canonical `GCode::_extrude` first-layer and `slow_down_layers`
+    /// speed adjustment for `layer_index` (`support_raft_layers`-aware).
+    fn adjust_layer_speed(
+        &self,
+        role: &ExtrusionRole,
+        base_speed_mm_per_s: f32,
+        layer_index: u32,
+    ) -> f32 {
+        adjust_layer_speed_mm_per_s(
+            role,
+            base_speed_mm_per_s,
+            layer_index,
+            raft_layers_from_config(&self.resolved_config),
+            self.resolved_config.slow_down_layers(),
+            &self.feedrate_config,
+        )
+    }
+}
+
+/// Canonical `ExtrusionEntity.hpp::is_perimeter` role set:
+/// `erPerimeter || erExternalPerimeter || erOverhangPerimeter`.
+fn is_perimeter_role(role: &ExtrusionRole) -> bool {
+    matches!(
+        role,
+        ExtrusionRole::OuterWall | ExtrusionRole::InnerWall | ExtrusionRole::ThinWall
+    )
+}
+
+/// Reads `support_raft_layers` from the resolved-config extension carrier
+/// (`Int` clamped to `>= 0`, matching `extension_u32` in
+/// `crates/slicer-runtime/src/builtins/support_analysis_producer.rs`).
+fn raft_layers_from_config(config: &ResolvedConfig) -> u32 {
+    match config.extensions.get("support_raft_layers") {
+        Some(ConfigValue::Int(value)) => (*value).max(0) as u32,
+        _ => 0,
+    }
+}
+
+/// Canonical `GCode::_extrude` (`GCode.cpp`) layer-aware speed selection:
+/// first-layer / over-raft speeds, the `slow_down_layers` linear ramp, and the
+/// post-branch `skirt_speed` override. The ramp computes in `f64` matching
+/// `libslic3r.h::lerp` and narrows before `feedrate_from_base_mm_per_s`, so the
+/// blend ratio never passes through the ADR-0052 speed-factor clamp.
+fn adjust_layer_speed_mm_per_s(
+    role: &ExtrusionRole,
+    base_speed_mm_per_s: f32,
+    layer_index: u32,
+    raft_layers: u32,
+    slow_down_layers: u32,
+    feedrate_config: &FeedrateConfig,
+) -> f32 {
+    let on_first_layer = layer_index == 0;
+    let object_layer_over_raft = raft_layers > 0 && layer_index == raft_layers;
+    let mut speed = base_speed_mm_per_s;
+    if on_first_layer || object_layer_over_raft {
+        speed = if matches!(role, ExtrusionRole::BottomSolidInfill) {
+            feedrate_config.initial_layer_infill_speed
+        } else if is_perimeter_role(role) || matches!(role, ExtrusionRole::Brim) {
+            feedrate_config.initial_layer_speed
+        } else {
+            feedrate_config.initial_layer_infill_speed
+        };
+    } else if slow_down_layers > 1
+        && layer_index > raft_layers
+        && layer_index.saturating_sub(raft_layers) < slow_down_layers
+        && !matches!(role, ExtrusionRole::BottomSolidInfill | ExtrusionRole::Brim)
+    {
+        let first_layer_speed = if is_perimeter_role(role) {
+            feedrate_config.initial_layer_speed
+        } else {
+            feedrate_config.initial_layer_infill_speed
+        };
+        let speed_f64 = f64::from(base_speed_mm_per_s);
+        let first_f64 = f64::from(first_layer_speed);
+        if first_f64 < speed_f64 {
+            let t = f64::from(layer_index - raft_layers) / f64::from(slow_down_layers);
+            let blended = (1.0 - t) * first_f64 + t * speed_f64;
+            speed = speed_f64.min(blended) as f32;
+        }
+    }
+    if matches!(role, ExtrusionRole::Skirt) && feedrate_config.skirt_speed > 0.0 {
+        speed = feedrate_config.skirt_speed;
+    }
+    speed
 }
 
 /// Canonical `ExtrusionEntity.hpp::is_infill` role set: the seven roles
@@ -2212,6 +2316,16 @@ impl GCodeEmitter for DefaultGCodeEmitter {
     /// Resolved travel feedrate in mm/min for finalization-aware travel inserts.
     fn travel_feedrate_mm_per_min(&self) -> Option<f32> {
         Some(self.feedrate_config.travel_speed * 60.0)
+    }
+
+    /// Canonical `GCodeWriter.cpp` first-layer travel speed: layer 0 emits
+    /// `initial_layer_travel_speed`, every other layer `travel_speed`.
+    fn travel_feedrate_for_layer_mm_per_min(&self, layer_index: u32) -> Option<f32> {
+        if layer_index == 0 {
+            Some(self.feedrate_config.initial_layer_travel_speed * 60.0)
+        } else {
+            Some(self.feedrate_config.travel_speed * 60.0)
+        }
     }
 
     fn preview_capture_enabled(&self) -> bool {
@@ -3591,6 +3705,7 @@ impl DefaultGCodeEmitter {
                             self.resolve_extrusion_feedrate(
                                 role,
                                 state.current_tool,
+                                layer.global_layer_index,
                                 profile
                                     .and_then(|p| p.get(original_index).copied())
                                     .unwrap_or(entity.path.speed_factor),
@@ -3681,10 +3796,7 @@ impl DefaultGCodeEmitter {
                             y: None,
                             z: Some(hop_z),
                             e: None,
-                            f: self.resolve_feedrate(
-                                &ExtrusionRole::Custom("Travel".to_string()),
-                                1.0,
-                            ),
+                            f: self.travel_feedrate_for_layer_mm_per_min(layer.global_layer_index),
                             role: ExtrusionRole::Custom("Travel".to_string()),
                         });
                     }
@@ -3708,10 +3820,7 @@ impl DefaultGCodeEmitter {
                             z: None,
                             e: None,
                             f: tm.f.or_else(|| {
-                                self.resolve_feedrate(
-                                    &ExtrusionRole::Custom("Travel".to_string()),
-                                    1.0,
-                                )
+                                self.travel_feedrate_for_layer_mm_per_min(layer.global_layer_index)
                             }),
                             role: ExtrusionRole::Custom("Travel".to_string()),
                         });
@@ -3892,7 +4001,7 @@ impl DefaultGCodeEmitter {
                         y: None,
                         z: Some(layer_z),
                         e: None,
-                        f: self.resolve_feedrate(&ExtrusionRole::Custom("Travel".to_string()), 1.0),
+                        f: self.travel_feedrate_for_layer_mm_per_min(layer.global_layer_index),
                         role: ExtrusionRole::Custom("Travel".to_string()),
                     });
                 }

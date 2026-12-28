@@ -801,7 +801,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `gap_infill_speed` | float | `30.0` | >= 0 (0 selects emitter-owned volumetric AUTO (ADR-0072)) | — | `feedrate.rs::FeedrateConfig` |
 | `initial_layer_infill_speed` | float | `60.0` | > 0 | — | `feedrate.rs::FeedrateConfig` |
 | `initial_layer_speed` | float | `30.0` | > 0 | — | `feedrate.rs::FeedrateConfig` |
-| `initial_layer_travel_speed` | float | `120.0` | > 0 | — | `feedrate.rs::FeedrateConfig` |
+| `initial_layer_travel_speed` | float_or_percent | `120.0` | > 0 (canonical coFloatsOrPercents over travel_speed; percent resolves in FeedrateConfig::from_raw_config) | — | `feedrate.rs::FeedrateConfig` |
 | `inner_wall_speed` | float | `60.0` | >= 0 (0 selects emitter-owned volumetric AUTO (ADR-0072)) | — | `feedrate.rs::FeedrateConfig` |
 | `internal_bridge_speed` | float_or_percent | `37.5` | > 0 | — | `feedrate.rs::FeedrateConfig` |
 | `internal_solid_infill_speed` | float | `100.0` | > 0 | — | `feedrate.rs::FeedrateConfig` |
@@ -943,6 +943,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `retract_restart_extra` | float | `0.0` | — (canonical coFloats key retract_restart_extra, default 0.0 mm; added to normal unretract length (GCodeWriter::retract); VectorScope::Extruder) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `retract_restart_extra_toolchange` | float | `0.0` | — (canonical coFloats key retract_restart_extra_toolchange, default 0.0 mm; added to the first unretract after a toolchange (GCodeWriter::retract_for_toolchange); VectorScope::Extruder) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `set_other_flow_ratios` | bool | `false` | — (canonical coBool, default false; master gate for the nine role/overhang/first-layer flow ratios) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `slow_down_layers` | int | `0` | >= 0 (canonical coInt, default 0, min 0; linear ramp from initial_layer_* to role speed over the first N model layers (GCode.cpp::_extrude)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `small_area_infill_flow_compensation` | bool | `false` | — (canonical coBool, default false; enables per-segment PCHIP small-area infill flow compensation on solid roles) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `small_area_infill_flow_compensation_model` | string | `"0,0\n0.2,0.4444\n0.4,0.6145\n0.6,0.7059\n0.8,0.…"` | — (canonical coStrings `small_area_infill_flow_compensation_model`, ten (length_mm, factor) pairs joined by newlines; parsed by SmallAreaInfillFlowCompensator (Fritsch-Carlson PCHIP)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `sparse_infill_acceleration` | float_or_percent | `"100%"` | >= 0 (canonical coFloatsOrPercents nullable, default 100%, min 0; relative to default_acceleration; SparseInfill) | base `default_acceleration` | `resolved_config.rs::HOST_RUNTIME_KEYS` |

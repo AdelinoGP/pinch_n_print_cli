@@ -606,7 +606,7 @@ findings (the one flagged row was a stale-asset artifact).
 | `max_volumetric_extrusion_rate_slope_segment_length` | B | crates/slicer-gcode (post-loop smoothing stage over `GCodeIR` moves) — **in packet 290** by ticket 64 |
 
 ### Speed / Initial layer speed
-| `slow_down_layers` | B | crates/slicer-gcode (per-entity slow-down blend in emit.rs over the feedrate.rs table) — **in packet 291** by ticket 65 |
+| `slow_down_layers` | B | crates/slicer-gcode (per-entity slow-down blend in emit.rs over the feedrate.rs table, plus absorbed ticket 208's live `initial_layer_speed` / `initial_layer_infill_speed` / `initial_layer_travel_speed` wiring) — **implemented in packet `orca-feature-gaps_37_slow-down-layers-initial-layer-speed`** (legacy packet 291, ticket 65 + ticket 208/219) |
 
 ### Speed / Jerk (XY)
 | `default_jerk` | B | crates/slicer-gcode (per-entity jerk-selection stage in emit.rs) — **in packet 292** by ticket 66 |
