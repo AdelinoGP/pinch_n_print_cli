@@ -44,8 +44,8 @@ Buffering requirement:
 
 ```json
 {
-  "schema_version": "1.5.0",
-  "event": "phase_start|phase_complete|layer_start|layer_complete|module_error|validation_error|cancelled|slice_stats|slice_complete",
+  "schema_version": "1.6.0",
+  "event": "phase_start|phase_complete|layer_start|layer_complete|module_error|validation_error|cancelled|slice_stats|slice_complete|slice_warning",
   "timestamp_ms": 1735843200123,
   "slice_id": "9f9075ad-2bd8-4e9a-a2f5-3b9055d2f239",
   "phase": "prepass|per_layer|postpass|validation",
@@ -61,6 +61,12 @@ Buffering requirement:
     "fatal": true,
     "suggestion": "Verify wall-loop feature flag cardinality",
     "reason": "numerical-edge-ambiguity"
+  },
+  "warning": {
+    "level": 3,
+    "error_code": "1000C002",
+    "msg": "the_actual_nozzle_hrc_smaller_than_the_required_nozzle_hrc",
+    "params": ["0"]
   }
 }
 ```
@@ -87,12 +93,14 @@ Field semantics:
 | `validation_error` | `schema_version,event,timestamp_ms,slice_id,phase,status,error`                                                 |
 | `cancelled`        | `schema_version,event,timestamp_ms,slice_id,status` (`status` is always `fatal_error`, stamped by the `ProgressEvent::cancelled` constructor; no `phase`, `stage`, or `layer_index` — see Canonical Event Sequences below) |
 | `slice_complete`   | `schema_version,event,timestamp_ms,slice_id,status,degraded,elapsed_ms,fatal_error_count,non_fatal_error_count` |
+| `slice_warning`    | `schema_version,event,timestamp_ms,slice_id,phase,status,warning` (`warning` = `{level,error_code,msg,params}`; emitted after export, strictly before `slice_stats`/`slice_complete`; carries no `error` object and never sets `degraded`) |
 
 Rules:
 
 - Fields not listed for an event are optional unless otherwise stated.
 - `degraded` is required on `layer_complete` and `slice_complete`.
 - `error` object is required for `module_error` and `validation_error`.
+- `slice_warning` is advisory (non-fatal): `SliceEventCollector` leaves `fatal_error_count`, `non_fatal_error_count`, and `degraded` untouched on it.
 - `slice_stats.layer_count` is `PrintMetadata.layer_count` (`crates/slicer-ir/src/slice_ir.rs`), the number of emitted layer rows. Under `print_sequence = "by object"` with more than one object it is the sum of the per-instance layer rows, not the global layer count; `phase_start.layer_count` stays the planned global layer count (packet `orca-feature-gaps_58_by-object-emission`).
 
 ## Required Events
@@ -188,7 +196,7 @@ Cancellation (`--cancel-on-stdin-eof` or Ctrl+C/Ctrl+Break)
 ──────────────────────────────────────────────────────────
 `layer_start` (Layer N)
   … layer in progress …
-`cancelled` { "schema_version": "1.5.0", "event": "cancelled", "timestamp_ms": ..., "slice_id": "...", "status": "fatal_error" }
+`cancelled` { "schema_version": "1.6.0", "event": "cancelled", "timestamp_ms": ..., "slice_id": "...", "status": "fatal_error" }
 (stream ends; no `slice_complete`; process exits with code 130; `--output` path is absent)
 
 With `--no-progress-events` the `cancelled` event is not emitted (the stream
@@ -204,15 +212,16 @@ matching on the dispatch result).
 - **Supersession note:** packet 169 (`time-estimator-slice-stats`) decided the
   instrumented stream would ship as version 1.2.0 with 1.3.0 reserved for a
   future stage/module-event schema. That decision was superseded by later
-  schema packets: the stream has since advanced to 1.5.0, and the 1.3.0,
-  1.4.0, and 1.5.0 rows below were assigned to the `cancelled`, `module_log`,
-  and `profile_summary` events respectively. Recorded here for historical
+  schema packets: the stream has since advanced to 1.6.0, and the 1.3.0,
+  1.4.0, 1.5.0, and 1.6.0 rows below were assigned to the `cancelled`,
+  `module_log`, `profile_summary`, and `slice_warning` events respectively. Recorded here for historical
   traceability only — the rows below are authoritative.
   <!-- VERIFY: the packet-169 decision text ("ship 1.2.0, reserve 1.3.0") is not recoverable from current sources; the version rows themselves are pinned by `PROGRESS_EVENT_SCHEMA_VERSION`'s history comment and the unit tests in `crates/slicer-runtime/src/progress_events.rs`. -->
 - `1.3.0`: New `cancelled` event (added by packet 174) — emitted at most once on the cancel path; never followed by `slice_complete`.
   <!-- VERIFY: the "packet 174" attribution is not recoverable from current sources; the 1.3.0 `cancelled` bump itself is confirmed by `PROGRESS_EVENT_SCHEMA_VERSION`'s history comment. -->
 - `1.4.0`: New `module_log` event, emitted only under `--instrument-stderr`, carrying the log records modules write through `slicer_sdk::host::log`. Adds the OPTIONAL `level` and `message` top-level fields, present only on `module_log`.
 - `1.5.0`: New `profile_summary` event, emitted once at slice end under `--profile`, carrying the per-(module, scope) fuel fold described in ADR-0055. Adds the OPTIONAL `profile` top-level field, present only on `profile_summary`, and the OPTIONAL `profile_scopes` field on `module_complete`, present only under `--profile-verbose`. Guest modules are reported in fuel (deterministic executed wasm instructions); native host built-ins are not fuel-metered and are reported in wall-clock, in a separate section with its own denominator — the two are never summed. The `wall_ns` fields (`wall_total_ns`, `total_wall_ns`, `self_wall_ns`) are **accumulated thread-time, not run wall**: every activation's span is summed and concurrent worker activations are added, so a run-wide value can exceed the run's own wall-clock (see `17_agent_debugging.md`).
+- `1.6.0`: New `slice_warning` event (packet 69), emitted after export strictly before `slice_stats`/`slice_complete` for a non-fatal hardware-compatibility advisory (canonical `GCodeProcessor::update_slice_warnings`, e.g. `NOZZLE_HRC_CHECKER`). Adds the OPTIONAL `warning` top-level field (`level`, `error_code`, `msg`, `params`), present only on `slice_warning`; the event carries no `error` object and never sets `degraded`.
 - A stream carries exactly one `schema_version`. Every constructor stamps `PROGRESS_EVENT_SCHEMA_VERSION` (or `PROGRESS_EVENT_SCHEMA_VERSION_INSTRUMENTED`); no event hard-codes a version literal. `slice_stats` did until this was corrected, which put two versions in one stream.
 
 The `schema_version` field follows additive minor bumps:
@@ -255,7 +264,7 @@ per-stage and per-module brackets on the same stderr JSONL stream, at the
 same schema version as the core stream — the instrumented stream carries
 the same additive payload as the base stream, so
 `PROGRESS_EVENT_SCHEMA_VERSION_INSTRUMENTED` always equals
-`PROGRESS_EVENT_SCHEMA_VERSION` (currently `"1.5.0"`). New event types
+`PROGRESS_EVENT_SCHEMA_VERSION` (currently `"1.6.0"`). New event types
 (additive, backward-compatible with consumers that ignore unknown
 `event` values):
 
@@ -297,8 +306,8 @@ agent-facing workflow, see `17_agent_debugging.md`.
 Example excerpt (one prepass stage + one per-layer module):
 
 ```jsonl
-{"schema_version":"1.5.0","event":"stage_start","timestamp_ms":1735843200125,"slice_id":"slice-1735843200000","phase":"prepass","stage":"PrePass::MeshAnalysis","status":"ok"}
-{"schema_version":"1.5.0","event":"module_start","timestamp_ms":1735843200126,"slice_id":"slice-1735843200000","phase":"prepass","stage":"PrePass::MeshAnalysis","module_id":"host:mesh_analysis","status":"ok"}
-{"schema_version":"1.5.0","event":"module_complete","timestamp_ms":1735843200450,"slice_id":"slice-1735843200000","phase":"prepass","stage":"PrePass::MeshAnalysis","module_id":"host:mesh_analysis","status":"ok","elapsed_ms":324,"wasm_peak_kb":0}
-{"schema_version":"1.5.0","event":"stage_complete","timestamp_ms":1735843200451,"slice_id":"slice-1735843200000","phase":"prepass","stage":"PrePass::MeshAnalysis","status":"ok","elapsed_ms":326}
+{"schema_version":"1.6.0","event":"stage_start","timestamp_ms":1735843200125,"slice_id":"slice-1735843200000","phase":"prepass","stage":"PrePass::MeshAnalysis","status":"ok"}
+{"schema_version":"1.6.0","event":"module_start","timestamp_ms":1735843200126,"slice_id":"slice-1735843200000","phase":"prepass","stage":"PrePass::MeshAnalysis","module_id":"host:mesh_analysis","status":"ok"}
+{"schema_version":"1.6.0","event":"module_complete","timestamp_ms":1735843200450,"slice_id":"slice-1735843200000","phase":"prepass","stage":"PrePass::MeshAnalysis","module_id":"host:mesh_analysis","status":"ok","elapsed_ms":324,"wasm_peak_kb":0}
+{"schema_version":"1.6.0","event":"stage_complete","timestamp_ms":1735843200451,"slice_id":"slice-1735843200000","phase":"prepass","stage":"PrePass::MeshAnalysis","status":"ok","elapsed_ms":326}
 ```

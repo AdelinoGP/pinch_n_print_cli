@@ -28,7 +28,9 @@ use slicer_ir::{
     BoundingBox3, ConfigValue, FacetPaintData, IndexedTriangleSet, MeshIR, ObjectConfig,
     ObjectMesh, PaintLayer, PaintSemantic, PaintValue, Point3, RegionKey, Transform3d,
 };
-use slicer_runtime::progress_events::{ProgressEvent, ProgressEventType, SliceEventCollector};
+use slicer_runtime::progress_events::{
+    ProgressEvent, ProgressEventType, ProgressPhase, ProgressStatus, SliceEventCollector,
+};
 use slicer_runtime::run::{run_slice_with_collector, SliceRunOptions};
 use slicer_runtime::SliceOutcome;
 
@@ -533,6 +535,7 @@ fn extrusion_samples(gcode: &str) -> Vec<ExtrusionSample> {
     out
 }
 
+/// One unpainted single-tool cube, so the slice emits only tool 0.
 fn single_cube_mesh() -> Arc<MeshIR> {
     Arc::new(MeshIR {
         objects: vec![object("single-cube", cube(0.0, 10.0), 0.0, 10.0)],
@@ -785,5 +788,160 @@ fn imex_skips_physical_extruder_map() {
         !tools.iter().any(|line| line == "T0"),
         "physical_extruder_map must not be applied on top of an active IMEX plan \
          (T1 must not be remapped to T0); got {tools:?}"
+    );
+}
+
+/// G-code lines outside the `; CONFIG_BLOCK_START` .. `; CONFIG_BLOCK_END`
+/// region, so two slices can be compared on their move/command body alone.
+fn non_config_block_lines(gcode: &str) -> Vec<&str> {
+    let mut in_block = false;
+    let mut lines = Vec::new();
+    for line in gcode.lines() {
+        match line.trim() {
+            "; CONFIG_BLOCK_START" => {
+                in_block = true;
+                continue;
+            }
+            "; CONFIG_BLOCK_END" => {
+                in_block = false;
+                continue;
+            }
+            _ => {}
+        }
+        if !in_block {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+/// AC-6 (packet 69): `nozzle_type = brass` + `required_nozzle_HRC = 50`
+/// produces a non-fatal `NOZZLE_HRC_CHECKER` warning, discloses both keys in
+/// `CONFIG_BLOCK`, leaves the non-`CONFIG_BLOCK` move/command lines identical
+/// to the unchecked baseline, and a default slice emits no warning.
+#[test]
+fn nozzle_hrc_warning_end_to_end() {
+    let mut checked_source = base_source();
+    checked_source.insert(
+        "nozzle_type".to_string(),
+        ConfigValue::String("brass".to_string()),
+    );
+    checked_source.insert(
+        "required_nozzle_HRC".to_string(),
+        ConfigValue::String("50".to_string()),
+    );
+    let (checked, checked_events) = slice(single_cube_mesh(), checked_source);
+
+    assert_eq!(
+        checked.slice_warnings.len(),
+        1,
+        "brass (2) < required 50 must produce exactly one SliceWarning; got {:?}",
+        checked.slice_warnings
+    );
+    let warning = &checked.slice_warnings[0];
+    assert_eq!(warning.level, 3);
+    assert_eq!(warning.error_code, "1000C002");
+    assert_eq!(
+        warning.msg,
+        "the_actual_nozzle_hrc_smaller_than_the_required_nozzle_hrc"
+    );
+    assert_eq!(warning.params, vec!["0".to_string()]);
+
+    let warning_index = checked_events
+        .iter()
+        .position(|event| event.event == ProgressEventType::SliceWarning)
+        .unwrap_or_else(|| {
+            panic!(
+                "slice_warning must be emitted; events: {:?}",
+                names(&checked_events)
+            )
+        });
+    assert_eq!(
+        checked_events
+            .iter()
+            .filter(|event| event.event == ProgressEventType::SliceWarning)
+            .count(),
+        1,
+        "exactly one slice_warning event expected"
+    );
+    assert_eq!(
+        checked_events[warning_index].warning.as_ref(),
+        Some(warning),
+        "the event must carry the same SliceWarning returned on the outcome"
+    );
+    assert_eq!(
+        checked_events[warning_index].phase,
+        Some(ProgressPhase::Postpass)
+    );
+    assert_eq!(checked_events[warning_index].status, ProgressStatus::Ok);
+    assert_eq!(checked_events[warning_index].error, None);
+    let complete_index = checked_events
+        .iter()
+        .position(|event| event.event == ProgressEventType::SliceComplete)
+        .unwrap_or_else(|| {
+            panic!(
+                "slice_complete must be emitted; events: {:?}",
+                names(&checked_events)
+            )
+        });
+    assert!(
+        warning_index < complete_index,
+        "slice_warning must be emitted strictly before slice_complete; events: {:?}",
+        names(&checked_events)
+    );
+    assert_eq!(
+        checked_events[complete_index].degraded,
+        Some(false),
+        "an advisory nozzle-HRC warning must not set degraded"
+    );
+    assert_eq!(
+        checked_events[complete_index].non_fatal_error_count,
+        Some(0),
+        "an advisory nozzle-HRC warning must not increment non_fatal_error_count"
+    );
+
+    assert!(
+        checked
+            .gcode_text
+            .lines()
+            .any(|line| line.trim() == "; nozzle_type = brass"),
+        "CONFIG_BLOCK must disclose `; nozzle_type = brass`"
+    );
+    assert!(
+        checked
+            .gcode_text
+            .lines()
+            .any(|line| line.trim() == "; required_nozzle_HRC = 50"),
+        "CONFIG_BLOCK must disclose `; required_nozzle_HRC = 50`"
+    );
+
+    let mut baseline_source = base_source();
+    baseline_source.insert(
+        "nozzle_type".to_string(),
+        ConfigValue::String("undefine".to_string()),
+    );
+    baseline_source.insert(
+        "required_nozzle_HRC".to_string(),
+        ConfigValue::String("0".to_string()),
+    );
+    let (baseline, _) = slice(single_cube_mesh(), baseline_source);
+    assert_eq!(
+        non_config_block_lines(&checked.gcode_text),
+        non_config_block_lines(&baseline.gcode_text),
+        "a nozzle-HRC warning must not alter emitted move/command lines"
+    );
+
+    let (default_outcome, default_events) = slice(single_cube_mesh(), base_source());
+    assert!(
+        default_outcome.slice_warnings.is_empty(),
+        "a default slice must carry no slice warnings"
+    );
+    assert_eq!(
+        default_events
+            .iter()
+            .filter(|event| event.event == ProgressEventType::SliceWarning)
+            .count(),
+        0,
+        "a default slice must emit zero slice_warning events"
     );
 }

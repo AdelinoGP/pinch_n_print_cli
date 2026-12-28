@@ -104,6 +104,8 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "curr_bed_type",
     "bed_temperature_formula",
     "support_multi_bed_types",
+    // Packet orca-feature-gaps_69: scalar nozzle hardness override.
+    "nozzle_hrc",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool
@@ -132,6 +134,9 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
     "textured_cool_plate_temp_initial_layer",
     "supertack_plate_temp",
     "supertack_plate_temp_initial_layer",
+    // Packet orca-feature-gaps_69: per-extruder type and per-tool HRC.
+    "nozzle_type",
+    "required_nozzle_HRC",
 ];
 
 /// Packet 11's host-published per-object key: canonical-model denied set
@@ -982,13 +987,14 @@ fn layer_granular_declarers() -> BTreeMap<String, Vec<(String, String)>> {
 /// 1. A [`SPEED_KEYS`] key is whole-print only — a sub-print statement cannot
 ///    mean anything for a feedrate key.
 /// 2. A host key authored at whole-print preset scope ([`SCOPE_PRINT`] or
-///    [`SCOPE_PRINTER`]) with no per-tool consumer and no layer-granular
-///    declarer is whole-print only.
+///    [`SCOPE_PRINTER`]) with no per-tool consumer, no layer-granular
+///    declarer, and no per-extruder hardware axis is whole-print only.
 /// 3. Every other key — filament preset ([`SCOPE_FILAMENT`]; consumed per
 ///    tool by `ResolvedConfig::filament_density_for`, which is why a tool
 ///    scope statement can narrow it), a per-extruder hardware key declared
-///    with `VectorScope::Extruder` (ADR-0075), a layer-granular declarer, or
-///    a key only a module declares (`nozzle_diameter`) — stays tool-capable.
+///    with `VectorScope::Extruder` (ADR-0075, e.g. `nozzle_diameter` /
+///    `nozzle_type`), a layer-granular declarer, or a key only a module
+///    declares — stays tool-capable.
 ///
 /// Nothing here reads an authored `denied_scopes` value; both AC-2 tests
 /// compare this derivation against the assembled registry.
@@ -1005,7 +1011,10 @@ fn derive_expected_denials(
             .any(|(speed_key, _)| *speed_key == key.as_str());
         let layer_declared = layer_declarers.contains_key(key);
         let host_scope = host_scopes.get(key.as_str()).copied();
-        let per_extruder_hardware = per_extruder_keys.contains(key);
+        let per_extruder_hardware = per_extruder_keys.contains(key)
+            || HOST_RUNTIME_KEYS
+                .iter()
+                .any(|row| row.key == key.as_str() && row.vector_scope == VectorScope::Extruder);
         let per_tool_consumer = host_scope == Some(SCOPE_FILAMENT);
         let whole_print_preset =
             host_scope == Some(SCOPE_PRINT) || host_scope == Some(SCOPE_PRINTER);

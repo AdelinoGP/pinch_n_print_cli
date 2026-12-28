@@ -147,3 +147,8 @@ textured_cool_plate_temp         = { default = 40, type = "int", vector_scope = 
 textured_cool_plate_temp_initial_layer = { default = 40, type = "int", vector_scope = "tool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts Textured Cool Plate initial-layer temp, default 40, range 0 to 120; VectorScope::Tool" }
 supertack_plate_temp             = { default = 35, type = "int", vector_scope = "tool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts Supertack Plate other-layers temp, default 35, range 0 to 120; VectorScope::Tool" }
 supertack_plate_temp_initial_layer = { default = 35, type = "int", vector_scope = "tool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts Supertack Plate initial-layer temp, default 35, range 0 to 120; VectorScope::Tool" }
+# Packet orca-feature-gaps_69: nozzle hardness compatibility trio (canonical
+# `GCodeProcessor::apply_config` / `update_slice_warnings`).
+nozzle_hrc                       = { default = 0, type = "int", range = "[0, 500]", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt nozzle hardness override; > 0 wins over nozzle_type when GCodeProcessor::update_slice_warnings compares against required_nozzle_HRC" }
+nozzle_type                      = { default = "undefine", type = "enum", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coEnums per-extruder nozzle material (undefine, hardened_steel, stainless_steel, tungsten_carbide, brass); vector_scope = \"extruder\"" }
+required_nozzle_HRC              = { default = 0, type = "int", range = "[0, 500]", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts per-tool filament hardness requirement; vector_scope = \"tool\"" }

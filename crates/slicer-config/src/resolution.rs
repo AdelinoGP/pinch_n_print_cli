@@ -198,6 +198,22 @@ pub enum ResolutionError {
         /// at all, e.g. a non-numeric string).
         value: i64,
     },
+    /// An authored `nozzle_type` is outside the canonical enum domain.
+    InvalidNozzleType {
+        /// Scope carrying the invalid value.
+        scope: ConfigScope,
+        /// Authored value that is not an accepted nozzle type.
+        value: String,
+    },
+    /// An authored `nozzle_hrc` / `required_nozzle_HRC` is out of bounds.
+    InvalidNozzleHrc {
+        /// Config key carrying the invalid value.
+        key: String,
+        /// Scope carrying the invalid value.
+        scope: ConfigScope,
+        /// Authored value outside `NOZZLE_HRC_MIN..=NOZZLE_HRC_MAX`.
+        value: i64,
+    },
 }
 
 impl fmt::Display for ResolutionError {
@@ -246,6 +262,19 @@ impl fmt::Display for ResolutionError {
                 formatter,
                 "physical_extruder_map[{index}] = {value} must be a non-negative integer"
             ),
+            Self::InvalidNozzleType { scope, value } => write!(
+                formatter,
+                "nozzle_type {value:?} at {} scope is not one of {:?}",
+                scope_denial_label(scope),
+                slicer_ir::resolved_config::NOZZLE_TYPE_VALUES
+            ),
+            Self::InvalidNozzleHrc { key, scope, value } => write!(
+                formatter,
+                "{key} = {value} at {} scope must be between {} and {}",
+                scope_denial_label(scope),
+                slicer_ir::resolved_config::NOZZLE_HRC_MIN,
+                slicer_ir::resolved_config::NOZZLE_HRC_MAX
+            ),
         }
     }
 }
@@ -261,6 +290,8 @@ impl std::error::Error for ResolutionError {
             Self::UnmappedMultiExtruderTools { .. } => None,
             Self::InvalidExtruderOffset { .. } => None,
             Self::InvalidPhysicalExtruderMap { .. } => None,
+            Self::InvalidNozzleType { .. } => None,
+            Self::InvalidNozzleHrc { .. } => None,
         }
     }
 }
@@ -275,6 +306,64 @@ impl From<ExpansionError> for ResolutionError {
     fn from(error: ExpansionError) -> Self {
         Self::Expansion(error)
     }
+}
+
+/// Validate the nozzle-hardness trio's authored enum/range domain across
+/// `Global`, `Extruder(e)`, and `Tool(f)` deltas.
+///
+/// `nozzle_type` must be one of [`NOZZLE_TYPE_VALUES`]; `nozzle_hrc` and
+/// `required_nozzle_HRC` must lie in `NOZZLE_HRC_MIN..=NOZZLE_HRC_MAX`.
+/// `ConfigIngestor` types values but does not enforce `HostKeyMeta.values`
+/// (enum domain) here, so this check keeps an unknown nozzle type or an
+/// out-of-range hardness fatally rejected before slicing.
+pub fn validate_nozzle_hrc_keys(scoped: &ScopedConfig) -> Result<(), ResolutionError> {
+    use slicer_ir::resolved_config::{NOZZLE_HRC_MAX, NOZZLE_HRC_MIN, NOZZLE_TYPE_VALUES};
+
+    for (scope, delta) in scoped.iter() {
+        if !matches!(
+            scope,
+            ConfigScope::Global | ConfigScope::Extruder(_) | ConfigScope::Tool(_)
+        ) {
+            continue;
+        }
+        for (key, value) in delta.iter() {
+            let key = canonical_config_key(key);
+            match key {
+                "nozzle_type" => {
+                    if let ConfigValue::String(text) = value {
+                        if !NOZZLE_TYPE_VALUES.contains(&text.as_str()) {
+                            return Err(ResolutionError::InvalidNozzleType {
+                                scope: scope.clone(),
+                                value: text.clone(),
+                            });
+                        }
+                    }
+                }
+                "nozzle_hrc" | "required_nozzle_HRC" => {
+                    let authored = match value {
+                        ConfigValue::Int(number) => Some(*number),
+                        ConfigValue::Float(number)
+                            if number.is_finite() && number.fract() == 0.0 =>
+                        {
+                            Some(*number as i64)
+                        }
+                        _ => None,
+                    };
+                    if let Some(number) = authored {
+                        if !(NOZZLE_HRC_MIN..=NOZZLE_HRC_MAX).contains(&number) {
+                            return Err(ResolutionError::InvalidNozzleHrc {
+                                key: key.to_owned(),
+                                scope: scope.clone(),
+                                value: number,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 fn apply_delta(

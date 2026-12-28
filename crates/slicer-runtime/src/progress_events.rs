@@ -48,17 +48,30 @@ use crate::layer_executor::LayerProgressSink;
 /// `--profile` produces a byte-identical stream to 1.4.0 apart from the version
 /// string.
 ///
+/// 1.6.0 (additive, packet 69): `slice_warning` event type plus the optional
+/// `warning` field (`SliceWarning`) it carries. Emitted after export for
+/// non-fatal hardware-compatibility advisories (canonical
+/// `GCodeProcessor::update_slice_warnings`); it never flips `degraded` and
+/// carries no `error` object.
+///
 /// Every constructor in this module MUST stamp this constant (or its
 /// `_INSTRUMENTED` twin) rather than a version literal. A stream that mixes
 /// versions is unparseable by a consumer that keys its field expectations off
 /// the first line it sees.
-pub const PROGRESS_EVENT_SCHEMA_VERSION: &str = "1.5.0";
+pub const PROGRESS_EVENT_SCHEMA_VERSION: &str = "1.6.0";
 
 /// Schema version emitted when `--instrument-stderr` is active and the
 /// additional `stage_*` / `module_*` events plus `wasm_peak_kb` field are in
 /// the stream. Additive on top of the baseline — consumers that ignore unknown
 /// event types remain compatible.
-pub const PROGRESS_EVENT_SCHEMA_VERSION_INSTRUMENTED: &str = "1.5.0";
+pub const PROGRESS_EVENT_SCHEMA_VERSION_INSTRUMENTED: &str = "1.6.0";
+
+/// Canonical `NOZZLE_HRC_CHECKER` advisory message (packet 69).
+pub const NOZZLE_HRC_CHECKER_MSG: &str =
+    "the_actual_nozzle_hrc_smaller_than_the_required_nozzle_hrc";
+
+/// Canonical `NOZZLE_HRC_CHECKER` error code string (packet 69).
+pub const NOZZLE_HRC_CHECKER_CODE: &str = "1000C002";
 
 /// Stable `ProgressError.code` for a `validation_error` raised by intra-stage
 /// DAG construction failure during the 14-pass startup validation.
@@ -128,6 +141,9 @@ pub enum ProgressEventType {
     /// run-wide per-(module, scope) fuel and wall-clock fold (ADR-0055).
     /// Introduced at schema 1.5.0; present only under `--profile`.
     ProfileSummary,
+    /// Emitted after export for a non-fatal hardware-compatibility advisory
+    /// (canonical `GCodeProcessor::update_slice_warnings`, schema 1.6.0).
+    SliceWarning,
 }
 
 /// Phase of the slicing pipeline.
@@ -171,6 +187,20 @@ pub struct ProgressError {
     /// Stable machine-readable reason family. Additive per JSONL schema 1.1.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<EventReason>,
+}
+
+/// One non-fatal slice warning in the canonical `GCodeProcessorResult::warnings`
+/// shape (mirrors `GCodeProcessor::update_slice_warnings`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SliceWarning {
+    /// Warning level (canonical `NOZZLE_HRC_CHECKER` is level `3`).
+    pub level: u8,
+    /// Machine-readable warning code string (`"1000C002"` for nozzle HRC).
+    pub error_code: String,
+    /// Canonical message key (`NOZZLE_HRC_CHECKER_MSG`).
+    pub msg: String,
+    /// Offending filament/tool indices as decimal strings (sorted ascending).
+    pub params: Vec<String>,
 }
 
 /// A structured progress event emitted during slicing.
@@ -267,6 +297,9 @@ pub struct ProgressEvent {
     /// adds per-layer-per-module rows to the HTML report.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_scopes: Option<crate::profiling_report::ProfileCallDetail>,
+    /// Non-fatal advisory warning (for `slice_warning`, schema 1.6.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<SliceWarning>,
 }
 
 impl ProgressEvent {
@@ -299,6 +332,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -333,6 +367,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -373,6 +408,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -412,6 +448,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -454,6 +491,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -505,6 +543,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -539,6 +578,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -581,6 +621,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -629,6 +670,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -670,6 +712,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -711,6 +754,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -752,6 +796,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -796,6 +841,7 @@ impl ProgressEvent {
             message: None,
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -846,6 +892,7 @@ impl ProgressEvent {
             message: Some(message),
             profile: None,
             profile_scopes: None,
+            warning: None,
         }
     }
 
@@ -891,6 +938,45 @@ impl ProgressEvent {
             message: None,
             profile: Some(profile),
             profile_scopes: None,
+            warning: None,
+        }
+    }
+
+    /// Create a `slice_warning` event (schema 1.6.0, packet 69).
+    ///
+    /// Required fields: schema_version, event, timestamp_ms, slice_id, phase,
+    /// status, warning. Non-fatal advisory (`status: ok`, `error: None`), so
+    /// `SliceEventCollector::record` leaves `fatal_error_count`,
+    /// `non_fatal_error_count`, and `degraded` untouched.
+    pub fn slice_warning(slice_id: String, timestamp_ms: u64, warning: SliceWarning) -> Self {
+        Self {
+            schema_version: PROGRESS_EVENT_SCHEMA_VERSION.to_string(),
+            event: ProgressEventType::SliceWarning,
+            timestamp_ms,
+            slice_id,
+            phase: Some(ProgressPhase::Postpass),
+            stage: None,
+            layer_index: None,
+            module_id: None,
+            status: ProgressStatus::Ok,
+            elapsed_ms: None,
+            degraded: None,
+            error: None,
+            fatal_error_count: None,
+            non_fatal_error_count: None,
+            wasm_peak_kb: None,
+            gcode_prediction_seconds: None,
+            gcode_weight_grams: None,
+            gcode_filament_length_mm: None,
+            layer_count: None,
+            first_layer_height_mm: None,
+            extruded_volume_mm3: None,
+            toolchange_count: None,
+            level: None,
+            message: None,
+            profile: None,
+            profile_scopes: None,
+            warning: Some(warning),
         }
     }
 }
@@ -1070,7 +1156,7 @@ mod tests {
     /// `docs/09_progress_events.md`.
     #[test]
     fn baseline_schema_version_matches_documented_version_table() {
-        assert_eq!(PROGRESS_EVENT_SCHEMA_VERSION, "1.5.0");
+        assert_eq!(PROGRESS_EVENT_SCHEMA_VERSION, "1.6.0");
     }
 
     /// The instrumented stream carries the same additive payload as the
@@ -1118,6 +1204,16 @@ mod tests {
             ProgressEvent::cancelled(slice_id(), ts),
             ProgressEvent::slice_complete(slice_id(), ts, 1, ProgressStatus::Ok, false, 0, 0),
             ProgressEvent::slice_stats(slice_id(), ts, 42, None, 1.0, 3, 0.2, BTreeMap::new(), 0),
+            ProgressEvent::slice_warning(
+                slice_id(),
+                ts,
+                SliceWarning {
+                    level: 3,
+                    error_code: NOZZLE_HRC_CHECKER_CODE.to_string(),
+                    msg: NOZZLE_HRC_CHECKER_MSG.to_string(),
+                    params: vec!["0".to_string()],
+                },
+            ),
         ];
         for event in &baseline {
             assert_eq!(

@@ -358,6 +358,34 @@ fn host_runtime_keys_match_constants() {
         "physical_extruder_map is a whole-print int-list, not a vector-scope key"
     );
 
+    // Packet orca-feature-gaps_69: the nozzle hardness trio doc rows mirror
+    // their live `HOST_RUNTIME_KEYS` declarations.
+    for key in ["nozzle_hrc", "nozzle_type", "required_nozzle_HRC"] {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let expected_type = row.meta.wire_type.unwrap_or(row.field_type);
+        assert_eq!(
+            t[key]["type"].as_str(),
+            Some(expected_type),
+            "host-keys.toml {key} type != HOST_RUNTIME_KEYS wire type"
+        );
+        let expected_default = row.default.expect("nozzle hardness rows carry defaults");
+        match &t[key]["default"] {
+            toml::Value::Integer(number) => assert_eq!(
+                number.to_string(),
+                expected_default,
+                "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+            ),
+            toml::Value::String(text) => assert_eq!(
+                text, expected_default,
+                "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+            ),
+            other => panic!("host-keys.toml {key} default has unexpected type {other:?}"),
+        }
+    }
+
     for key in ["pnp_disabled_modules", "pnp_claim_holders"] {
         let row = rows
             .iter()

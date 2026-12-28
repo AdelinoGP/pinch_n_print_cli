@@ -1509,3 +1509,58 @@ fn extruder_offset_explodes_per_extruder() {
         outcome.warnings
     );
 }
+
+/// AC-1 (packet 69): the nozzle hardness trio carries its ADR-0075 vector
+/// axes — `nozzle_type` explodes per extruder and `required_nozzle_HRC` per
+/// tool, with element 0 landing in `Global`.
+#[test]
+fn nozzle_hrc_trio_explodes_per_scope() {
+    let registry = real_registry();
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    ingestor
+        .ingest_flat(&HashMap::from([
+            (
+                "nozzle_type".to_owned(),
+                vector(&["brass", "hardened_steel"]),
+            ),
+            ("required_nozzle_HRC".to_owned(), vector(&["10", "50"])),
+            ("nozzle_hrc".to_owned(), ConfigValue::String("0".to_owned())),
+        ]))
+        .expect("the nozzle hardness trio ingests");
+    let outcome = ingestor.finish();
+    let value = |scope: ConfigScope, key: &str| {
+        outcome
+            .scoped
+            .delta(&scope)
+            .and_then(|delta| delta.values.get(key))
+            .cloned()
+    };
+
+    assert_eq!(
+        value(ConfigScope::Global, "nozzle_type"),
+        Some(ConfigValue::String("brass".to_owned())),
+        "element 0 of `nozzle_type` stays global"
+    );
+    assert_eq!(
+        value(ConfigScope::Extruder(1), "nozzle_type"),
+        Some(ConfigValue::String("hardened_steel".to_owned())),
+        "element 1 of `nozzle_type` lands in Extruder(1)"
+    );
+    assert_eq!(
+        value(ConfigScope::Global, "required_nozzle_HRC"),
+        Some(ConfigValue::Int(10)),
+        "element 0 of `required_nozzle_HRC` stays global"
+    );
+    assert_eq!(
+        value(ConfigScope::Tool(1), "required_nozzle_HRC"),
+        Some(ConfigValue::Int(50)),
+        "element 1 of `required_nozzle_HRC` lands in Tool(1)"
+    );
+    assert_eq!(
+        value(ConfigScope::Global, "nozzle_hrc"),
+        Some(ConfigValue::Int(0)),
+        "the scalar `nozzle_hrc` stays global"
+    );
+    assert_eq!(outcome.scoped.observed_extruder_vector_len, 2);
+    assert_eq!(outcome.scoped.observed_tool_vector_len, 2);
+}

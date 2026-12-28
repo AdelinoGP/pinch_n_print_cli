@@ -33,8 +33,8 @@ pub use profile::{
 #[cfg(feature = "starter-profiles")]
 pub use profile::{starter_profiles, starter_profiles_json, STARTER_PROFILES_JSON};
 pub use resolution::{
-    query_z_grid, resolve_scope_stack, resolve_tool_topology, ResolutionError, ResolutionTarget,
-    ResolvedObjectLayerConfig, ToolTopology,
+    query_z_grid, resolve_scope_stack, resolve_tool_topology, validate_nozzle_hrc_keys,
+    ResolutionError, ResolutionTarget, ResolvedObjectLayerConfig, ToolTopology,
 };
 
 const HOST_PROVENANCE: &str = "host";
