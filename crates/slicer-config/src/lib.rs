@@ -809,8 +809,25 @@ fn is_plain_minus_one(value: &ConfigValue) -> bool {
         )
 }
 
+/// Base keys where `0.0` is the canonical OrcaSlicer "disabled / master gate"
+/// sentinel (`min = 0.0`), so percentage dependents (e.g.
+/// `initial_layer_travel_acceleration = 100%` over `travel_acceleration = 0`)
+/// expand to `0.0` rather than failing as non-positive.
+const ZERO_DISABLED_BASE_KEYS: &[&str] = &[
+    "default_acceleration",
+    "outer_wall_acceleration",
+    "travel_acceleration",
+    "default_jerk",
+    "travel_jerk",
+];
+
 fn validate_base(key: &str, base_key: &str, value: f64) -> Result<f64, ExpansionError> {
-    if value.is_finite() && value > 0.0 {
+    let valid = if ZERO_DISABLED_BASE_KEYS.contains(&base_key) {
+        value.is_finite() && value >= 0.0
+    } else {
+        value.is_finite() && value > 0.0
+    };
+    if valid {
         Ok(value)
     } else {
         Err(ExpansionError::NonPositiveBase {

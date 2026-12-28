@@ -51,10 +51,10 @@ pub use execution_plan::{
 pub use instrumentation::{compute_serial_edges_for_stage, EdgeReason, SerialEdge};
 pub use lifecycle::{
     effective_claim_holders, effective_disabled_modules, global_effective_claim_holders,
-    legacy_claim_holders, legacy_conflict_warnings, parse_claim_holders, parse_disabled_modules,
-    region_overridden_claim_ids, resolved_claim_holders, seed_default_claim_holders,
-    validate_disabled_modules, validate_regional_claim_holders, LegacyClaimConflict,
-    ModuleLifecycleError,
+    legacy_claim_holders, legacy_conflict_warnings, legacy_perimeter_generator_holder,
+    parse_claim_holders, parse_disabled_modules, region_overridden_claim_ids,
+    resolved_claim_holders, seed_default_claim_holders, validate_disabled_modules,
+    validate_regional_claim_holders, LegacyClaimConflict, ModuleLifecycleError,
 };
 pub use manifest::{
     build_config_schema_doc, build_config_schema_doc_with_disabled_modules,

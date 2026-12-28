@@ -208,10 +208,7 @@ fn push_configured_claim_holders<'a>(
     if include_perimeter {
         legacy.push((
             "perimeter-generator",
-            match config.wall_generator {
-                slicer_ir::WallGenerator::Classic => "com.core.classic-perimeters",
-                slicer_ir::WallGenerator::Arachne => "com.core.arachne-perimeters",
-            },
+            slicer_scheduler::legacy_perimeter_generator_holder(config),
         ));
     }
     if config.support_enabled {

@@ -217,6 +217,29 @@ pub fn resolved_claim_holders(config: &ResolvedConfig) -> BTreeMap<String, Strin
         .collect()
 }
 
+/// Resolve the legacy `perimeter-generator` holder from a resolved config,
+/// matching [`crate::execution_plan::dedup_same_claim_modules_with_wall_generator`]:
+/// `spiral_mode = true` forces `classic-perimeters`, otherwise the
+/// `wall_generator` extension key (authored via `HOST_RUNTIME_KEYS`) takes
+/// precedence over the default `ResolvedConfig::wall_generator` field.
+#[must_use]
+pub fn legacy_perimeter_generator_holder(config: &ResolvedConfig) -> &'static str {
+    if matches!(
+        config.extensions.get("spiral_mode"),
+        Some(ConfigValue::Bool(true))
+    ) {
+        return "com.core.classic-perimeters";
+    }
+    match config.extensions.get("wall_generator") {
+        Some(ConfigValue::String(value)) if value == "arachne" => "com.core.arachne-perimeters",
+        Some(ConfigValue::String(value)) if value == "classic" => "com.core.classic-perimeters",
+        _ => match config.wall_generator {
+            slicer_ir::WallGenerator::Arachne => "com.core.arachne-perimeters",
+            slicer_ir::WallGenerator::Classic => "com.core.classic-perimeters",
+        },
+    }
+}
+
 /// Resolve legacy holder selectors without applying generic overrides.
 #[must_use]
 pub fn legacy_claim_holders(config: &ResolvedConfig) -> BTreeMap<String, String> {
@@ -240,11 +263,7 @@ pub fn legacy_claim_holders(config: &ResolvedConfig) -> BTreeMap<String, String>
         ),
         (
             "perimeter-generator".to_owned(),
-            match config.wall_generator {
-                slicer_ir::WallGenerator::Arachne => "com.core.arachne-perimeters",
-                slicer_ir::WallGenerator::Classic => "com.core.classic-perimeters",
-            }
-            .to_owned(),
+            legacy_perimeter_generator_holder(config).to_owned(),
         ),
     ]);
     if config.support_enabled {

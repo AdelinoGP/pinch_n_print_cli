@@ -1700,3 +1700,49 @@ fn speed_jerk_keys_reject_out_of_range_values_and_object_scope() {
         );
     }
 }
+
+#[test]
+fn zero_disabled_motion_bases_expand_percent_dependents_to_zero() {
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .expect("live host registry must assemble")
+        .registry;
+    let scoped = ScopedConfig {
+        deltas: BTreeMap::from([(
+            ConfigScope::Global,
+            ScopeDelta {
+                values: BTreeMap::from([
+                    ("default_acceleration".to_owned(), ConfigValue::Float(0.0)),
+                    (
+                        "outer_wall_acceleration".to_owned(),
+                        ConfigValue::Float(0.0),
+                    ),
+                    ("travel_acceleration".to_owned(), ConfigValue::Float(0.0)),
+                    ("travel_jerk".to_owned(), ConfigValue::Float(0.0)),
+                ]),
+            },
+        )]),
+        ..ScopedConfig::default()
+    };
+    let resolved = resolve_scope_stack(
+        &registry,
+        &scoped,
+        &ResolutionTarget::default(),
+        &ExpansionContext::default(),
+    )
+    .expect("0-disabled motion bases must expand 100% dependents to 0.0");
+    for key in [
+        "bridge_acceleration",
+        "sparse_infill_acceleration",
+        "internal_solid_infill_acceleration",
+        "initial_layer_travel_acceleration",
+        "initial_layer_travel_jerk",
+    ] {
+        match resolved.extensions.get(key) {
+            Some(ConfigValue::FloatOrPercent {
+                value,
+                is_percent: false,
+            }) => assert_eq!(*value, 0.0, "{key} must expand to 0.0 when base is 0.0"),
+            other => panic!("expected absolute 0.0 float_or_percent for {key}, got {other:?}"),
+        }
+    }
+}
