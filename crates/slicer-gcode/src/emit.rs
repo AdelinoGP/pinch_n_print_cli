@@ -348,6 +348,39 @@ fn retract_feedrate(speed_mm_s: f32) -> f32 {
     speed_mm_s.round() * 60.0
 }
 
+/// Canonical `RetractLiftEnforceType` surface gate for Z-lift
+/// (`GCode::retract`, `GCode.cpp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetractLiftEnforce {
+    /// Lift on every surface (`all_surfaces`).
+    AllSurfaces,
+    /// Lift only when the last non-gap extrusion role is top solid infill or
+    /// ironing (`top_only`).
+    TopOnly,
+    /// Lift only on the bottom layer (`bottom_only`).
+    BottomOnly,
+    /// Lift on the bottom layer or a top surface (`top_and_bottom`).
+    TopAndBottom,
+}
+
+/// Parse `retract_lift_enforce`, accepting the canonical wire spellings and
+/// the canonical display labels (`All Surfaces`, `Top Only`, `Bottom Only`,
+/// `Top and Bottom`). Unknown values fail closed naming the key and the four
+/// legal values.
+fn parse_retract_lift_enforce(raw: &str) -> Result<RetractLiftEnforce, GCodeEmitError> {
+    let normalized = raw.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "all_surfaces" => Ok(RetractLiftEnforce::AllSurfaces),
+        "top_only" => Ok(RetractLiftEnforce::TopOnly),
+        "bottom_only" => Ok(RetractLiftEnforce::BottomOnly),
+        "top_and_bottom" => Ok(RetractLiftEnforce::TopAndBottom),
+        _ => Err(GCodeEmitError::Emit(format!(
+            "config key 'retract_lift_enforce': unknown value {raw:?} (expected one of: \
+             all_surfaces, top_only, bottom_only, top_and_bottom)"
+        ))),
+    }
+}
+
 impl DefaultGCodeEmitter {
     /// Creates a new `DefaultGCodeEmitter` with the given slicer version.
     ///
@@ -798,6 +831,11 @@ impl DefaultGCodeEmitter {
 
     /// Resolves the retraction length for `tool`: the per-tool override when a
     /// `tool_config:<tool>:retract_length` was set, else the global value.
+    ///
+    /// Retained for wipe-tower compatibility and the in-file regression tests;
+    /// toolchange synthesis sites read
+    /// [`Self::retract_length_toolchange_for_tool`] instead.
+    #[allow(dead_code)]
     fn retract_length_for_tool(&self, tool: u32) -> f32 {
         self.tool_configs
             .get(&tool)
@@ -872,16 +910,78 @@ impl DefaultGCodeEmitter {
     /// `ConfigScope::Tool`); the global `extensions` carrier is the same one
     /// the emitter's `flush_into_*` read uses.
     fn tool_extension_f32(&self, tool: u32, key: &str, default: f32) -> f32 {
-        let per_tool =
-            self.tool_configs
-                .get(&tool)
-                .and_then(|config| match config.extensions.get(key) {
-                    Some(ConfigValue::Float(value)) => Some(*value as f32),
+        fn numeric(value: &ConfigValue) -> Option<f32> {
+            match value {
+                ConfigValue::Float(value) => Some(*value as f32),
+                ConfigValue::Int(value) => Some(*value as f32),
+                _ => None,
+            }
+        }
+        let per_tool = self
+            .tool_configs
+            .get(&tool)
+            .and_then(|config| config.extensions.get(key))
+            .and_then(numeric);
+        per_tool.unwrap_or_else(|| {
+            self.resolved_config
+                .extensions
+                .get(key)
+                .and_then(numeric)
+                .unwrap_or(default)
+        })
+    }
+
+    /// Resolves a boolean config key for `tool`: the per-tool overlay's
+    /// `extensions[key]`, else the global `resolved_config.extensions[key]`,
+    /// else `default`.
+    ///
+    /// Completes the per-tool extension helper trio beside
+    /// [`Self::tool_extension_f32`] / [`Self::tool_extension_str`] for future
+    /// bool-valued host-runtime keys; no key in this packet reads it yet.
+    #[allow(dead_code)]
+    fn tool_extension_bool(&self, tool: u32, key: &str, default: bool) -> bool {
+        fn boolean(value: &ConfigValue) -> Option<bool> {
+            match value {
+                ConfigValue::Bool(value) => Some(*value),
+                ConfigValue::Int(0) => Some(false),
+                ConfigValue::Int(1) => Some(true),
+                ConfigValue::String(text) => match text.trim() {
+                    "true" | "1" => Some(true),
+                    "false" | "0" => Some(false),
                     _ => None,
-                });
+                },
+                _ => None,
+            }
+        }
+        let per_tool = self
+            .tool_configs
+            .get(&tool)
+            .and_then(|config| config.extensions.get(key))
+            .and_then(boolean);
+        per_tool.unwrap_or_else(|| {
+            self.resolved_config
+                .extensions
+                .get(key)
+                .and_then(boolean)
+                .unwrap_or(default)
+        })
+    }
+
+    /// Resolves a string config key for `tool`: the per-tool overlay's
+    /// `extensions[key]`, else the global `resolved_config.extensions[key]`,
+    /// else `default`.
+    fn tool_extension_str(&self, tool: u32, key: &str, default: &str) -> String {
+        let per_tool = self
+            .tool_configs
+            .get(&tool)
+            .and_then(|config| config.extensions.get(key))
+            .and_then(|value| match value {
+                ConfigValue::String(text) => Some(text.clone()),
+                _ => None,
+            });
         per_tool.unwrap_or_else(|| match self.resolved_config.extensions.get(key) {
-            Some(ConfigValue::Float(value)) => *value as f32,
-            _ => default,
+            Some(ConfigValue::String(text)) => text.clone(),
+            _ => default.to_string(),
         })
     }
 
@@ -907,16 +1007,6 @@ impl DefaultGCodeEmitter {
         })
     }
 
-    /// Resolves a print-scoped boolean config key from the global
-    /// `resolved_config.extensions`, falling back to `default` when absent or
-    /// not a [`ConfigValue::Bool`].
-    fn tool_extension_bool(&self, key: &str, default: bool) -> bool {
-        match self.resolved_config.extensions.get(key) {
-            Some(ConfigValue::Bool(value)) => *value,
-            _ => default,
-        }
-    }
-
     /// Resolves a print-scoped integer config key from the global
     /// `resolved_config.extensions`, falling back to `default`.
     fn global_extension_i64(&self, key: &str, default: i64) -> i64 {
@@ -940,7 +1030,7 @@ impl DefaultGCodeEmitter {
     /// Resolved P42 ooze-prevention / preheat settings with canonical defaults.
     fn ooze_settings(&self) -> crate::ooze::OozeSettings {
         crate::ooze::OozeSettings {
-            enabled: self.tool_extension_bool("ooze_prevention", false),
+            enabled: self.extension_bool("ooze_prevention", false),
             standby_temperature_delta: self.global_extension_i64("standby_temperature_delta", -5),
             preheat_time: self.global_extension_f64("preheat_time", 30.0),
             preheat_steps: self.global_extension_i64("preheat_steps", 1),
@@ -1294,7 +1384,8 @@ impl DefaultGCodeEmitter {
     /// filament's retraction length. This is **not** the same key as
     /// [`Self::retract_length_for_tool`]: the typed
     /// `ResolvedConfig::retract_length` is wipe-tower's toolchange-length twin
-    /// (default 2.0), which packet 22's toolchange sites still read.
+    /// (default 2.0); toolchange synthesis sites use
+    /// [`Self::retract_length_toolchange_for_tool`] (default 10.0).
     fn retraction_length_for_tool(&self, tool: u32) -> f32 {
         self.tool_extension_f32(tool, "retraction_length", 0.8)
     }
@@ -1308,6 +1399,104 @@ impl DefaultGCodeEmitter {
     /// mm/min, so callers multiply by 60 (`30 mm/s → F1800`).
     fn retraction_speed_for_tool(&self, tool: u32) -> f32 {
         self.tool_extension_f32(tool, "retraction_speed", 30.0)
+    }
+
+    /// `retract_length_toolchange` for `tool`, in mm: per-tool override, else
+    /// global, else canonical's 10.0 mm default (`Extruder::retract_length_toolchange`).
+    fn retract_length_toolchange_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "retract_length_toolchange", 10.0)
+    }
+
+    /// `retract_restart_extra` for `tool`, in mm: added to the normal unretract
+    /// length (`Extruder::retract_restart_extra`, `GCodeWriter::retract`).
+    fn retract_restart_extra_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "retract_restart_extra", 0.0)
+    }
+
+    /// `retract_restart_extra_toolchange` for `tool`, in mm: added to the first
+    /// unretract after a toolchange (`Extruder::retract_restart_extra_toolchange`,
+    /// `GCodeWriter::retract_for_toolchange`).
+    fn retract_restart_extra_toolchange_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "retract_restart_extra_toolchange", 0.0)
+    }
+
+    /// `deretraction_speed` for `tool`, in mm/s; `0.0` means fall back to the
+    /// active tool's retract speed (`Extruder::deretract_speed`).
+    fn deretraction_speed_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "deretraction_speed", 0.0)
+    }
+
+    /// `retract_lift_above` for `tool`, in mm (inclusive lower Z lift bound).
+    fn retract_lift_above_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "retract_lift_above", 0.0)
+    }
+
+    /// `retract_lift_below` for `tool`, in mm (inclusive upper Z lift bound;
+    /// `0.0` disables the upper bound).
+    fn retract_lift_below_for_tool(&self, tool: u32) -> f32 {
+        self.tool_extension_f32(tool, "retract_lift_below", 0.0)
+    }
+
+    /// `retract_lift_enforce` for `tool`: parsed surface gate, default
+    /// `all_surfaces`; unknown strings fail closed.
+    fn retract_lift_enforce_for_tool(
+        &self,
+        tool: u32,
+    ) -> Result<RetractLiftEnforce, GCodeEmitError> {
+        let raw = self.tool_extension_str(tool, "retract_lift_enforce", "all_surfaces");
+        parse_retract_lift_enforce(&raw)
+    }
+
+    /// Fail-closed preflight for `retract_lift_enforce`: validates the global
+    /// value and every per-tool override even when a stream has no Z-hop.
+    fn validate_retract_lift_enforce(&self) -> Result<(), GCodeEmitError> {
+        self.retract_lift_enforce_for_tool(0)?;
+        for &tool in self.tool_configs.keys() {
+            self.retract_lift_enforce_for_tool(tool)?;
+        }
+        Ok(())
+    }
+
+    /// Canonical Z-lift gate (`GCode::retract` + `GCodeWriter::lazy_lift` /
+    /// `eager_lift`): inclusive `layer_z >= above && (layer_z <= below ||
+    /// below == 0.0)` bounds and `retract_lift_enforce` surface selection.
+    fn should_lift(
+        &self,
+        layer_z: f32,
+        is_bottom_layer: bool,
+        last_non_gap_role: Option<&ExtrusionRole>,
+        tool: u32,
+    ) -> Result<bool, GCodeEmitError> {
+        let above = self.retract_lift_above_for_tool(tool);
+        let below = self.retract_lift_below_for_tool(tool);
+        if !(layer_z >= above && (layer_z <= below || below == 0.0)) {
+            return Ok(false);
+        }
+        let enforce = self.retract_lift_enforce_for_tool(tool)?;
+        let top_surface = matches!(
+            last_non_gap_role,
+            Some(ExtrusionRole::TopSolidInfill) | Some(ExtrusionRole::Ironing)
+        );
+        Ok(match enforce {
+            RetractLiftEnforce::AllSurfaces => true,
+            RetractLiftEnforce::TopOnly => top_surface,
+            RetractLiftEnforce::BottomOnly => is_bottom_layer,
+            RetractLiftEnforce::TopAndBottom => is_bottom_layer || top_surface,
+        })
+    }
+
+    /// Canonical `Extruder::deretract_speed` feedrate in mm/min
+    /// (`int(floor(v + 0.5)) * 60`), falling back to the incoming retract
+    /// speed's feedrate when `deretraction_speed` rounds to `<= 0` (including
+    /// the canonical `0.0` same-as-retraction sentinel).
+    fn deretraction_feedrate(&self, tool: u32, incoming_speed_mm_s: f32) -> f32 {
+        let deretraction_speed = self.deretraction_speed_for_tool(tool);
+        let rounded = (deretraction_speed + 0.5).floor() as i32;
+        if rounded > 0 {
+            rounded as f32 * 60.0
+        } else {
+            retract_feedrate(incoming_speed_mm_s)
+        }
     }
 
     /// Sets the G-code dialect used for flavor-specific setup commands.
@@ -1745,6 +1934,12 @@ struct EmitState {
     /// Shared `GCodeWriter::m_last_jerk` writer state across print and travel
     /// jerk commands.
     last_jerk: f32,
+    /// Set when a `ToolChange` is emitted inside `emit_instance`; the next
+    /// emitted `Unretract` consumes it for `retract_restart_extra_toolchange`.
+    pending_toolchange_restart: bool,
+    /// Last emitted non-gap extrusion role (`GCode::m_last_notgapfill_extrusion_role`)
+    /// for `retract_lift_enforce` top-surface gating.
+    last_non_gap_role: Option<ExtrusionRole>,
 }
 
 impl EmitState {
@@ -1772,6 +1967,8 @@ impl EmitState {
             last_accel: 0,
             last_travel_accel: 0,
             last_jerk: 0.0,
+            pending_toolchange_restart: false,
+            last_non_gap_role: None,
         }
     }
 
@@ -1935,6 +2132,9 @@ impl DefaultGCodeEmitter {
         layer_irs: &[LayerCollectionIR],
         objects: &[ObjectMesh],
     ) -> Result<GCodeIR, GCodeEmitError> {
+        // Fail-closed preflight for `retract_lift_enforce` before any emission
+        // (even a layer set with no Z-hop must reject an unknown surface gate).
+        self.validate_retract_lift_enforce()?;
         // Print order, read once (packet 58).
         let print_sequence = self.resolved_print_sequence()?;
 
@@ -2552,6 +2752,7 @@ impl DefaultGCodeEmitter {
                 continue;
             }
             summary.emitted_rows += 1;
+            let is_bottom_layer = layer.global_layer_index == 0 || summary.emitted_rows == 1;
             summary.max_printed_z = Some(
                 summary
                     .max_printed_z
@@ -2682,8 +2883,9 @@ impl DefaultGCodeEmitter {
                     let on_first_layer = summary.emitted_rows == 1;
                     if self.resolved_config.enable_prime_tower {
                         commands.push(GCodeCommand::Retract {
-                            // Retract the outgoing tool's filament (per-tool override).
-                            length: self.retract_length_for_tool(state.current_tool),
+                            // Retract the outgoing tool's filament by its
+                            // canonical toolchange length (`retract_for_toolchange`).
+                            length: self.retract_length_toolchange_for_tool(state.current_tool),
                             speed: 2400.0,
                             mode: slicer_ir::RetractMode::Gcode,
                         });
@@ -2710,6 +2912,7 @@ impl DefaultGCodeEmitter {
                         from: state.current_tool,
                         to: required_tool,
                     });
+                    state.pending_toolchange_restart = true;
                     self.push_toolchange_continuity_move(
                         state.current_tool,
                         required_tool,
@@ -3068,12 +3271,38 @@ impl DefaultGCodeEmitter {
                     }
                 }
 
+                // Canonical `GCode::_extrude` tracks the last non-gap extrusion
+                // role (`m_last_notgapfill_extrusion_role`); `GapFill` and
+                // travel-only custom paths leave it unchanged.
+                if !matches!(role, ExtrusionRole::GapFill)
+                    && !matches!(
+                        role,
+                        ExtrusionRole::Custom(name) if name == "GapInfill" || name == "Travel"
+                    )
+                {
+                    state.last_non_gap_role = Some(role.clone());
+                }
+
                 // Emit canonical retract/z-hop/travel/unretract sequence after this entity,
                 // BEFORE any ToolChange. OrcaSlicer ordering: retract → z-hop → travel →
                 // T<n> → (unretract handled by next-entity start or wipe-tower prime).
                 let entity_retracts = retracts_by_entity.get(&entity_idx);
                 let entity_travels = travel_moves_by_entity.get(&entity.entity_id);
                 let entity_z_hop = z_hops.get(&entity_idx);
+                // Canonical `GCode::retract` lift gate: evaluated once per
+                // entity with the outgoing tool (`lift_tool`) so the lift-up
+                // and matching lift-down can never disagree across a toolchange.
+                let lift_tool = state.current_tool;
+                let lift_this_entity = if entity_z_hop.is_some() {
+                    self.should_lift(
+                        layer_z,
+                        is_bottom_layer,
+                        state.last_non_gap_role.as_ref(),
+                        lift_tool,
+                    )?
+                } else {
+                    false
+                };
 
                 // Canonical `GCode::travel_to`: emit the travel acceleration
                 // line at the start of the travel sequence (before the
@@ -3093,16 +3322,21 @@ impl DefaultGCodeEmitter {
                     }
                 }
                 // 2. Z-hop up (before travel)
-                if let Some(zh) = entity_z_hop {
-                    let hop_z = layer_z + zh.hop_height;
-                    commands.push(GCodeCommand::Move {
-                        x: None,
-                        y: None,
-                        z: Some(hop_z),
-                        e: None,
-                        f: self.resolve_feedrate(&ExtrusionRole::Custom("Travel".to_string()), 1.0),
-                        role: ExtrusionRole::Custom("Travel".to_string()),
-                    });
+                if lift_this_entity {
+                    if let Some(zh) = entity_z_hop {
+                        let hop_z = layer_z + zh.hop_height;
+                        commands.push(GCodeCommand::Move {
+                            x: None,
+                            y: None,
+                            z: Some(hop_z),
+                            e: None,
+                            f: self.resolve_feedrate(
+                                &ExtrusionRole::Custom("Travel".to_string()),
+                                1.0,
+                            ),
+                            role: ExtrusionRole::Custom("Travel".to_string()),
+                        });
+                    }
                 }
                 // 3. Travel moves (before tool change)
                 if let Some(travels) = entity_travels {
@@ -3218,8 +3452,9 @@ impl DefaultGCodeEmitter {
                         // enable_prime_tower so single-material prints are untouched.
                         // (See packet 58 tool-rotation scheduling contract follow-up (i).)
                         commands.push(GCodeCommand::Retract {
-                            // Retract the outgoing tool's filament (per-tool override).
-                            length: self.retract_length_for_tool(tc.from_tool),
+                            // Retract the outgoing tool's filament by its
+                            // canonical toolchange length (`retract_for_toolchange`).
+                            length: self.retract_length_toolchange_for_tool(tc.from_tool),
                             speed: 2400.0,
                             mode: slicer_ir::RetractMode::Gcode,
                         });
@@ -3248,6 +3483,7 @@ impl DefaultGCodeEmitter {
                         from: tc.from_tool,
                         to: tc.to_tool,
                     });
+                    state.pending_toolchange_restart = true;
                     self.push_toolchange_continuity_move(
                         tc.from_tool,
                         tc.to_tool,
@@ -3299,7 +3535,7 @@ impl DefaultGCodeEmitter {
                 }
 
                 // 6. Z-hop down (after tool change)
-                if let Some(zh) = entity_z_hop {
+                if lift_this_entity {
                     commands.push(GCodeCommand::Move {
                         x: None,
                         y: None,
@@ -3308,14 +3544,25 @@ impl DefaultGCodeEmitter {
                         f: self.resolve_feedrate(&ExtrusionRole::Custom("Travel".to_string()), 1.0),
                         role: ExtrusionRole::Custom("Travel".to_string()),
                     });
-                    let _ = zh;
                 }
                 // 7. Unretracts (after tool change, before next entity)
                 if let Some(retracts) = entity_retracts {
                     for r in retracts.iter().filter(|r| r.is_unretract) {
+                        let restart_extra = if state.pending_toolchange_restart {
+                            state.pending_toolchange_restart = false;
+                            self.retract_restart_extra_toolchange_for_tool(state.current_tool)
+                        } else {
+                            self.retract_restart_extra_for_tool(state.current_tool)
+                        };
+                        let speed = match r.mode {
+                            slicer_ir::RetractMode::Gcode => {
+                                self.deretraction_feedrate(state.current_tool, r.speed)
+                            }
+                            slicer_ir::RetractMode::Firmware => retract_feedrate(r.speed),
+                        };
                         commands.push(GCodeCommand::Unretract {
-                            length: r.length,
-                            speed: retract_feedrate(r.speed),
+                            length: r.length + restart_extra,
+                            speed,
                             mode: r.mode,
                         });
                     }

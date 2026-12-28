@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_22_retraction-toolchange-restart-lift-emitter
-status: draft
+status: implemented
 ---
 
 # Retraction toolchange length, restart-extra, deretraction speed, Z-lift gating, and cut placeholder
@@ -187,3 +187,82 @@ Every test command tees combined output to `target/test-output.log` and verifies
 ## Open questions
 
 None. Wait on Rule 8 live differential only at `/swarm` closure (not blocking authoring).
+
+## Implementation closure record (2026-12-28)
+
+Implemented on branch `pkt/22-retraction-toolchange-restart-lift-emitter` off `master`.
+
+### Files changed
+
+- `crates/slicer-ir/src/resolved_config.rs`: appended the eight `HOST_RUNTIME_KEYS` rows (`retract_length_toolchange`, `retract_restart_extra`, `retract_restart_extra_toolchange`, `deretraction_speed`, `retract_lift_above`, `retract_lift_below`, `retract_lift_enforce`, `long_retractions_when_cut`) with the specified types/defaults/bounds/`wire_type: enum`/`vector_scope`/`TOOL_CAPABLE_SCOPES`; zero new typed `ResolvedConfig` fields and `CURRENT_REGION_MAP_IR_SCHEMA_VERSION` untouched.
+- `crates/slicer-gcode/src/emit.rs`: added `RetractLiftEnforce` + `parse_retract_lift_enforce` (wire and canonical display spellings, unknown fails closed naming the key and four legal values); per-tool helpers beside `tool_extension_f32` (`tool_extension_bool`, `tool_extension_str`, `retract_length_toolchange_for_tool`, `retract_restart_extra_for_tool`, `retract_restart_extra_toolchange_for_tool`, `deretraction_speed_for_tool`, `retract_lift_above_for_tool`, `retract_lift_below_for_tool`, `retract_lift_enforce_for_tool`, `deretraction_feedrate`, `should_lift`); up-front `validate_retract_lift_enforce` in `emit_from_reconciled_layers`; `EmitState::{pending_toolchange_restart, last_non_gap_role}`; both `enable_prime_tower`-gated toolchange synthesis sites now use `retract_length_toolchange_for_tool`; entity `Unretract` applies restart extra (normal vs first-after-toolchange) and `deretraction_speed` half-up rounding with incoming-retract fallback in `RetractMode::Gcode`; `entity_z_hop` up/down gated once per entity by `should_lift`; `emit_inter_object_block` untouched.
+- `modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml`: declared `long_retractions_when_cut` (`bool`, `vector_scope = "tool"`, `display = "Long retraction when cut"`, `group = "Machine G-code"`, `denied_scopes = TOOL_CAPABLE`, **no `default`**).
+- `modules/core-modules/machine-gcode-emit/src/lib.rs`: `build_vector_lookup` publishes plural `long_retractions_when_cut` per-tool `1`/`0` vector and `base_lookup` renders it comma-separated; `site_lookup` publishes singular `long_retraction_when_cut` for the active/previous/next tool at each injection site (`FilamentEnd` previous, `FilamentChange`/`FilamentStart` next, other sites live tool).
+- Tests: `crates/slicer-config/tests/registry_census_tdd.rs` (`packet22_retraction_rows_carry_canonical_registry_shape`, expected roster/len 153), `crates/slicer-config/tests/typed_scope_ingestion_tdd.rs` (`lift_bounds_reject_negative`, `retraction_and_cut_vector_keys_explode_per_scope`), `crates/slicer-runtime/tests/unit/host_keys_doc_lock_tdd.rs` (`packet22_retraction_keys_match_host_runtime_declarations`), `crates/slicer-gcode/tests/gcode_toolchange_wrapping.rs` (`toolchange_retract_uses_toolchange_length`, `restart_extra_toolchange_only_after_toolchange`), `crates/slicer-gcode/tests/gcode_emit_tdd.rs` (`restart_extra_adds_to_unretract`, `deretraction_speed_overrides_unretract`, `deretraction_speed_negative_falls_back`, `lift_bounds_inclusive_gate`, `lift_enforce_selects_surfaces`, `lift_enforce_rejects_unknown`), `modules/core-modules/machine-gcode-emit/tests/machine_gcode_emit_tdd.rs` (`long_retraction_placeholder`). Added `slicer-config` dev-dependency to `crates/slicer-gcode/Cargo.toml` for the AC-1 `ConfigIngestor::tolerant` explosion fixture.
+- Docs: `docs/config/host-keys.toml` (eight rows), `docs/15_config_keys_reference.md` (regenerated), `docs/DEVIATION_LOG.md` (`DEV-241`), this closure record. No `ORCA_CONFIG_PADDING` edits.
+
+### Implementation notes
+
+- `retract_lift_enforce` tracks canonical `m_last_notgapfill_extrusion_role` exactly in `EmitState::last_non_gap_role` (skipping `GapFill` and `Custom("GapInfill"/"Travel")`), so `top_only`/`top_and_bottom` use the real last non-gap role instead of a layer-coarse approximation. `is_bottom_layer` is `layer.global_layer_index == 0 || summary.emitted_rows == 1` (covers the first emitted row of each by-object instance).
+- Both toolchange pre-retracts and the unretract gate use outgoing/incoming tools consistently; `pending_toolchange_restart` is set at both `ToolChange` pushes inside `emit_instance` (not in `emit_inter_object_block`, which keeps packet 58 semantics and remains byte-identical for same-tool/object boundaries).
+- Unknown `retract_lift_enforce` is rejected up front even for a Z-hop-free layer (`lift_enforce_rejects_unknown`).
+- `deretraction_speed` fallback uses the incoming retract feedrate when the rounded deretraction speed is `<= 0` (preserving the existing `gcode_feedrate_emission_tdd` incoming-speed contract); firmware `G11` carries no `F` word.
+- `retract_length_toolchange` default is canonical `10.0` (the legacy typed `ResolvedConfig::retract_length` 2.0 helper is retained for tests/compatibility and not read by either toolchange synthesis site).
+
+### Verification results (closing tree)
+
+- `cargo xtask build-guests --sync-locks` — exit 0 (`synced 51 lockfile(s), skipped 27 root-workspace member(s)`).
+- `cargo xtask build-guests` — exit 0 (`built 1 guest(s)`, `machine_gcode_emit_guest` rebuilt after lock sync).
+- `cargo xtask build-guests --check` — exit 0 (`EXIT_FRESH`).
+- `cargo xtask gen-config-docs` / `--check` — exit 0 (`600 module keys, 171 host keys, 33 Orca deviation(s)`).
+- `cargo build --workspace` — exit 0; `cargo check --workspace --all-targets` — exit 0 (first invocation hit a concurrent target-incremental prune by Disk Guard; rerun clean).
+- `cargo check --target wasm32-unknown-unknown -p pnp-wasm` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (`0 violation(s) in 0 file(s) (watchlist: 245 types)`).
+- `cargo xtask check-test-quality` — exit 0 (`0 finding(s) in 0 file(s) [enforce mode]`).
+- `cargo xtask check-fmt` — exit 0 (`84 package(s) clean`).
+- `cargo test -p slicer-config --test registry_census_tdd --test typed_scope_ingestion_tdd` — 12 + 33 passed, 0 failed.
+- `cargo test -p slicer-runtime --test unit -- host_keys_doc_lock_tdd` — 10 passed, 0 failed.
+- `cargo test -p slicer-gcode --test gcode_emit_tdd --test gcode_toolchange_wrapping --test by_object_emission_tdd` — 65 + 6 + 23 passed, 0 failed (also full `cargo test -p slicer-gcode`: all binaries green).
+- `cargo test -p machine-gcode-emit --test machine_gcode_emit_tdd` — 44 passed, 0 failed (also full `cargo test -p machine-gcode-emit`: all binaries green).
+- `cargo test -p slicer-runtime --test e2e -- imex_acceptance_tdd` — 5 passed, 0 failed.
+- `cargo xtask test --summary --workspace` — **FAIL (pre-existing, out of packet scope):** pnp-cli test `cube_4color_typed_ingestion_renders_manifest` fails with `config resolution failed: base key travel_acceleration required by initial_layer_travel_acceleration must be positive and finite, got 0` (the `resources/cube_4color.3mf` project settings author `travel_acceleration: 0`, rejected by packet 35's base-key validation; this branch touches neither acceleration resolution nor that fixture). `VERDICT: FAIL` (run tail captured in `target/closure-test-summary.log`); all packet narrow tests above are green and the final `target/test-output.log` holds the green gcode packet test run.
+
+### Rule 8 live differential against installed OrcaSlicer
+
+- **Installed binary:** `C:\Program Files\OrcaSlicer\orca-slicer.exe`; generated G-code headers identify `OrcaSlicer 2.5.1` (2026-12-28).
+- **Oracle checkout:** `D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented`; re-verified `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`) declarations/defaults/enum labels and duplicate `retract_lift_above`/`below` registration, `Extruder::deretract_speed`/`retract_length_toolchange`/`retract_restart_extra*` (`Extruder.cpp`), `GCodeWriter::retract`/`retract_for_toolchange`/`unretract`/`lazy_lift`/`eager_lift` (`GCodeWriter.cpp`), `GCode::retract`/`update_placeholder_parser_with_variant_params`/`set_extruder` (`GCode.cpp`), and `PlaceholderParser.cpp` vector placeholder expansion.
+- **Oracle vs installed binary checks:** (1) `PrintConfig.cpp` registers `retract_lift_above` and `retract_lift_below` twice, first with `min = 0`, later without; both default `{0.}`. The port adopts `min: Some(0.0)`; installed Orca's A1 process preset overrides the live `retract_lift_below` default to `255` in `CONFIG_BLOCK` while `PrintConfigDef` default remains 0 (unbounded for a 250 mm bed). (2) `Extruder::deretract_speed` is `int(floor(v + 0.5))` with `speed > 0 ? speed : retract_speed()`; installed Orca measured `29.5 -> 30 -> F1800` and `40 -> F2400` (matches port). (3) `GCodeWriter::lazy_lift`/`eager_lift` bounds are inclusive `m_pos.z() >= above && (m_pos.z() <= below || below == 0.)`; live layer z=5.0 (layer 25) is included by both bounds in Orca and port. (4) `GCode::retract` surface gate uses `m_layer_index == 0` for bottom and `m_last_notgapfill_extrusion_role` in `{erTopSolidInfill, erIroning}` for top; live `Top Only` lifted only layer 50 (top) in both engines.
+- **Models/presets/scratch driver:** copied packet-68 synthetic models into `target/scratch/orca-diff-22/` (single-tool `two_same_tool.3mf` = two 20×20×10 mm boxes both extruder 1; two-tool `two_tool.3mf`); presets from `target/orca-vendor/BBL` (A1 0.4 machine/0.20 Standard process/Bambu PLA Basic, two filaments for two-tool). Driver `target/scratch/orca-diff-22/run_diff22.py`, results `target/scratch/orca-diff-22/results.json`, per-case commands `*_orca_cmd.txt` / `*_port_cmd.txt`, G-code under `orca_out/` and `port_out/`. Scratch files are gitignored under `target/`.
+- **CLI command shape (Orca):** `orca-slicer.exe --slice 0 --load-settings "<A1 machine>;<A1 process>" --load-filaments "<Bambu PLA Basic @BBL A1(;...)>" --arrange 0 --skirt-loops=0 --brim-width=0 --wipe=0 --use-relative-e-distances=1 --machine-start-gcode=START --machine-end-gcode=END --time-lapse-gcode=;noop --change-filament-gcode=<CHANGE or placeholder template> --outputdir <dir> --layer-height=0.2 --initial-layer-print-height=0.2 --enable-prime-tower=<0|1> [--prime-tower-width=60 --wipe-tower-x=30 --wipe-tower-y=30 --wipe-tower-wall-type=rectangle --physical-extruder-map=0 --wall-loops=2 --sparse-infill-density=20%] [per-case key overrides] <model>`. Port: `target/debug/pnp_cli.exe slice --model <model> --module-dir modules/core-modules --no-default-module-paths --config <case>/config.json --output <case>/port.gcode --no-progress-events`.
+
+| Case | Overrides (both sides) | OrcaSlicer 2.5.1 measured | Port measured | Verdict |
+|---|---|---|---|---|
+| S0 default single-tool | layer 0.2, 2 objects same tool | 50 layers, lift layers 1..50 (344 lift moves, Auto Lift slope/multi-hop), retract `(-0.8, F1800)`, unretract `(0.8, F1800)` | 50 layers, lift layers 1..50 (50 lift moves, one normal hop per region travel), retract `(-0.8, F1800)`, unretract `(0.8, F1800)` | Lift-layer set and retract/unretract E/F match; hop count differs by lift type (`Auto Lift` slope vs normal) |
+| S1 `deretraction_speed=40` | `--deretraction-speed=40` / `deretraction_speed: 40` | unretract `(0.8, F2400)` | unretract `(0.8, F2400)` | Match |
+| S2 `deretraction_speed=29.5` | `--deretraction-speed=29.5` / `29.5` | unretract `(0.8, F1800)` (half-up `floor(29.5+0.5)=30`) | unretract `(0.8, F1800)` | Match |
+| S3 `retract_restart_extra=0.5` | `0.5` (+ toolchange extra 0.4) | unretract `(1.3, F1800)` | unretract `(1.3, F1800)` | Match |
+| S4 `retract_lift_above=5`, `below=0` | `--retract-lift-above=5 --retract-lift-below=0` | lift layers 25..50 (26 layers; z=5.0 layer 25 inclusive), 178 lift moves | lift layers 25..50 (26 layers), 26 lift moves | Inclusive lower bound + layer set match |
+| S5 `above=0`, `below=5` | `--retract-lift-above=0 --retract-lift-below=5` | lift layers 1..25 (25 layers; z=5.0 layer 25 inclusive), 168 lift moves | lift layers 1..25 (25 layers), 25 lift moves | Inclusive upper bound + layer set match |
+| S6 `retract_lift_enforce="Top Only"` | `--retract-lift-enforce="Top Only"` / `top_only` | lift layer 50 only (2 lift moves) | lift layer 50 only (1 lift move) | Top-surface role gate matches |
+| T0 two-tool default | two filaments, prime tower `enable_prime_tower=1` | toolchange retract `(-2.0, F1800)` (A1 preset `retract_length_toolchange=2`), unretract `(2.0, F1800)`; regular `(-0.8, F1800)/(0.8, F1800)` | toolchange retract `(-10.0, F2400)` (canonical host default 10.0), path-opt unretract `(0.8, F1800)`; regular `(-0.8, F1800)/(0.8, F1800)` | Intended canonical default delta (`2.0` preset -> `10.0`); live Orca preset carries 2.0; post-toolchange unretract pairing differs (see R9 candidates) |
+| T1 `retract_length_toolchange=15` | `--retract-length-toolchange=15` / `15.0` | retract `(-15.0, F1800)` present, unretract `(15.0, F1800)` | retract `(-15.0, F2400)` present (port keeps 2400 toolchange retract speed per existing synthesis site), path-opt unretract `(0.8, F1800)` | Toolchange retract length 15 matches on both; speed/unretract-length divergence recorded below |
+| T2 `retract_restart_extra=0.1`, `retract_restart_extra_toolchange=0.4` | `15.0`, `0.1`, `0.4` | regular unretract `(0.9, F1800)`, post-toolchange unretract `(15.1, F1800)` (shared-extruder path restores 15.0 + incoming filament's stored normal extra 0.1, not 0.4) | regular unretract `(0.9, F1800)`, post-toolchange unretract `(1.2, F1800)` (0.8 path-opt base + 0.4 toolchange extra per AC-3) | Regular extra matches; packet AC-3 toolchange extra implemented; observed Orca quirk + base-length mismatch recorded below |
+| T3 `long_retractions_when_cut=1` placeholder | `--long-retractions-when-cut=1` / `long_retractions_when_cut: true`, template `CHANGE [long_retraction_when_cut] / [long_retractions_when_cut]` | `CONFIG_BLOCK long_retractions_when_cut=1`; 50 `CHANGE 1 / 1` lines (bare vector resolves active slot) | `CONFIG_BLOCK long_retractions_when_cut=1,1`; `CHANGE 1 / 1,1` (singular active + plural comma list per AC-7) | Singular agrees; plural comma-list follows packet AC-7 contract while installed Orca's bare vector resolves the active slot |
+
+### Live observations beyond the recorded rows
+
+- **Toolchange retract speed:** port synthesized pre-`T<n>` retract keeps the existing `speed: 2400.0` literal (`F2400`) while Orca uses `Extruder::retract_speed() * 60` (`F1800` with `retraction_speed=30`). This packet only changed the retract **length** at those sites per scope; recorded as a Rule 9 candidate.
+- **Post-toolchange unretract pairing:** the port's post-toolchange unretract consumes the path-optimizer `TravelRetract` base length (`0.8`) plus the restart extra, whereas installed Orca restores the full toolchange retract length (`15.0` with `retract_length_toolchange=15`) plus its stored restart extra. This is the existing path-optimizer/toolchange synthesis split (tickets 205/206 own boundary extensions) and is recorded as a Rule 9 candidate.
+- **Shared-extruder restart-extra-toolchange quirk:** installed Orca 2.5.1 on A1 SEMM with `single_extruder_multi_material=true` measured 15.1 (15.0 retract + incoming filament's stored normal `retract_restart_extra=0.1`), not 15.4 (`retract_restart_extra_toolchange=0.4`); port follows the packet AC-3 contract (`0.8 + 0.4 = 1.2`). Reconcile with upstream `Extruder::retract`/`unretract` shared-extruder state if canonical parity on that quirk is desired.
+- **Bare plural placeholder:** installed Orca's `PlaceholderParser.cpp` `legacy_variable_expansion` resolves a bare vector `[long_retractions_when_cut]` by `ctx->current_extruder_id` (active slot, measured `1`), while `[long_retractions_when_cut[i]]` is the indexed form; port implements AC-7's comma-separated plural (`1,1` / `0,1`). Rule 9 candidate to reconcile if Orca's bare-vector behavior is the intended contract.
+- **Default preset vs canonical PrintConfigDef:** Orca A1 preset has `retract_length_toolchange=2` and `retract_lift_below=255`; port host defaults follow `PrintConfigDef` (`10.0`, `min=0`, `0.0`). Live single-tool overrides and lift sets match; default toolchange length delta is the intended canonical alignment stated in the packet Scope.
+
+### Rule 9 deferral candidates (returned unnumbered — orchestrator assigns IDs)
+
+1. Reconcile post-toolchange unretract base length and toolchange retract/unretract pairing with canonical (port uses path-optimizer base length + restart extra; Orca restores the full toolchange retract amount; also toolchange retract speed `F2400` vs canonical `F1800`), coordinating with tickets 205/206.
+2. Resolve the shared-extruder `retract_restart_extra_toolchange` live-binary quirk (Orca 2.5.1 measured incoming filament's stored normal extra; port implements the packet AC-3 formula).
+3. Reconcile bare plural `[long_retractions_when_cut]` placeholder contract (installed Orca `PlaceholderParser.cpp` active-slot indexing vs packet AC-7 comma-separated list); keep indexed `[long_retractions_when_cut[i]]` parity.
+4. IMEX gantry-switch retract/unretract synthesis around `slicer_ir::imex::apply_imex_to_gcode`'s inserted `ToolChange` commands (out of scope; requires `ImexConfig::printer_extruder_id` + `tool_configs`).
+5. Viewer result flag `GCodeProcessorResult::long_retraction_when_cut` (`GCode::do_export` OR of `long_retractions_when_cut && retraction_distances_when_cut > 0`); no PnP GCodeProcessor viewer pipeline yet.
+6. Keep `long_retractions_when_ec` (`coBools`, nullable) out of this packet; still a Rule 9 queue item per ticket 214 (no geometric slicing-pipeline read site).

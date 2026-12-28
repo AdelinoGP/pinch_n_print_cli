@@ -4271,6 +4271,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "slicer-config",
  "slicer-ir",
  "slicer-sdk",
  "thiserror 1.0.69",

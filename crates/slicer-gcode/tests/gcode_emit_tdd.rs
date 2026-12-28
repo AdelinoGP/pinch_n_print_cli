@@ -3947,3 +3947,429 @@ fn tool_change_on_wipe_tower_travels_to_tower_before_toolchange() {
         gcode_ir.commands
     );
 }
+
+// ============================================================================
+// Packet orca-feature-gaps_22: restart extra, deretraction speed, Z-lift gate
+// ============================================================================
+
+fn unretract_entity(id: u64, tool: u32, z: f32, x: f32) -> PrintEntity {
+    let mut entity = print_entity_fixture_with_id(
+        vec![
+            point3_with_width(x, 0.0, z),
+            point3_with_width(x + 1.0, 0.0, z),
+        ],
+        ExtrusionRole::OuterWall,
+        id,
+    );
+    entity.tool_index = tool;
+    entity
+}
+
+fn unretract_travel(after_entity_index: u32, length: f32, speed: f32) -> slicer_ir::TravelRetract {
+    slicer_ir::TravelRetract {
+        after_entity_index,
+        length,
+        speed,
+        is_unretract: true,
+        ..Default::default()
+    }
+}
+
+fn unretract_lengths(ir: &GCodeIR) -> Vec<f32> {
+    ir.commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Unretract { length, .. } => Some(*length),
+            _ => None,
+        })
+        .collect()
+}
+
+fn unretract_speeds(ir: &GCodeIR) -> Vec<f32> {
+    ir.commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Unretract { speed, .. } => Some(*speed),
+            _ => None,
+        })
+        .collect()
+}
+
+/// AC-2: `retract_restart_extra` adds to normal unretract length; per-tool
+/// `tool_config:1:retract_restart_extra` overrides the global value for tool 1.
+#[test]
+fn restart_extra_adds_to_unretract() {
+    let single_tool_layer = || {
+        let mut layer = layer_collection_fixture(0, 0.2);
+        layer.ordered_entities = vec![unretract_entity(1, 0, 0.2, 0.0)];
+        layer.retracts = vec![unretract_travel(0, 0.8, 30.0)];
+        layer
+    };
+
+    // Non-default 0.5: 0.8 + 0.5 = 1.3.
+    let mut resolved = ResolvedConfig::default();
+    resolved
+        .extensions
+        .insert("retract_restart_extra".to_string(), ConfigValue::Float(0.5));
+    let emitter = DefaultGCodeEmitter::new("packet-22".to_string()).with_resolved_config(resolved);
+    let ir = emitter.emit_gcode(&[single_tool_layer()]).expect("emit");
+    assert_eq!(unretract_lengths(&ir).len(), 1);
+    assert!(
+        (unretract_lengths(&ir)[0] - 1.3).abs() < 1e-5,
+        "0.8 + 0.5 must unretract 1.3, got {:?}",
+        unretract_lengths(&ir)
+    );
+
+    // Default 0.0: 0.8.
+    let default_emitter = DefaultGCodeEmitter::new("packet-22".to_string());
+    let ir = default_emitter
+        .emit_gcode(&[single_tool_layer()])
+        .expect("emit");
+    assert!(
+        (unretract_lengths(&ir)[0] - 0.8).abs() < 1e-5,
+        "default restart extra must leave 0.8, got {:?}",
+        unretract_lengths(&ir)
+    );
+
+    // Per-tool override: tool 0 keeps 0.5 (1.3), tool 1 uses 0.2 (1.0).
+    let mut tool_one = ResolvedConfig::default();
+    tool_one
+        .extensions
+        .insert("retract_restart_extra".to_string(), ConfigValue::Float(0.2));
+    let mut global = ResolvedConfig::default();
+    global
+        .extensions
+        .insert("retract_restart_extra".to_string(), ConfigValue::Float(0.5));
+    let emitter = DefaultGCodeEmitter::new("packet-22".to_string())
+        .with_resolved_config(global)
+        .with_tool_configs(BTreeMap::from([(1u32, tool_one)]));
+
+    let ir = emitter
+        .emit_gcode(&[single_tool_layer()])
+        .expect("tool 0 emit");
+    assert!(
+        (unretract_lengths(&ir)[0] - 1.3).abs() < 1e-5,
+        "tool 0 must unretract 0.8 + 0.5 = 1.3, got {:?}",
+        unretract_lengths(&ir)
+    );
+
+    // Tool 1: the layer-boundary ToolChange consumes the first unretract's
+    // pending toolchange extra (default 0.0 -> 0.8); the second unretract is
+    // a normal unretract and uses tool 1's 0.2 -> 1.0.
+    let mut tool_one_layer = layer_collection_fixture(0, 0.2);
+    tool_one_layer.ordered_entities = vec![unretract_entity(1, 1, 0.2, 0.0)];
+    tool_one_layer.retracts = vec![
+        unretract_travel(0, 0.8, 30.0),
+        unretract_travel(0, 0.8, 30.0),
+    ];
+    let ir = emitter.emit_gcode(&[tool_one_layer]).expect("tool 1 emit");
+    let lengths = unretract_lengths(&ir);
+    assert_eq!(lengths.len(), 2, "tool 1 must emit two unretracts");
+    assert!(
+        (lengths[0] - 0.8).abs() < 1e-5,
+        "post-toolchange unretract uses default toolchange extra 0.0 -> 0.8, got {lengths:?}"
+    );
+    assert!(
+        (lengths[1] - 1.0).abs() < 1e-5,
+        "tool 1 normal unretract must be 0.8 + 0.2 = 1.0, got {lengths:?}"
+    );
+}
+
+fn deretraction_fixture_emitter(deretraction_speed: Option<f32>) -> DefaultGCodeEmitter {
+    let mut resolved = ResolvedConfig::default();
+    if let Some(value) = deretraction_speed {
+        resolved.extensions.insert(
+            "deretraction_speed".to_string(),
+            ConfigValue::Float(f64::from(value)),
+        );
+    }
+    DefaultGCodeEmitter::new("packet-22".to_string()).with_resolved_config(resolved)
+}
+
+fn deretraction_fixture_layer() -> LayerCollectionIR {
+    let mut layer = layer_collection_fixture(0, 0.2);
+    layer.ordered_entities = vec![unretract_entity(1, 0, 0.2, 0.0)];
+    layer.retracts = vec![unretract_travel(0, 0.8, 30.0)];
+    layer
+}
+
+/// AC-4: `deretraction_speed` overrides the unretract feedrate with canonical
+/// `Extruder::deretract_speed` half-up rounding `floor(v + 0.5) * 60`; `0.0`
+/// falls back to the active tool's retract speed.
+#[test]
+fn deretraction_speed_overrides_unretract() {
+    for (deretraction_speed, expected) in [
+        (Some(40.0_f32), 2400.0_f32),
+        (Some(29.5), 1800.0),
+        (Some(0.0), 1800.0),
+        (None, 1800.0),
+    ] {
+        let emitter = deretraction_fixture_emitter(deretraction_speed);
+        let ir = emitter
+            .emit_gcode(&[deretraction_fixture_layer()])
+            .expect("emit");
+        let speeds = unretract_speeds(&ir);
+        assert_eq!(speeds.len(), 1, "one unretract expected");
+        assert!(
+            (speeds[0] - expected).abs() < 1e-4,
+            "deretraction_speed={deretraction_speed:?} must emit F={expected}, got {:?}",
+            speeds
+        );
+    }
+}
+
+/// AC-N3: negative `deretraction_speed` falls back to retract speed (never a
+/// negative or zero `F`), and firmware mode serializes a bare `G11` with no `F`.
+#[test]
+fn deretraction_speed_negative_falls_back() {
+    let emitter = deretraction_fixture_emitter(Some(-5.0));
+    let ir = emitter
+        .emit_gcode(&[deretraction_fixture_layer()])
+        .expect("emit");
+    let speeds = unretract_speeds(&ir);
+    assert_eq!(speeds.len(), 1);
+    assert!(
+        speeds[0] > 0.0 && speeds[0].is_finite(),
+        "negative deretraction_speed must never emit negative/zero F, got {}",
+        speeds[0]
+    );
+    assert!(
+        (speeds[0] - 1800.0).abs() < 1e-4,
+        "negative deretraction_speed falls back to retract speed 30 mm/s -> F1800, got {}",
+        speeds[0]
+    );
+
+    let mut firmware_layer = layer_collection_fixture(0, 0.2);
+    firmware_layer.ordered_entities = vec![unretract_entity(1, 0, 0.2, 0.0)];
+    let mut firmware_retract = unretract_travel(0, 0.8, 30.0);
+    firmware_retract.mode = RetractMode::Firmware;
+    firmware_layer.retracts = vec![firmware_retract];
+    let ir = emitter
+        .emit_gcode(&[firmware_layer])
+        .expect("firmware emit");
+    let text = DefaultGCodeSerializer::new()
+        .serialize_gcode(&ir)
+        .expect("serialize");
+    let g11_lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("G11"))
+        .collect();
+    assert_eq!(g11_lines.len(), 1, "expected one G11 line, got {text}");
+    assert_eq!(
+        g11_lines[0].trim(),
+        "G11",
+        "firmware unretract must be a bare G11 without F"
+    );
+}
+
+fn zhop_fixture_layer(
+    global_layer_index: u32,
+    z: f32,
+    role: ExtrusionRole,
+    hop_height: f32,
+    tool: u32,
+) -> LayerCollectionIR {
+    let mut layer = layer_collection_fixture(global_layer_index, z);
+    let mut entity = print_entity_fixture_with_id(
+        vec![
+            point3_with_width(0.0, 0.0, z),
+            point3_with_width(2.0, 0.0, z),
+        ],
+        role,
+        1,
+    );
+    entity.tool_index = tool;
+    entity.region_key.global_layer_index = global_layer_index;
+    layer.ordered_entities = vec![entity];
+    layer.z_hops = vec![ZHop {
+        after_entity_index: 0,
+        hop_height,
+    }];
+    layer
+}
+
+fn lift_up_present(ir: &GCodeIR, target_z: f32) -> bool {
+    ir.commands.iter().any(|command| {
+        matches!(
+            command,
+            GCodeCommand::Move {
+                x: None,
+                y: None,
+                z: Some(z),
+                e: None,
+                ..
+            } if (*z - target_z).abs() < 1e-4
+        )
+    })
+}
+
+fn lift_gate_emitter(above: f32, below: f32) -> DefaultGCodeEmitter {
+    let mut resolved = ResolvedConfig::default();
+    resolved.extensions.insert(
+        "retract_lift_above".to_string(),
+        ConfigValue::Float(f64::from(above)),
+    );
+    resolved.extensions.insert(
+        "retract_lift_below".to_string(),
+        ConfigValue::Float(f64::from(below)),
+    );
+    DefaultGCodeEmitter::new("packet-22".to_string()).with_resolved_config(resolved)
+}
+
+/// AC-5: `retract_lift_above` / `retract_lift_below` use canonical inclusive
+/// bounds `z >= above && (z <= below || below == 0)` from
+/// `GCodeWriter::lazy_lift` / `eager_lift`.
+#[test]
+fn lift_bounds_inclusive_gate() {
+    let hop_height = 0.4_f32;
+    let layer_at = |z: f32| zhop_fixture_layer(0, z, ExtrusionRole::OuterWall, hop_height, 0);
+
+    // (a) above=5.0, below=0.0: 1.0 skips; 5.0 (inclusive) and 10.0 lift.
+    let emitter = lift_gate_emitter(5.0, 0.0);
+    for (z, expected) in [(1.0_f32, false), (5.0, true), (10.0, true)] {
+        let ir = emitter.emit_gcode(&[layer_at(z)]).expect("emit");
+        assert_eq!(
+            lift_up_present(&ir, z + hop_height),
+            expected,
+            "above=5 below=0 at z={z}: lift expected {expected}"
+        );
+    }
+
+    // (b) above=0.0, below=5.0: 1.0 and 5.0 (inclusive) lift; 10.0 skips.
+    let emitter = lift_gate_emitter(0.0, 5.0);
+    for (z, expected) in [(1.0_f32, true), (5.0, true), (10.0, false)] {
+        let ir = emitter.emit_gcode(&[layer_at(z)]).expect("emit");
+        assert_eq!(
+            lift_up_present(&ir, z + hop_height),
+            expected,
+            "above=0 below=5 at z={z}: lift expected {expected}"
+        );
+    }
+
+    // (c) both 0.0: `below == 0` disables the upper bound, all three lift.
+    let emitter = lift_gate_emitter(0.0, 0.0);
+    for z in [1.0_f32, 5.0, 10.0] {
+        let ir = emitter.emit_gcode(&[layer_at(z)]).expect("emit");
+        assert!(
+            lift_up_present(&ir, z + hop_height),
+            "default bounds must lift at z={z}"
+        );
+    }
+}
+
+fn lift_enforce_layers() -> Vec<LayerCollectionIR> {
+    let make_entity = |id: u64, x: f32, z: f32, role: ExtrusionRole| {
+        let mut entity = print_entity_fixture_with_id(
+            vec![
+                point3_with_width(x, 0.0, z),
+                point3_with_width(x + 1.0, 0.0, z),
+            ],
+            role,
+            id,
+        );
+        entity.tool_index = 0;
+        entity
+    };
+
+    let mut layer0 = layer_collection_fixture(0, 0.2);
+    layer0.ordered_entities = vec![make_entity(1, 0.0, 0.2, ExtrusionRole::OuterWall)];
+    layer0.z_hops = vec![ZHop {
+        after_entity_index: 0,
+        hop_height: 0.4,
+    }];
+
+    let mut layer1 = layer_collection_fixture(1, 0.4);
+    layer1.ordered_entities = vec![
+        make_entity(2, 0.0, 0.4, ExtrusionRole::OuterWall),
+        make_entity(3, 10.0, 0.4, ExtrusionRole::TopSolidInfill),
+        make_entity(4, 20.0, 0.4, ExtrusionRole::GapFill),
+    ];
+    layer1.z_hops = vec![
+        ZHop {
+            after_entity_index: 0,
+            hop_height: 0.5,
+        },
+        ZHop {
+            after_entity_index: 2,
+            hop_height: 0.6,
+        },
+    ];
+
+    let mut layer2 = layer_collection_fixture(2, 0.8);
+    layer2.ordered_entities = vec![make_entity(5, 0.0, 0.8, ExtrusionRole::Ironing)];
+    layer2.z_hops = vec![ZHop {
+        after_entity_index: 0,
+        hop_height: 0.7,
+    }];
+
+    vec![layer0, layer1, layer2]
+}
+
+/// AC-6: `retract_lift_enforce` follows canonical `GCode::retract` surface
+/// selection: bottom layer (`m_layer_index == 0`), last non-gap extrusion role
+/// (`m_last_notgapfill_extrusion_role` — `GapFill` preserves it).
+#[test]
+fn lift_enforce_selects_surfaces() {
+    // Up-Z values are distinct per Z-hop and never collide with any layer's
+    // hop-down Z: layer0 0.2+0.4=0.6, layer1 OuterWall 0.4+0.5=0.9, layer1
+    // post-GapFill 0.4+0.6=1.0, layer2 Ironing 0.8+0.7=1.5.
+    let hop_zs = [0.6_f32, 0.9, 1.0, 1.5];
+    let cases = [
+        ("all_surfaces", [true, true, true, true]),
+        ("bottom_only", [true, false, false, false]),
+        ("top_only", [false, false, true, true]),
+        ("top_and_bottom", [true, false, true, true]),
+        // Canonical display spelling normalizes to `top_only`.
+        ("Top Only", [false, false, true, true]),
+    ];
+    for (enforce, expected) in cases {
+        let mut resolved = ResolvedConfig::default();
+        resolved.extensions.insert(
+            "retract_lift_enforce".to_string(),
+            ConfigValue::String(enforce.to_string()),
+        );
+        let emitter =
+            DefaultGCodeEmitter::new("packet-22".to_string()).with_resolved_config(resolved);
+        let ir = emitter.emit_gcode(&lift_enforce_layers()).expect("emit");
+        let observed: Vec<bool> = hop_zs.iter().map(|z| lift_up_present(&ir, *z)).collect();
+        assert_eq!(
+            observed,
+            expected.to_vec(),
+            "retract_lift_enforce={enforce}: expected lifted hops {expected:?}, got {observed:?}"
+        );
+    }
+}
+
+/// AC-N1: unknown `retract_lift_enforce` fails closed with
+/// `GCodeEmitError::Emit` naming the key and all four legal values, even when
+/// the layer has no Z-hop.
+#[test]
+fn lift_enforce_rejects_unknown() {
+    let mut resolved = ResolvedConfig::default();
+    resolved.extensions.insert(
+        "retract_lift_enforce".to_string(),
+        ConfigValue::String("sometimes".to_string()),
+    );
+    let emitter = DefaultGCodeEmitter::new("packet-22".to_string()).with_resolved_config(resolved);
+    // No Z-hop on this layer: validation must still run up front.
+    let mut layer = layer_collection_fixture(0, 0.2);
+    layer.ordered_entities = vec![unretract_entity(1, 0, 0.2, 0.0)];
+    let error = emitter
+        .emit_gcode(&[layer])
+        .expect_err("unknown retract_lift_enforce must fail");
+    match error {
+        GCodeEmitError::Emit(message) => {
+            assert!(
+                message.contains("retract_lift_enforce"),
+                "error must name retract_lift_enforce: {message}"
+            );
+            for legal in ["all_surfaces", "top_only", "bottom_only", "top_and_bottom"] {
+                assert!(
+                    message.contains(legal),
+                    "error must list legal value {legal}: {message}"
+                );
+            }
+        }
+        other => panic!("expected GCodeEmitError::Emit, got {other:?}"),
+    }
+}

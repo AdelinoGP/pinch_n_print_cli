@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use slicer_config::{assemble_registry, HostChannels, ModuleDeclaration};
+use slicer_config::{assemble_registry, HostChannels, ModuleDeclaration, RegistryWarning};
 use slicer_ir::config_schema::{ConfigFieldEntry, ConfigSchema, VectorScope};
 use slicer_ir::resolved_config::{HostKeyMeta, ResolvedConfig, HOST_RUNTIME_KEYS};
 
@@ -306,8 +306,9 @@ fn host_runtime_rows_are_exact() {
     // three packet-73 top-surface-expansion rows + five packet-71 P42
     // ooze-prevention/preheat rows + seventeen packet-33 flow-ratio/SAFC keys +
     // twelve packet-35 acceleration keys + nine packet-38 per-role/travel XY
-    // jerk and first-layer JD rows + four packet-74 ZAA rows = 149.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 149);
+    // jerk and first-layer JD rows + four packet-74 ZAA rows + eight packet-22
+    // retraction/restart/lift/cut-placeholder rows = 157.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 157);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -666,6 +667,16 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "zaa_min_z",
             "zaa_minimize_perimeter_height",
             "zaa_dont_alternate_fill_direction",
+            // Packet orca-feature-gaps_22: retraction toolchange/restart/lift/
+            // cut-placeholder keys.
+            "retract_length_toolchange",
+            "retract_restart_extra",
+            "retract_restart_extra_toolchange",
+            "deretraction_speed",
+            "retract_lift_above",
+            "retract_lift_below",
+            "retract_lift_enforce",
+            "long_retractions_when_cut",
         ]
     );
 
@@ -1578,4 +1589,163 @@ fn registry_keys_equal_channel_union() {
         .map(str::to_owned)
         .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
+}
+
+/// Packet orca-feature-gaps_22 AC-8: the eight retraction/toolchange/restart/
+/// lift/cut-placeholder rows carry their canonical types, defaults, bounds,
+/// `vector_scope` axes, and `TOOL_CAPABLE_SCOPES` denials through registry
+/// assembly, and the co-declared module `long_retractions_when_cut` raises zero
+/// `ModuleDefaultForHostKey` warnings.
+#[test]
+fn packet22_retraction_rows_carry_canonical_registry_shape() {
+    let modules = projected_module_declarations(&parse_real_manifests());
+    let outcome = assemble_registry(&modules, &HostChannels::from_live())
+        .unwrap_or_else(|error| panic!("registry assembly failed: {error:?}"));
+    let registry = outcome.registry;
+    let rows = HOST_RUNTIME_KEYS;
+    let expected = [
+        (
+            "retract_length_toolchange",
+            "float",
+            "printer",
+            "10.0",
+            (None, None),
+            VectorScope::Extruder,
+        ),
+        (
+            "retract_restart_extra",
+            "float",
+            "printer",
+            "0.0",
+            (None, None),
+            VectorScope::Extruder,
+        ),
+        (
+            "retract_restart_extra_toolchange",
+            "float",
+            "printer",
+            "0.0",
+            (None, None),
+            VectorScope::Extruder,
+        ),
+        (
+            "deretraction_speed",
+            "float",
+            "printer",
+            "0.0",
+            (None, None),
+            VectorScope::Extruder,
+        ),
+        (
+            "retract_lift_above",
+            "float",
+            "printer",
+            "0.0",
+            (Some(0.0), None),
+            VectorScope::Extruder,
+        ),
+        (
+            "retract_lift_below",
+            "float",
+            "printer",
+            "0.0",
+            (Some(0.0), None),
+            VectorScope::Extruder,
+        ),
+        (
+            "retract_lift_enforce",
+            "string",
+            "printer",
+            "all_surfaces",
+            (None, None),
+            VectorScope::Extruder,
+        ),
+        (
+            "long_retractions_when_cut",
+            "bool",
+            "filament",
+            "false",
+            (None, None),
+            VectorScope::Tool,
+        ),
+    ];
+    let tool_capable = ["object", "layer_range", "modifier", "paint_semantic"];
+    for (key, field_type, scope, default, bounds, vector_scope) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(row.field_type, field_type, "{key} declared type");
+        assert_eq!(row.scope, scope, "{key} scope");
+        assert_eq!(row.default, Some(default), "{key} declared default");
+        assert_eq!((row.meta.min, row.meta.max), bounds, "{key} bounds");
+        assert_eq!(row.vector_scope, vector_scope, "{key} vector scope");
+        assert_eq!(row.denied_scopes, tool_capable, "{key} denied scopes");
+        assert!(!row.selector, "{key} is not a selector");
+        assert!(
+            !row.meta.omit_from_config_block,
+            "{key} must remain in CONFIG_BLOCK"
+        );
+
+        let entry = registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("assembled registry must include {key}"));
+        let wire_type = if key == "retract_lift_enforce" {
+            "enum"
+        } else {
+            field_type
+        };
+        assert_eq!(entry.field_type, wire_type, "{key} registry type");
+        assert_eq!(
+            entry.default.as_deref(),
+            Some(default),
+            "{key} registry default"
+        );
+        assert_eq!((entry.min, entry.max), bounds, "{key} reconciled bounds");
+        assert_eq!(
+            entry.vector_scope, vector_scope,
+            "{key} reconciled vector scope"
+        );
+        assert_eq!(
+            entry.denied_scopes,
+            tool_capable
+                .iter()
+                .map(|scope| (*scope).to_owned())
+                .collect::<Vec<_>>(),
+            "{key} reconciled denied scopes"
+        );
+    }
+
+    let enforce_row = rows
+        .iter()
+        .find(|row| row.key == "retract_lift_enforce")
+        .expect("retract_lift_enforce row");
+    assert_eq!(
+        enforce_row.meta.values,
+        ["all_surfaces", "top_only", "bottom_only", "top_and_bottom"].as_slice()
+    );
+    assert_eq!(enforce_row.meta.wire_type, Some("enum"));
+    let enforce_entry = registry
+        .entry("retract_lift_enforce")
+        .expect("retract_lift_enforce registry entry");
+    assert_eq!(enforce_entry.field_type, "enum");
+    assert_eq!(
+        enforce_entry.values,
+        Some(vec![
+            "all_surfaces".to_owned(),
+            "top_only".to_owned(),
+            "bottom_only".to_owned(),
+            "top_and_bottom".to_owned(),
+        ])
+    );
+
+    assert!(
+        !outcome.warnings.iter().any(|warning| matches!(
+            warning,
+            RegistryWarning::ModuleDefaultForHostKey { key, .. }
+                if key == "long_retractions_when_cut"
+        )),
+        "long_retractions_when_cut must raise zero ModuleDefaultForHostKey warnings: {:?}",
+        outcome.warnings
+    );
 }

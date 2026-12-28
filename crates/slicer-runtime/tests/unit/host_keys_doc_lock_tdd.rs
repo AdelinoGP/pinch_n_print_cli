@@ -989,3 +989,100 @@ fn p94_top_surface_expansion_keys_match_host_runtime_declarations() {
         assert!(!row.meta.omit_from_config_block);
     }
 }
+
+/// Packet `orca-feature-gaps_22`: locks the eight retraction/toolchange/
+/// restart/lift/cut-placeholder rows in `docs/config/host-keys.toml` (type,
+/// default, `vector_scope`, bounds) against their `HOST_RUNTIME_KEYS`
+/// declarations.
+#[test]
+fn packet22_retraction_keys_match_host_runtime_declarations() {
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let expected: [(&str, &str, &str, Option<&str>); 8] = [
+        (
+            "retract_length_toolchange",
+            "float",
+            "10.0",
+            Some("extruder"),
+        ),
+        ("retract_restart_extra", "float", "0.0", Some("extruder")),
+        (
+            "retract_restart_extra_toolchange",
+            "float",
+            "0.0",
+            Some("extruder"),
+        ),
+        ("deretraction_speed", "float", "0.0", Some("extruder")),
+        ("retract_lift_above", "float", "0.0", Some("extruder")),
+        ("retract_lift_below", "float", "0.0", Some("extruder")),
+        (
+            "retract_lift_enforce",
+            "string",
+            "all_surfaces",
+            Some("extruder"),
+        ),
+        ("long_retractions_when_cut", "bool", "false", Some("tool")),
+    ];
+    for (key, field_type, default, vector_scope) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(row.field_type, field_type, "{key} field_type");
+        assert_eq!(row.default, Some(default), "{key} default");
+        assert_eq!(
+            row.denied_scopes,
+            slicer_ir::resolved_config::TOOL_CAPABLE_SCOPES,
+            "{key} denied_scopes"
+        );
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(row.field_type),
+            "host-keys.toml {key} type != HOST_RUNTIME_KEYS field_type"
+        );
+        let doc_default = match &doc["default"] {
+            toml::Value::String(value) => value.clone(),
+            toml::Value::Boolean(value) => value.to_string(),
+            toml::Value::Integer(value) => value.to_string(),
+            toml::Value::Float(value) => value.to_string(),
+            other => panic!("host-keys.toml {key} default has unexpected shape {other:?}"),
+        };
+        let defaults_match = match (doc_default.parse::<f64>(), default.parse::<f64>()) {
+            (Ok(doc_number), Ok(row_number)) => doc_number == row_number,
+            _ => doc_default == default,
+        };
+        assert!(
+            defaults_match,
+            "host-keys.toml {key} default {doc_default:?} != HOST_RUNTIME_KEYS default {default:?}"
+        );
+        assert_eq!(
+            doc.get("vector_scope").and_then(toml::Value::as_str),
+            vector_scope,
+            "host-keys.toml {key} vector_scope mismatch"
+        );
+        let expected_scope = match vector_scope {
+            Some("tool") => slicer_ir::VectorScope::Tool,
+            Some("extruder") => slicer_ir::VectorScope::Extruder,
+            other => panic!("unexpected vector_scope fixture {other:?}"),
+        };
+        assert_eq!(row.vector_scope, expected_scope, "{key} vector_scope");
+    }
+    assert_eq!(
+        t["retract_lift_above"]
+            .get("range")
+            .and_then(toml::Value::as_str),
+        Some(">= 0"),
+        "retract_lift_above min bound documented"
+    );
+    assert_eq!(
+        t["retract_lift_below"]
+            .get("range")
+            .and_then(toml::Value::as_str),
+        Some(">= 0"),
+        "retract_lift_below min bound documented"
+    );
+}

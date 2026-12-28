@@ -205,6 +205,15 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
     "top_surface_jerk",
     "travel_jerk",
     "initial_layer_travel_jerk",
+    // Packet orca-feature-gaps_22: retraction toolchange/restart/lift/cut keys.
+    "retract_length_toolchange",
+    "retract_restart_extra",
+    "retract_restart_extra_toolchange",
+    "deretraction_speed",
+    "retract_lift_above",
+    "retract_lift_below",
+    "retract_lift_enforce",
+    "long_retractions_when_cut",
 ];
 
 /// Packet 11's host-published per-object key: canonical-model denied set
@@ -489,7 +498,10 @@ fn whole_print_denials_include_extruder_in_every_manifest_and_registry_entry() {
                 authored_whole_print += 1;
                 assert!(
                     denied.iter().any(|scope| scope == "extruder")
-                        || AC1_MODEL_ROTATION.contains(&key.as_str()),
+                        || AC1_MODEL_ROTATION.contains(&key.as_str())
+                        // Packet 72 (DEV-239): `flush_multiplier_fast` is intentionally
+                        // extruder-only (`tool` denied, `extruder` statable).
+                        || key == "flush_multiplier_fast",
                     "{module} denies {key} at tool scope but leaves it statable per extruder"
                 );
             }
@@ -508,7 +520,8 @@ fn whole_print_denials_include_extruder_in_every_manifest_and_registry_entry() {
             denied_entries += 1;
             assert!(
                 entry.denied_scopes.iter().any(|scope| scope == "extruder")
-                    || AC1_MODEL_ROTATION.contains(&key),
+                    || AC1_MODEL_ROTATION.contains(&key)
+                    || key == "flush_multiplier_fast",
                 "{key} is whole-print but statable per extruder"
             );
         }

@@ -85,7 +85,7 @@ default = "10%"
 min     = 0.0
 display = "Seam gap"
 group   = "Infill"
-denied_scopes = ["tool"]
+denied_scopes = ["extruder", "tool"]
 description = "Length clipped from the end of every concentric path (canonical Layer::make_fills loop_clipping; FillConcentric::_fill_surface_single clip_end)."
 
 [hints]

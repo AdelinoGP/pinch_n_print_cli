@@ -2146,3 +2146,137 @@ fn flush_temperatures_fast_mode_zero_fallback_and_raw_fast_placeholders() {
         "raw [filament_flush_temp_fast] placeholders must resolve authored values; got {raw_texts_out:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Packet orca-feature-gaps_22: long_retraction(s)_when_cut placeholders
+// ---------------------------------------------------------------------------
+
+/// AC-7: `machine-gcode-emit.toml` declares `long_retractions_when_cut` with
+/// no `default` (host-key rule), and both canonical placeholder spellings are
+/// published: singular `[long_retraction_when_cut]` follows the active tool's
+/// `1`/`0`, plural `[long_retractions_when_cut]` is the comma-separated
+/// per-tool list.
+#[test]
+fn long_retraction_placeholder() {
+    // Manifest declaration shape: bool, no default.
+    let manifest: toml::Value = toml::from_str(include_str!("../machine-gcode-emit.toml"))
+        .expect("machine-gcode-emit.toml must parse");
+    let entry = manifest["config"]["schema"]
+        .get("long_retractions_when_cut")
+        .expect("long_retractions_when_cut must be declared in the manifest");
+    assert_eq!(entry["type"].as_str(), Some("bool"));
+    assert!(
+        entry.get("default").is_none(),
+        "host key long_retractions_when_cut must carry no module default"
+    );
+
+    let template = "TEMPLATE [long_retraction_when_cut] / [long_retractions_when_cut]";
+    let commands = [
+        GCodeCommand::ToolChange {
+            after_entity_index: 0,
+            from: 0,
+            to: 1,
+        },
+        GCodeCommand::ToolChange {
+            after_entity_index: 1,
+            from: 1,
+            to: 0,
+        },
+    ];
+
+    // Root-vector fixture (from_map form; per-tool indexing fallback).
+    let pairs = [
+        (
+            "machine_start_gcode".to_string(),
+            ConfigValue::String(format!("START {template}")),
+        ),
+        (
+            "change_filament_gcode".to_string(),
+            ConfigValue::String(format!("CHANGE {template}")),
+        ),
+        (
+            "long_retractions_when_cut".to_string(),
+            ConfigValue::List(vec![ConfigValue::Bool(false), ConfigValue::Bool(true)]),
+        ),
+    ];
+    let borrowed: Vec<(&str, ConfigValue)> = pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    let rendered = slicer_sdk::host::with_tool_topology(
+        slicer_sdk::host::ToolTopology {
+            tool_count: 2,
+            extruder_count: 2,
+            filament_map: vec![0, 1],
+        },
+        || raw_texts(&run(&borrowed, &commands)),
+    );
+    assert!(
+        rendered.iter().any(|text| text == "START TEMPLATE 0 / 0,1"),
+        "tool 0 singular/plural must render 0 / 0,1; got {rendered:?}"
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|text| text == "CHANGE TEMPLATE 1 / 0,1"),
+        "tool 1 singular/plural must render 1 / 0,1; got {rendered:?}"
+    );
+
+    // Scoped tool-view fixture (`ConfigView::for_tool` production path).
+    let parent_pairs = [
+        (
+            "machine_start_gcode",
+            ConfigValue::String(format!("START {template}")),
+        ),
+        (
+            "change_filament_gcode",
+            ConfigValue::String(format!("CHANGE {template}")),
+        ),
+    ];
+    let parent_map = with_declared_defaults(&parent_pairs);
+    let tool_views = std::collections::BTreeMap::from([
+        (
+            0u32,
+            ConfigView::from_map(std::collections::HashMap::from([(
+                "long_retractions_when_cut".to_string(),
+                ConfigValue::Bool(false),
+            )])),
+        ),
+        (
+            1u32,
+            ConfigView::from_map(std::collections::HashMap::from([(
+                "long_retractions_when_cut".to_string(),
+                ConfigValue::Bool(true),
+            )])),
+        ),
+    ]);
+    let cfg = ConfigView::from_map(parent_map)
+        .with_scoped_views(tool_views, std::collections::BTreeMap::new());
+    let scoped_rendered = slicer_sdk::host::with_tool_topology(
+        slicer_sdk::host::ToolTopology {
+            tool_count: 2,
+            extruder_count: 2,
+            filament_map: vec![0, 1],
+        },
+        || {
+            let module = MachineGcodeEmit::from_config(&cfg).expect("from_config");
+            let mut output = GcodeOutputBuilder::new();
+            module
+                .run_gcode_postprocess(&commands, &mut output, &cfg)
+                .expect("run_gcode_postprocess");
+            raw_texts(&output)
+        },
+    );
+    assert!(
+        scoped_rendered
+            .iter()
+            .any(|text| text == "START TEMPLATE 0 / 0,1"),
+        "scoped tool 0 singular/plural must render 0 / 0,1; got {scoped_rendered:?}"
+    );
+    assert!(
+        scoped_rendered
+            .iter()
+            .any(|text| text == "CHANGE TEMPLATE 1 / 0,1"),
+        "scoped tool 1 singular/plural must render 1 / 0,1; got {scoped_rendered:?}"
+    );
+}

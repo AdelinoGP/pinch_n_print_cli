@@ -332,6 +332,7 @@ is the authoritative catalog of their defaults and ranges.
 | `hot_plate_temp_initial_layer` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
 | `layer_change_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `line_width` | float | `—` | — | — | `machine-gcode-emit` |
+| `long_retractions_when_cut` | bool | `—` | — | — | `machine-gcode-emit` |
 | `machine_end_gcode` | string | `"PRINT_END"` | — | — | `machine-gcode-emit` |
 | `machine_start_gcode` | string | `"M190 S[bed_temperature_initial_layer_single]\nM…"` | — | — | `machine-gcode-emit` |
 | `manual_filament_change` | bool | `false` | — | — | `machine-gcode-emit` |
@@ -852,6 +853,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `default_acceleration` | float | `500` | >= 0 (canonical coFloats nullable, default 500 mm/s², min 0; master gate and print-path fallback) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `default_jerk` | float | `0.0` | >= 0 (canonical coFloats default 0, min 0; master gate and fallback for print/travel XY jerk) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `default_junction_deviation` | float | `0.0` | 0 to 0.3 (canonical coFloats default 0, min 0 max 0.3; first-layer M205 J on Marlin2 only, clamped to machine_max_junction_deviation.normal) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `deretraction_speed` | float | `0.0` | — (canonical coFloats key deretraction_speed, default 0.0 mm/s; 0 and negative fall back to retract_speed() (Extruder::deretract_speed); VectorScope::Extruder) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `emit_machine_limits_to_gcode` | bool | `true` | — (canonical coBool, default true; outer gate of GCode::print_machine_envelope (Marlin, Marlin2, RepRapFirmware only)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `enable_power_loss_recovery` | string | `"printer_configuration"` | — (canonical coEnum printer_configuration | enable | disable, default printer_configuration; legacy 1/true/0/false accepted; Marlin2 emits M413 S1 at layer 2 and M413 S0 at end when enabled) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `eng_plate_temp` | int | `45` | — (canonical coInts Engineering Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -886,6 +888,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `internal_solid_filament_id` | int | `0` | — (canonical coInt, 1-based tool for internal-solid roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `internal_solid_infill_acceleration` | float_or_percent | `"100%"` | >= 0 (canonical coFloatsOrPercents nullable, default 100%, min 0; relative to default_acceleration; InternalSolidInfill) | base `default_acceleration` | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `internal_solid_infill_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; gated by set_other_flow_ratios, InternalSolidInfill) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `long_retractions_when_cut` | bool | `false` | — (canonical coBools key long_retractions_when_cut, default false; published as singular [long_retraction_when_cut] (active tool) and plural [long_retractions_when_cut] (comma-separated vector) placeholders; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `machine_max_acceleration_e` | float-list | `[]` | >= 0 (canonical coFloats {normal, stealth} pair, element min 0; unseeded (M201 E)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `machine_max_acceleration_x` | float-list | `[]` | >= 0 (canonical coFloats {normal, stealth} pair, element min 0; unseeded so absent keys keep the envelope silent (M201 X)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `machine_max_acceleration_y` | float-list | `[]` | >= 0 (canonical coFloats {normal, stealth} pair, element min 0; unseeded (M201 Y)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -914,6 +917,12 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `print_flow_ratio` | float | `1.0` | 0.01 to 2.0 (canonical coFloat `print_flow_ratio`, default 1.0, min 0.01, max 2.0; unconditional flow multiplier for all roles (GCode.cpp::_extrude)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `print_sequence` | enum | `"by layer"` | — (canonical coEnum `print_sequence`, default by layer; by object selects sequential-print clearance validation) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `required_nozzle_HRC` | int | `0` | [0, 500] (canonical coInts per-tool filament hardness requirement; vector_scope = "tool") | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `retract_length_toolchange` | float | `10.0` | — (canonical coFloats key retract_length_toolchange, default 10.0 mm; pre-T<n> retract length (GCodeWriter::retract_for_toolchange); VectorScope::Extruder) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `retract_lift_above` | float | `0.0` | >= 0 (canonical coFloats key retract_lift_above, default 0.0 mm, min 0 (first PrintConfigDef registration; duplicate re-registration omits min); inclusive lower Z lift bound (GCodeWriter::lazy_lift/eager_lift); VectorScope::Extruder) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `retract_lift_below` | float | `0.0` | >= 0 (canonical coFloats key retract_lift_below, default 0.0 mm, min 0 (first PrintConfigDef registration; duplicate re-registration omits min); inclusive upper Z lift bound, 0 = unbounded (GCodeWriter::lazy_lift/eager_lift); VectorScope::Extruder) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `retract_lift_enforce` | string | `"all_surfaces"` | — (canonical coEnums key retract_lift_enforce, wire enum all_surfaces | top_only | bottom_only | top_and_bottom, default all_surfaces (canonical display labels All Surfaces/Top Only/Bottom Only/Top and Bottom normalize); surface gate for Z-lift (GCode::retract); VectorScope::Extruder) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `retract_restart_extra` | float | `0.0` | — (canonical coFloats key retract_restart_extra, default 0.0 mm; added to normal unretract length (GCodeWriter::retract); VectorScope::Extruder) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `retract_restart_extra_toolchange` | float | `0.0` | — (canonical coFloats key retract_restart_extra_toolchange, default 0.0 mm; added to the first unretract after a toolchange (GCodeWriter::retract_for_toolchange); VectorScope::Extruder) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `set_other_flow_ratios` | bool | `false` | — (canonical coBool, default false; master gate for the nine role/overhang/first-layer flow ratios) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `small_area_infill_flow_compensation` | bool | `false` | — (canonical coBool, default false; enables per-segment PCHIP small-area infill flow compensation on solid roles) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `small_area_infill_flow_compensation_model` | string | `"0,0\n0.2,0.4444\n0.4,0.6145\n0.6,0.7059\n0.8,0.…"` | — (canonical coStrings `small_area_infill_flow_compensation_model`, ten (length_mm, factor) pairs joined by newlines; parsed by SmallAreaInfillFlowCompensator (Fritsch-Carlson PCHIP)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |

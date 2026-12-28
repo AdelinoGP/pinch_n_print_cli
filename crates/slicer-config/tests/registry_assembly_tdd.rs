@@ -1312,6 +1312,7 @@ fn live_host_channels_carry_the_adr_0075_vector_axes() {
             "hot_plate_temp",
             "hot_plate_temp_initial_layer",
             "idle_temperature",
+            "long_retractions_when_cut",
             "nozzle_temperature_range_high",
             // Packet orca-feature-gaps_69: per-tool filament hardness requirement.
             "required_nozzle_HRC",
@@ -1332,6 +1333,7 @@ fn live_host_channels_carry_the_adr_0075_vector_axes() {
             "default_acceleration",
             "default_jerk",
             "default_junction_deviation",
+            "deretraction_speed",
             "enable_pressure_advance",
             // Packet 68: per-extruder XY offset.
             "extruder_offset",
@@ -1350,6 +1352,12 @@ fn live_host_channels_carry_the_adr_0075_vector_axes() {
             "outer_wall_jerk",
             "pressure_advance",
             "retract_length",
+            "retract_length_toolchange",
+            "retract_lift_above",
+            "retract_lift_below",
+            "retract_lift_enforce",
+            "retract_restart_extra",
+            "retract_restart_extra_toolchange",
             "sparse_infill_acceleration",
             "top_surface_acceleration",
             "top_surface_jerk",
