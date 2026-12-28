@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rayon::prelude::*;
 use slicer_ir::feedrate::resolve_internal_bridge_speed_mm;
-use slicer_ir::resolved_config::{MachineLimitPair, PowerLossRecoveryMode};
+use slicer_ir::resolved_config::{JerkConfig, MachineLimitPair, PowerLossRecoveryMode};
 use slicer_ir::FeedrateConfig;
 use slicer_ir::{
     ConfigValue, ExtrusionRole, GCodeCommand, GCodeIR, LayerAnnotationKind, LayerCollectionIR,
@@ -802,6 +802,61 @@ impl DefaultGCodeEmitter {
             .unwrap_or(self.resolved_config.retract_length)
     }
 
+    /// Resolved [`JerkConfig`] and the positive `.normal` X/Y jerk limits for
+    /// the active tool's physical extruder (`extruder_configs`, falling back
+    /// to `resolved_config`).
+    fn jerk_motion_for_tool(&self, tool: u32) -> Result<(JerkConfig, f32, f32), GCodeEmitError> {
+        let extruder = self.extruder_for_tool(tool);
+        let cfg = self
+            .extruder_configs
+            .get(&extruder)
+            .unwrap_or(&self.resolved_config);
+        let jerk = cfg.jerk_config().map_err(GCodeEmitError::Config)?;
+        Ok((
+            jerk,
+            cfg.machine_max_jerk_x.map_or(0.0, |pair| pair.normal),
+            cfg.machine_max_jerk_y.map_or(0.0, |pair| pair.normal),
+        ))
+    }
+
+    /// Emit one print/travel XY jerk change through the shared writer state.
+    /// Klipper goes through the combined `set_accel_and_jerk` helper (with
+    /// acceleration `0` until the acceleration emitter lands); every other
+    /// flavor goes through `set_jerk_xy`.
+    fn emit_jerk_change(
+        &self,
+        jerk: f32,
+        max_jerk_x: f32,
+        max_jerk_y: f32,
+        state: &mut EmitState,
+        commands: &mut Vec<GCodeCommand>,
+    ) {
+        let command = if matches!(self.flavor, GcodeFlavor::Klipper) {
+            let mut clamped = jerk;
+            if max_jerk_x > 0.0 && clamped > max_jerk_x {
+                clamped = max_jerk_x;
+            }
+            if max_jerk_y > 0.0 && clamped > max_jerk_y {
+                clamped = max_jerk_y;
+            }
+            self.flavor.set_accel_and_jerk(
+                0,
+                clamped,
+                None,
+                &mut state.last_accel,
+                &mut state.last_jerk,
+            )
+        } else {
+            self.flavor
+                .set_jerk_xy(jerk, max_jerk_x, max_jerk_y, &mut state.last_jerk)
+        };
+        if let Some(text) = command {
+            commands.push(GCodeCommand::Raw {
+                text: text.trim_end_matches(['\n', '\r']).to_string(),
+            });
+        }
+    }
+
     /// Resolves a `path-optimization-default` config key for `tool`: the
     /// per-tool overlay's `extensions[key]`, else the global
     /// `resolved_config.extensions[key]`, else `default`.
@@ -1271,6 +1326,65 @@ impl DefaultGCodeEmitter {
     }
 }
 
+/// Canonical `ExtrusionEntity.hpp::is_infill` role set: the seven roles
+/// `GCode::_extrude` resolves through `infill_jerk`.
+fn is_infill_jerk_role(role: &ExtrusionRole) -> bool {
+    matches!(
+        role,
+        ExtrusionRole::BridgeInfill
+            | ExtrusionRole::InternalBridgeInfill
+            | ExtrusionRole::SparseInfill
+            | ExtrusionRole::InternalSolidInfill
+            | ExtrusionRole::TopSolidInfill
+            | ExtrusionRole::BottomSolidInfill
+            | ExtrusionRole::Ironing
+    )
+}
+
+/// Canonical `GCode::_extrude` XY jerk selection (`GCode.cpp`): master-gated on
+/// `default_jerk > 0`, with layer-0 initial-layer, outer-wall, inner-wall,
+/// top-surface, and seven-role infill arms falling back to `default_jerk`.
+fn select_print_jerk(jerk: &JerkConfig, role: &ExtrusionRole, first_layer: bool) -> f32 {
+    if jerk.default_jerk <= 0.0 {
+        return 0.0;
+    }
+    if first_layer && jerk.initial_layer_jerk > 0.0 {
+        jerk.initial_layer_jerk
+    } else if jerk.outer_wall_jerk > 0.0 && matches!(role, ExtrusionRole::OuterWall) {
+        jerk.outer_wall_jerk
+    } else if jerk.inner_wall_jerk > 0.0
+        && matches!(role, ExtrusionRole::InnerWall | ExtrusionRole::ThinWall)
+    {
+        jerk.inner_wall_jerk
+    } else if jerk.top_surface_jerk > 0.0 && matches!(role, ExtrusionRole::TopSolidInfill) {
+        jerk.top_surface_jerk
+    } else if jerk.infill_jerk > 0.0 && is_infill_jerk_role(role) {
+        jerk.infill_jerk
+    } else {
+        jerk.default_jerk
+    }
+}
+
+/// Canonical `GCode::travel_to` XY jerk selection (`GCode.cpp`): master-gated
+/// on `default_jerk > 0`; layer 0 uses `initial_layer_travel_jerk`, later
+/// layers use `travel_jerk`, and a zero selection suppresses the command.
+fn select_travel_jerk(jerk: &JerkConfig, first_layer: bool) -> f32 {
+    if jerk.default_jerk <= 0.0 {
+        return 0.0;
+    }
+    if first_layer {
+        if jerk.initial_layer_travel_jerk > 0.0 {
+            jerk.initial_layer_travel_jerk
+        } else {
+            0.0
+        }
+    } else if jerk.travel_jerk > 0.0 {
+        jerk.travel_jerk
+    } else {
+        0.0
+    }
+}
+
 /// Returns true if two extrusion roles are functionally equal for ;TYPE: labeling.
 fn role_equals(a: &ExtrusionRole, b: &ExtrusionRole) -> bool {
     match (a, b) {
@@ -1345,6 +1459,12 @@ struct EmitState {
     /// Number of non-empty instances emitted so far; the first instance seeds
     /// the bed writer state from the start-time rule (Klipper skips it).
     finished_instances: u32,
+    /// Shared `GCodeWriter::m_last_jerk` writer state across print and travel
+    /// jerk commands.
+    last_jerk: f32,
+    /// Shared `GCodeWriter::m_last_acceleration` writer state used by
+    /// `set_accel_and_jerk`.
+    last_accel: u32,
 }
 
 impl EmitState {
@@ -1369,6 +1489,8 @@ impl EmitState {
             max_printed_z: 0.0,
             last_bed_temperature: 0,
             finished_instances: 0,
+            last_jerk: 0.0,
+            last_accel: 0,
         }
     }
 
@@ -2074,6 +2196,9 @@ impl DefaultGCodeEmitter {
         // `GCode::_do_export`'s `m_second_layer_things_done = false` for every
         // object instance.
         let mut second_layer_things_done = false;
+        // Canonical `GCode::process_layer` emits first-layer junction deviation
+        // once per first layer per instance.
+        let mut first_layer_junction_deviation_emitted = false;
         let plr_mode = self
             .resolved_config
             .enable_power_loss_recovery()
@@ -2133,6 +2258,30 @@ impl DefaultGCodeEmitter {
                     format_xyz(height_delta, self.gcode_xy_decimals)
                 ),
             });
+
+            // Canonical `GCode::process_layer` first-layer junction deviation:
+            // Marlin2 only, once on the first emitted layer, independent of the
+            // `default_jerk` master gate. The single-owner
+            // `GcodeFlavor::set_junction_deviation` clamps against
+            // `machine_max_junction_deviation.normal` (absent = 0, emits
+            // nothing).
+            if layer.global_layer_index == 0 && !first_layer_junction_deviation_emitted {
+                first_layer_junction_deviation_emitted = true;
+                let (jerk, _, _) = self.jerk_motion_for_tool(state.current_tool)?;
+                let max_jd = self
+                    .resolved_config
+                    .machine_max_junction_deviation()
+                    .map_err(GCodeEmitError::Config)?
+                    .map_or(0.0, |pair| pair.normal);
+                if let Some(text) = self
+                    .flavor
+                    .set_junction_deviation(jerk.default_junction_deviation, max_jd)
+                {
+                    commands.push(GCodeCommand::Raw {
+                        text: text.trim_end_matches(['\n', '\r']).to_string(),
+                    });
+                }
+            }
 
             // Canonical `GCode::process_layer`: once per object instance, on
             // the second emitted layer, emit the other-layer nozzle temperature
@@ -2381,6 +2530,16 @@ impl DefaultGCodeEmitter {
                     );
                 }
 
+                // Canonical `GCode::_extrude` per-entity XY jerk, resolved for
+                // the active tool's physical extruder and emitted before the
+                // entity's first extrusion move.
+                if !kept_indices_buf.is_empty() {
+                    let (jerk_cfg, max_jerk_x, max_jerk_y) =
+                        self.jerk_motion_for_tool(state.current_tool)?;
+                    let jerk = select_print_jerk(&jerk_cfg, role, layer.global_layer_index == 0);
+                    self.emit_jerk_change(jerk, max_jerk_x, max_jerk_y, state, commands);
+                }
+
                 // Per-point speed factors for this entity, if any.
                 let profile = speed_profiles_by_entity.get(&entity.entity_id).copied();
                 // Mid-path annotations for this entity, in push order (ADR-0080).
@@ -2524,12 +2683,16 @@ impl DefaultGCodeEmitter {
                 // 3. Travel moves (before tool change)
                 if let Some(travels) = entity_travels {
                     let (offset_x, offset_y) = self.extruder_offset_for_tool(state.current_tool);
+                    let (jerk_cfg, max_jerk_x, max_jerk_y) =
+                        self.jerk_motion_for_tool(state.current_tool)?;
                     for tm in travels.iter() {
                         debug_assert!(
                             tm.entity_id == entity.entity_id,
                             "dangling travel anchor: entity_id={}",
                             tm.entity_id
                         );
+                        let jerk = select_travel_jerk(&jerk_cfg, layer.global_layer_index == 0);
+                        self.emit_jerk_change(jerk, max_jerk_x, max_jerk_y, state, commands);
                         commands.push(GCodeCommand::Move {
                             x: tm.x.map(|x| x - offset_x),
                             y: tm.y.map(|y| y - offset_y),

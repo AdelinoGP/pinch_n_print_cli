@@ -96,16 +96,93 @@ impl GcodeFlavor {
         matches!(self, Self::Repetier | Self::Marlin2 | Self::RepRapFirmware)
     }
 
-    /// Mirrors `GCodeWriter.cpp::set_jerk_xy`.
-    pub fn set_jerk_xy(&self, jerk: f32) -> String {
+    /// Mirrors `GCodeWriter.cpp::set_jerk_xy`: skip values below `0.01` and
+    /// near-duplicates of the shared writer state `last_jerk`, clamp the
+    /// axis velocity against the positive `max_jerk_x` / `max_jerk_y` machine
+    /// limits, and emit the floating-point value without integer rounding.
+    pub fn set_jerk_xy(
+        &self,
+        jerk: f32,
+        max_jerk_x: f32,
+        max_jerk_y: f32,
+        last_jerk: &mut f32,
+    ) -> Option<String> {
+        if jerk < 0.01 || (jerk - *last_jerk).abs() < 1e-4 {
+            return None;
+        }
+        *last_jerk = jerk;
+
+        // Canonical clamps sequentially against X then Y, so the result is the
+        // smallest positive configured axis limit.
+        let clamp_xy = |mut value: f32| {
+            if max_jerk_x > 0.0 && value > max_jerk_x {
+                value = max_jerk_x;
+            }
+            if max_jerk_y > 0.0 && value > max_jerk_y {
+                value = max_jerk_y;
+            }
+            value
+        };
+
         match self {
-            Self::Klipper => {
-                format!("SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY={:.0}\n", jerk)
-            }
-            Self::Repetier => format!("M207 X{:.0}\n", jerk),
+            Self::Klipper => Some(format!(
+                "SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY={}\n",
+                clamp_xy(jerk)
+            )),
+            Self::Repetier => Some(format!("M207 X{}\n", clamp_xy(jerk))),
             Self::Marlin | Self::Marlin2 | Self::RepRapFirmware => {
-                format!("M205 X{:.0} Y{:.0}\n", jerk, jerk)
+                let jerk_x = if max_jerk_x > 0.0 && jerk > max_jerk_x {
+                    max_jerk_x
+                } else {
+                    jerk
+                };
+                let jerk_y = if max_jerk_y > 0.0 && jerk > max_jerk_y {
+                    max_jerk_y
+                } else {
+                    jerk
+                };
+                Some(format!("M205 X{jerk_x} Y{jerk_y}\n"))
             }
+        }
+    }
+
+    /// Mirrors `GCodeWriter.cpp::set_accel_and_jerk`: Klipper's combined
+    /// `SET_VELOCITY_LIMIT` command. Emits only the parts that changed since
+    /// `last_accel` / `last_jerk`; `None` when nothing changed or the flavor
+    /// is not Klipper. `accel_to_decel_factor` is `Some(percent)` when
+    /// `accel_to_decel_enable` is on and uses canonical integer division.
+    pub fn set_accel_and_jerk(
+        &self,
+        accel: u32,
+        jerk: f32,
+        accel_to_decel_factor: Option<u32>,
+        last_accel: &mut u32,
+        last_jerk: &mut f32,
+    ) -> Option<String> {
+        if !matches!(self, Self::Klipper) {
+            return None;
+        }
+        let mut gcode = String::from("SET_VELOCITY_LIMIT");
+        let mut is_empty = true;
+        if accel != 0 && accel != *last_accel {
+            gcode.push_str(&format!(" ACCEL={accel}"));
+            if let Some(factor) = accel_to_decel_factor {
+                let accel_to_decel = (u64::from(accel) * u64::from(factor) / 100) as u32;
+                gcode.push_str(&format!(" ACCEL_TO_DECEL={accel_to_decel}"));
+            }
+            *last_accel = accel;
+            is_empty = false;
+        }
+        if jerk > 0.01 && (jerk - *last_jerk).abs() >= 1e-4 {
+            gcode.push_str(&format!(" SQUARE_CORNER_VELOCITY={jerk}"));
+            *last_jerk = jerk;
+            is_empty = false;
+        }
+        if is_empty {
+            None
+        } else {
+            gcode.push('\n');
+            Some(gcode)
         }
     }
 

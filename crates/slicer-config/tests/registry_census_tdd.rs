@@ -302,8 +302,9 @@ fn host_runtime_rows_are_exact() {
     // extruder-identity rows + three ADR-0076 holder rows + two packet-11
     // alignment rows + two ticket-05 lifecycle rows + fifteen packet-70
     // bed-temperature/plate rows + three packet-69 nozzle-hardness keys +
-    // fifteen packet-27 machine-envelope / input-shaping / PLR rows = 99.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 99);
+    // fifteen packet-27 machine-envelope / input-shaping / PLR rows + nine
+    // packet-38 per-role/travel XY jerk and first-layer JD rows = 108.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 108);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -604,6 +605,16 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "machine_max_junction_deviation",
             "machine_min_extruding_rate",
             "machine_min_travel_rate",
+            // Packet 38: per-role/travel XY jerk and first-layer JD.
+            "default_jerk",
+            "default_junction_deviation",
+            "infill_jerk",
+            "initial_layer_jerk",
+            "inner_wall_jerk",
+            "outer_wall_jerk",
+            "top_surface_jerk",
+            "travel_jerk",
+            "initial_layer_travel_jerk",
         ]
     );
 
@@ -991,6 +1002,99 @@ fn packet27_motion_rows_carry_canonical_registry_shape() {
         assert_eq!(entry.default, None, "{key} must stay unseeded");
     }
 }
+
+/// Packet 38: the nine per-role/travel jerk and first-layer junction
+/// deviation rows carry canonical `PrintConfig.cpp` wire shapes, defaults,
+/// bounds, per-extruder scope, and base-key expansion through the assembled
+/// registry.
+#[test]
+fn packet38_speed_jerk_rows_carry_canonical_registry_shape() {
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .unwrap()
+        .registry;
+    let rows = HOST_RUNTIME_KEYS;
+    let expected = [
+        ("default_jerk", "float", "0.0", Some(0.0), None),
+        (
+            "default_junction_deviation",
+            "float",
+            "0.0",
+            Some(0.0),
+            Some(0.3),
+        ),
+        ("infill_jerk", "float", "9.0", Some(0.0), None),
+        ("initial_layer_jerk", "float", "9.0", Some(0.0), None),
+        ("inner_wall_jerk", "float", "9.0", Some(0.0), None),
+        ("outer_wall_jerk", "float", "9.0", Some(0.0), None),
+        ("top_surface_jerk", "float", "9.0", Some(0.0), None),
+        ("travel_jerk", "float", "12.0", Some(0.0), None),
+        (
+            "initial_layer_travel_jerk",
+            "float_or_percent",
+            "100%",
+            Some(0.0),
+            None,
+        ),
+    ];
+    for (key, field_type, default, min, max) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(row.scope, "print", "{key} scope");
+        assert_eq!(row.field_type, field_type, "{key} declared type");
+        assert_eq!(row.default, Some(default), "{key} declared default");
+        assert!(!row.selector, "{key} is not a selector");
+        assert_eq!(
+            row.denied_scopes, TOOL_CAPABLE_OR_EXTRUDER_SCOPES,
+            "{key} must carry EXTRUDER_CAPABLE_SCOPES"
+        );
+        assert_eq!(
+            row.vector_scope,
+            VectorScope::Extruder,
+            "{key} vector scope"
+        );
+        assert!(
+            !row.meta.omit_from_config_block,
+            "{key} must remain in CONFIG_BLOCK"
+        );
+        assert_eq!((row.meta.min, row.meta.max), (min, max), "{key} bounds");
+
+        let entry = registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("assembled registry must include {key}"));
+        assert_eq!(entry.field_type, field_type, "{key} registry type");
+        assert_eq!(
+            entry.default.as_deref(),
+            Some(default),
+            "{key} registry default"
+        );
+        assert_eq!(
+            (entry.min, entry.max),
+            (min, max),
+            "{key} reconciled bounds"
+        );
+        assert_eq!(
+            entry.vector_scope,
+            VectorScope::Extruder,
+            "{key} reconciled vector scope"
+        );
+    }
+
+    let travel_jerk = registry.entry("travel_jerk").expect("travel_jerk entry");
+    assert_eq!(travel_jerk.base_key, None, "travel_jerk has no base key");
+    let initial_layer_travel = registry
+        .entry("initial_layer_travel_jerk")
+        .expect("initial_layer_travel_jerk entry");
+    assert_eq!(
+        initial_layer_travel.base_key.as_deref(),
+        Some("travel_jerk"),
+        "initial_layer_travel_jerk must expand percents against travel_jerk"
+    );
+}
+
+const TOOL_CAPABLE_OR_EXTRUDER_SCOPES: &[&str] =
+    &["object", "layer_range", "modifier", "paint_semantic"];
 
 #[test]
 fn registry_covers_every_declared_key_from_every_channel() {

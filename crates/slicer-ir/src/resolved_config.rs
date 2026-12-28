@@ -806,6 +806,90 @@ impl ResolvedConfig {
         })
     }
 
+    /// Read a `float_or_percent` host-runtime key as an absolute value,
+    /// expanding a percent magnitude against `base` when the caller bypassed
+    /// `expand_automatic_values` (direct `ResolvedConfig` fixtures).
+    fn extension_float_or_percent(&self, key: &str, base: f32, min: f32) -> Result<f32, String> {
+        let Some(raw) = self.extensions.get(key) else {
+            return Ok(base);
+        };
+        let (magnitude, is_percent) = match raw {
+            ConfigValue::Float(value) => (*value as f32, false),
+            ConfigValue::Int(value) => (*value as f32, false),
+            ConfigValue::Percent(value) => (*value as f32, true),
+            ConfigValue::FloatOrPercent { value, is_percent } => (*value as f32, *is_percent),
+            ConfigValue::String(text) => {
+                let trimmed = text.trim();
+                let (magnitude_text, is_percent) = match trimmed.strip_suffix('%') {
+                    Some(percent) => (percent.trim(), true),
+                    None => (trimmed, false),
+                };
+                let magnitude = magnitude_text.parse::<f32>().map_err(|_| {
+                    format!(
+                        "config key '{key}': expected FloatOrPercent value, got String {text:?}"
+                    )
+                })?;
+                (magnitude, is_percent)
+            }
+            other => {
+                return Err(format!(
+                    "config key '{key}': expected FloatOrPercent value, got {}",
+                    variant_name(other)
+                ))
+            }
+        };
+        if !magnitude.is_finite() {
+            return Err(format!(
+                "config key '{key}': value {magnitude} must be finite"
+            ));
+        }
+        let absolute = if is_percent {
+            magnitude / 100.0 * base
+        } else {
+            magnitude
+        };
+        if !absolute.is_finite() || absolute < min {
+            return Err(format!(
+                "config key '{key}': value {absolute} outside allowed range [{min}, +inf)"
+            ));
+        }
+        Ok(absolute)
+    }
+
+    /// Effective XY jerk and junction-deviation settings (`default_jerk`,
+    /// `*_jerk`, `initial_layer_travel_jerk`, `default_junction_deviation`).
+    /// Every error names the offending key; numeric values are finite and
+    /// bounded by the canonical `PrintConfig.cpp` ranges (`min 0`, junction
+    /// deviation `max 0.3`).
+    pub fn jerk_config(&self) -> Result<JerkConfig, String> {
+        let default_jerk = self.extension_float_bounded("default_jerk", 0.0, 0.0, f32::INFINITY)?;
+        let default_junction_deviation =
+            self.extension_float_bounded("default_junction_deviation", 0.0, 0.0, 0.3)?;
+        let outer_wall_jerk =
+            self.extension_float_bounded("outer_wall_jerk", 9.0, 0.0, f32::INFINITY)?;
+        let inner_wall_jerk =
+            self.extension_float_bounded("inner_wall_jerk", 9.0, 0.0, f32::INFINITY)?;
+        let top_surface_jerk =
+            self.extension_float_bounded("top_surface_jerk", 9.0, 0.0, f32::INFINITY)?;
+        let infill_jerk = self.extension_float_bounded("infill_jerk", 9.0, 0.0, f32::INFINITY)?;
+        let initial_layer_jerk =
+            self.extension_float_bounded("initial_layer_jerk", 9.0, 0.0, f32::INFINITY)?;
+        let travel_jerk = self.extension_float_bounded("travel_jerk", 12.0, 0.0, f32::INFINITY)?;
+        let initial_layer_travel_jerk =
+            self.extension_float_or_percent("initial_layer_travel_jerk", travel_jerk, 0.0)?;
+        Ok(JerkConfig {
+            default_jerk,
+            default_junction_deviation,
+            outer_wall_jerk,
+            inner_wall_jerk,
+            top_surface_jerk,
+            infill_jerk,
+            initial_layer_jerk,
+            travel_jerk,
+            initial_layer_travel_jerk,
+        })
+    }
+
     /// Maximum X-axis acceleration in mm/s² (`machine_max_acceleration_x`,
     /// canonical `coFloats` pair). `None` when absent; errors name the key.
     pub fn machine_max_acceleration_x(&self) -> Result<Option<MachineLimitPair>, String> {
@@ -2173,6 +2257,11 @@ pub struct HostKeyMeta {
     /// emission would change `CONFIG_BLOCK` bytes for every print (P96 AC-8),
     /// and on the fork-only `thumbnail_path` runtime row.
     pub omit_from_config_block: bool,
+    /// Base config key used to resolve percent-authored values
+    /// (`ConfigFieldEntry::base_key` / `RegistryEntry::base_key`). Forwarded by
+    /// `slicer_config::declaration_from_host_parts` so host-runtime percent keys
+    /// expand through `expand_automatic_values` like module-declared ones.
+    pub base_key: Option<&'static str>,
 }
 
 impl HostKeyMeta {
@@ -2189,6 +2278,7 @@ impl HostKeyMeta {
         wire_type: None,
         advanced: false,
         omit_from_config_block: false,
+        base_key: None,
     };
 }
 
@@ -2342,6 +2432,31 @@ pub struct InputShapingConfig {
     pub damp_x: f32,
     /// Y-axis damping ratio.
     pub damp_y: f32,
+}
+
+/// Effective XY jerk and junction-deviation settings read by the G-code
+/// emitter (`GCode::_extrude`, `GCode::travel_to`, `GCode::process_layer`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct JerkConfig {
+    /// Master gate and fallback print/travel jerk (`default_jerk`).
+    pub default_jerk: f32,
+    /// First-layer junction deviation (`default_junction_deviation`).
+    pub default_junction_deviation: f32,
+    /// Outer-wall print jerk (`outer_wall_jerk`).
+    pub outer_wall_jerk: f32,
+    /// Inner-wall / thin-wall print jerk (`inner_wall_jerk`).
+    pub inner_wall_jerk: f32,
+    /// Top-surface print jerk (`top_surface_jerk`).
+    pub top_surface_jerk: f32,
+    /// Infill-role print jerk (`infill_jerk`).
+    pub infill_jerk: f32,
+    /// First-layer print jerk (`initial_layer_jerk`).
+    pub initial_layer_jerk: f32,
+    /// Layer-1+ travel jerk (`travel_jerk`).
+    pub travel_jerk: f32,
+    /// First-layer travel jerk (`initial_layer_travel_jerk`), absolute after
+    /// percent expansion (default 100% of `travel_jerk`).
+    pub initial_layer_travel_jerk: f32,
 }
 /// Static config keys read directly by host runtime code.
 ///
@@ -3745,6 +3860,129 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
         vector_scope: VectorScope::None,
+    },
+    // Packet 38: per-role and travel XY jerk plus first-layer junction
+    // deviation. Canonical `PrintConfig.cpp` `init_fff_params` declarations;
+    // `coFloats` / `coFloatsOrPercents` per nozzle (ADR-0075
+    // `VectorScope::Extruder`), read through `ResolvedConfig::jerk_config`.
+    HostRuntimeKey {
+        key: "default_jerk",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "default_junction_deviation",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            max: Some(0.3),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "infill_jerk",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("9.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "initial_layer_jerk",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("9.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "inner_wall_jerk",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("9.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "outer_wall_jerk",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("9.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "top_surface_jerk",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("9.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "travel_jerk",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("12.0"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
+    },
+    HostRuntimeKey {
+        key: "initial_layer_travel_jerk",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("100%"),
+        meta: HostKeyMeta {
+            min: Some(0.0),
+            base_key: Some("travel_jerk"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: EXTRUDER_CAPABLE_SCOPES,
+        vector_scope: VectorScope::Extruder,
     },
 ];
 
@@ -6656,6 +6894,10 @@ mod scope_eligibility_tests {
         "pnp_disabled_modules",
         // Packet orca-feature-gaps_69: scalar nozzle hardness override.
         "nozzle_hrc",
+        // P38 + P78 (packet 70): printer-level bed selection and compatibility gate.
+        "curr_bed_type",
+        "bed_temperature_formula",
+        "support_multi_bed_types",
     ];
 
     /// AC-1 tool-capable host keys. `nozzle_diameter` and `extruder_offset`
@@ -6671,6 +6913,29 @@ mod scope_eligibility_tests {
         // Packet orca-feature-gaps_69: per-extruder type and per-tool HRC.
         "nozzle_type",
         "required_nozzle_HRC",
+        // P38 + P78 (packet 70): per-filament plate-temperature vectors.
+        "cool_plate_temp",
+        "cool_plate_temp_initial_layer",
+        "eng_plate_temp",
+        "eng_plate_temp_initial_layer",
+        "hot_plate_temp",
+        "hot_plate_temp_initial_layer",
+        "textured_plate_temp",
+        "textured_plate_temp_initial_layer",
+        "textured_cool_plate_temp",
+        "textured_cool_plate_temp_initial_layer",
+        "supertack_plate_temp",
+        "supertack_plate_temp_initial_layer",
+        // Packet 38: per-extruder XY jerk and first-layer junction deviation.
+        "default_jerk",
+        "default_junction_deviation",
+        "infill_jerk",
+        "initial_layer_jerk",
+        "inner_wall_jerk",
+        "outer_wall_jerk",
+        "top_surface_jerk",
+        "travel_jerk",
+        "initial_layer_travel_jerk",
     ];
 
     /// Packet 11: host-published per-object key with its own denied set

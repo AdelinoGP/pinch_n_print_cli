@@ -730,8 +730,10 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `cool_plate_temp` | int | `35` | — (canonical coInts Cool Plate other-layers temp, default 35, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `cool_plate_temp_initial_layer` | int | `35` | — (canonical coInts Cool Plate initial-layer temp, default 35, range 0 to 120; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `curr_bed_type` | string | `"Cool Plate"` | — (canonical coEnum BedType (wire enum, 6 selectable plates), default Cool Plate; selects the active plate's *_plate_temp_initial_layer / *_plate_temp vector pair) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `default_jerk` | float | `0.0` | >= 0 (canonical coFloats default 0, min 0; master gate and fallback for print/travel XY jerk) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `default_junction_deviation` | float | `0.0` | 0 to 0.3 (canonical coFloats default 0, min 0 max 0.3; first-layer M205 J on Marlin2 only, clamped to machine_max_junction_deviation.normal) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `emit_machine_limits_to_gcode` | bool | `true` | — (canonical coBool, default true; outer gate of GCode::print_machine_envelope (Marlin, Marlin2, RepRapFirmware only)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
-| `enable_power_loss_recovery` | enum | `"printer_configuration"` | — (canonical coEnum printer_configuration | enable | disable, default printer_configuration; legacy 1/true/0/false accepted; Marlin2 emits M413 S1 at layer 2 and M413 S0 at end when enabled) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `enable_power_loss_recovery` | string | `"printer_configuration"` | — (canonical coEnum printer_configuration | enable | disable, default printer_configuration; legacy 1/true/0/false accepted; Marlin2 emits M413 S1 at layer 2 and M413 S0 at end when enabled) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `eng_plate_temp` | int | `45` | — (canonical coInts Engineering Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `eng_plate_temp_initial_layer` | int | `45` | — (canonical coInts Engineering Plate initial-layer temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `extruder_clearance_height_to_lid` | float | `120.0` | — (canonical coFloat `extruder_clearance_height_to_lid`, default 120 mm, min 0; vertical limit when no later instance overlaps in Y) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -742,13 +744,17 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `gcode_add_line_number` | bool | `false` | — (prefix every exported G-code line with N<line> (canonical PostProcessor.cpp::gcode_add_line_number); false = byte-identical output (wayfinder ticket 91 / P84)) | — | `run.rs::DEFAULT_GCODE_ADD_LINE_NUMBER` |
 | `hot_plate_temp` | int | `45` | — (canonical coInts High Temp Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `hot_plate_temp_initial_layer` | int | `45` | — (canonical coInts High Temp Plate initial-layer temp, default 45, range 0 to 300 (port sets min 0; canonical omits def->min); VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `infill_jerk` | float | `9.0` | >= 0 (canonical coFloats default 9, min 0; seven-role is_infill print jerk) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `initial_layer_jerk` | float | `9.0` | >= 0 (canonical coFloats default 9, min 0; layer-0 print jerk) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `initial_layer_travel_jerk` | float_or_percent | `"100%"` | >= 0 (canonical coFloatsOrPercents default 100% over travel_jerk, min 0; layer-0 travel jerk (ticket 166)) | base `travel_jerk` | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `inner_wall_filament_id` | int | `0` | — (canonical coInt, 1-based tool for inner-wall roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `inner_wall_jerk` | float | `9.0` | >= 0 (canonical coFloats default 9, min 0; InnerWall and ThinWall print jerk) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `input_shaping_damp_x` | float | `0.1` | 0 to 1 (canonical coFloat damping ratio, default 0.1, range 0 to 1) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `input_shaping_damp_y` | float | `0.1` | 0 to 1 (canonical coFloat damping ratio, default 0.1, range 0 to 1) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `input_shaping_emit` | bool | `false` | — (canonical coBool, default false; inner gate of print_machine_envelope's M593 emission; false leaves output byte-identical) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `input_shaping_freq_x` | float | `0.0` | 0 to 1000 (canonical coFloat Hz, default 0, range 0 to 1000; 0 uses firmware frequency) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `input_shaping_freq_y` | float | `0.0` | 0 to 1000 (canonical coFloat Hz, default 0, range 0 to 1000; 0 uses firmware frequency) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
-| `input_shaping_type` | enum | `"Default"` | — (canonical coEnum Default | MZV | ZV | ZVD | ZVDD | ZVDDD | EI | EI2 | 2HUMP_EI | EI3 | 3HUMP_EI | DAA | Disable; Disable forces M593 F0.00) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `input_shaping_type` | string | `"Default"` | — (canonical coEnum Default | MZV | ZV | ZVD | ZVDD | ZVDDD | EI | EI2 | 2HUMP_EI | EI3 | 3HUMP_EI | DAA | Disable; Disable forces M593 F0.00) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `internal_solid_filament_id` | int | `0` | — (canonical coInt, 1-based tool for internal-solid roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `machine_max_acceleration_e` | float-list | `[]` | >= 0 (canonical coFloats {normal, stealth} pair, element min 0; unseeded (M201 E)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `machine_max_acceleration_x` | float-list | `[]` | >= 0 (canonical coFloats {normal, stealth} pair, element min 0; unseeded so absent keys keep the envelope silent (M201 X)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -764,6 +770,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `nozzle_temperature_range_high` | int | `240` | — (canonical coInts, first entry scalar-subset; fallback for a zero filament_flush_temp) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `nozzle_type` | enum | `"undefine"` | — (canonical coEnums per-extruder nozzle material (undefine, hardened_steel, stainless_steel, tungsten_carbide, brass); vector_scope = "extruder") | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `outer_wall_filament_id` | int | `0` | — (canonical coInt, 1-based tool for outer-wall roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `outer_wall_jerk` | float | `9.0` | >= 0 (canonical coFloats default 9, min 0; OuterWall print jerk) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `physical_extruder_map` | int-list | `[]` | — (canonical 0-based `int-list` logical-extruder -> physical-tool map; emptied = unauthored identity, and canonical `[0]` single-extruder default keeps AMS `T0..Tn` verbatim) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `pnp_claim_holders` | string-list | `[]` | — (omitted from CONFIG_BLOCK; explicit claim_id=module_id entries; takes precedence over legacy holders and wall/support selectors, with object/modifier/layer/paint scopes providing per-region overrides) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `pnp_disabled_modules` | string-list | `[]` | — (omitted from CONFIG_BLOCK; complete disabled module-id set; active claim holders and IR dependents fail closed with structured errors) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
@@ -781,6 +788,8 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `textured_plate_temp_initial_layer` | int | `45` | — (canonical coInts Textured PEI Plate initial-layer temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `thumbnail_path` | string | `""` | — (absent/empty = no THUMBNAIL_BLOCK; CLI --thumbnail overrides (packet 55)) | — | `pipeline.rs::DEFAULT_THUMBNAIL_PATH` |
 | `top_surface_filament_id` | int | `0` | — (canonical coInt, 1-based tool for top-surface roles; 0 = inherit (wayfinder ticket 46 / P39)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `top_surface_jerk` | float | `9.0` | >= 0 (canonical coFloats default 9, min 0; TopSolidInfill print jerk) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `travel_jerk` | float | `12.0` | >= 0 (canonical coFloats default 12, min 0; layer-1+ travel jerk) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `use_relative_e_distances` | bool | `true` | — (false selects M82; serializer issues G92 E0 on mode change (packet 54)) | — | `run.rs::DEFAULT_USE_RELATIVE_E_DISTANCES` |
 | `wall_generator` | string | `"classic"` | — (values classic or arachne; selects the perimeter-generator claim holder (com.core.classic-perimeters vs com.core.arachne-perimeters) at module-load time, before ResolvedConfig exists (packet 112 Step 10)) | — | `slicer-scheduler::execution_plan::DEFAULT_WALL_GENERATOR` |
 <!-- END GENERATED: host-speeds -->

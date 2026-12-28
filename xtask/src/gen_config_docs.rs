@@ -247,7 +247,10 @@ fn host_table_rows(val: &toml::Value, table: &str, owner: &str) -> Result<Vec<Ke
             range,
             values: None,
             owner: entry_owner,
-            base_key: None,
+            base_key: spec
+                .get("base_key")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
         });
     }
     Ok(rows)

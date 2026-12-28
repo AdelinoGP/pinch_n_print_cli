@@ -126,21 +126,160 @@ fn travel_acceleration_capability_matrix() {
     assert_eq!(GcodeFlavor::Klipper.set_travel_acceleration(2000), None);
 }
 
-/// Mirrors canonical `GCodeWriter.cpp::set_jerk_xy`. The dialect contract
-/// pins jerk output at zero fractional digits for all five flavors.
+/// Mirrors canonical `GCodeWriter.cpp::set_jerk_xy`: standard floating-point
+/// formatting (no integer truncation), `< 0.01` and near-duplicate suppression
+/// through the shared `last_jerk` writer state, and X/Y machine-max clamping.
 #[test]
 fn jerk_xy_dialect_per_flavor() {
+    let mut last_jerk = 0.0;
     assert_eq!(
-        GcodeFlavor::Klipper.set_jerk_xy(10.0),
-        "SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=10\n"
+        GcodeFlavor::Klipper.set_jerk_xy(10.0, 0.0, 0.0, &mut last_jerk),
+        Some("SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=10\n".to_string())
     );
-    assert_eq!(GcodeFlavor::Repetier.set_jerk_xy(10.0), "M207 X10\n");
+    assert_eq!(last_jerk, 10.0);
+    assert_eq!(
+        GcodeFlavor::Klipper.set_jerk_xy(10.0, 0.0, 0.0, &mut last_jerk),
+        None,
+        "an approximately equal jerk must be suppressed by shared last_jerk"
+    );
+
+    let mut last_jerk = 0.0;
+    assert_eq!(
+        GcodeFlavor::Repetier.set_jerk_xy(10.0, 0.0, 0.0, &mut last_jerk),
+        Some("M207 X10\n".to_string())
+    );
     for flavor in [
         GcodeFlavor::Marlin,
         GcodeFlavor::Marlin2,
         GcodeFlavor::RepRapFirmware,
     ] {
-        assert_eq!(flavor.set_jerk_xy(10.0), "M205 X10 Y10\n");
+        let mut last_jerk = 0.0;
+        assert_eq!(
+            flavor.set_jerk_xy(10.0, 0.0, 0.0, &mut last_jerk),
+            Some("M205 X10 Y10\n".to_string())
+        );
+    }
+
+    // Fractional jerk is preserved, not rounded or truncated.
+    let mut last_jerk = 0.0;
+    assert_eq!(
+        GcodeFlavor::Marlin2.set_jerk_xy(9.5, 0.0, 0.0, &mut last_jerk),
+        Some("M205 X9.5 Y9.5\n".to_string())
+    );
+    assert_eq!(
+        GcodeFlavor::Marlin2.set_jerk_xy(9.50005, 0.0, 0.0, &mut last_jerk),
+        None,
+        "difference below 1e-4 is approximately equal"
+    );
+
+    // Threshold: below 0.01 emits nothing and does not touch last_jerk.
+    let mut last_jerk = 0.0;
+    assert_eq!(
+        GcodeFlavor::Marlin2.set_jerk_xy(0.005, 0.0, 0.0, &mut last_jerk),
+        None
+    );
+    assert_eq!(last_jerk, 0.0);
+
+    // Per-axis clamping against positive machine maxima.
+    let mut last_jerk = 0.0;
+    assert_eq!(
+        GcodeFlavor::Marlin2.set_jerk_xy(15.0, 12.0, 10.0, &mut last_jerk),
+        Some("M205 X12 Y10\n".to_string())
+    );
+    assert_eq!(
+        last_jerk, 15.0,
+        "canonical records the unclamped input in m_last_jerk"
+    );
+    let mut last_jerk = 0.0;
+    assert_eq!(
+        GcodeFlavor::Repetier.set_jerk_xy(15.0, 12.0, 10.0, &mut last_jerk),
+        Some("M207 X10\n".to_string())
+    );
+    let mut last_jerk = 0.0;
+    assert_eq!(
+        GcodeFlavor::Klipper.set_jerk_xy(15.0, 12.0, 10.0, &mut last_jerk),
+        Some("SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=10\n".to_string())
+    );
+}
+
+/// Mirrors canonical `GCodeWriter.cpp::set_accel_and_jerk`: Klipper's
+/// combined `SET_VELOCITY_LIMIT` command, integer `ACCEL_TO_DECEL`
+/// division, change-only parts, and non-Klipper no-op.
+#[test]
+fn klipper_set_accel_and_jerk_combines_and_dedups() {
+    let mut last_accel = 0;
+    let mut last_jerk = 0.0;
+    assert_eq!(
+        GcodeFlavor::Klipper.set_accel_and_jerk(
+            500,
+            8.0,
+            Some(50),
+            &mut last_accel,
+            &mut last_jerk
+        ),
+        Some(
+            "SET_VELOCITY_LIMIT ACCEL=500 ACCEL_TO_DECEL=250 SQUARE_CORNER_VELOCITY=8\n"
+                .to_string()
+        )
+    );
+    assert_eq!((last_accel, last_jerk), (500, 8.0));
+    assert_eq!(
+        GcodeFlavor::Klipper.set_accel_and_jerk(
+            500,
+            8.0,
+            Some(50),
+            &mut last_accel,
+            &mut last_jerk
+        ),
+        None,
+        "unchanged accel and jerk emit nothing"
+    );
+    assert_eq!(
+        GcodeFlavor::Klipper.set_accel_and_jerk(
+            500,
+            9.5,
+            Some(50),
+            &mut last_accel,
+            &mut last_jerk
+        ),
+        Some("SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=9.5\n".to_string())
+    );
+    assert_eq!(
+        GcodeFlavor::Klipper.set_accel_and_jerk(
+            301,
+            9.5,
+            Some(50),
+            &mut last_accel,
+            &mut last_jerk
+        ),
+        Some("SET_VELOCITY_LIMIT ACCEL=301 ACCEL_TO_DECEL=150\n".to_string()),
+        "integer division floors 301 * 50 / 100 to 150"
+    );
+    assert_eq!(
+        GcodeFlavor::Klipper.set_accel_and_jerk(800, 9.5, None, &mut last_accel, &mut last_jerk),
+        Some("SET_VELOCITY_LIMIT ACCEL=800\n".to_string()),
+        "accel_to_decel_enable=false omits ACCEL_TO_DECEL"
+    );
+    let mut last_accel = 0;
+    let mut last_jerk = 0.0;
+    assert_eq!(
+        GcodeFlavor::Klipper.set_accel_and_jerk(0, 8.0, None, &mut last_accel, &mut last_jerk),
+        Some("SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=8\n".to_string()),
+        "jerk-only update (packet 38 acceleration 0)"
+    );
+    for flavor in [
+        GcodeFlavor::Marlin,
+        GcodeFlavor::Marlin2,
+        GcodeFlavor::RepRapFirmware,
+        GcodeFlavor::Repetier,
+    ] {
+        let mut accel = 0;
+        let mut jerk = 0.0;
+        assert_eq!(
+            flavor.set_accel_and_jerk(500, 8.0, Some(50), &mut accel, &mut jerk),
+            None
+        );
+        assert_eq!((accel, jerk), (0, 0.0));
     }
 }
 

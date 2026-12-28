@@ -569,6 +569,22 @@ enum NegativeSentinelOwner {
     BottomLayers,
     /// `support_bottom_interface_spacing = -1` mirrors `support_interface_spacing`.
     BottomSpacing,
+    /// `filament_tower_interface_print_temp = -1` selects
+    /// `nozzle_temperature_range_high` (packet 03's wipe-tower interface
+    /// temperature key; a per-tool sentinel, not a Phase-B auto base).
+    TowerInterfacePrintTemp,
+    /// Canonical `coInts` % keys whose `-1` sentinel means "use the default
+    /// fan speed" (part-cooling packet 56; not Phase-B auto bases).
+    InitialLayerFanSpeed,
+    InternalBridgeFanSpeed,
+    SupportMaterialInterfaceFanSpeed,
+    IroningFanSpeed,
+    /// `lateral_lattice_angle_{1,2}` are signed angles (`[-75, 75]`); negative
+    /// values are ordinary angles, not sentinels.
+    LateralLatticeAngle1,
+    LateralLatticeAngle2,
+    /// `prime_tower_brim_width = -1` selects the auto-height formula.
+    PrimeTowerBrimWidth,
 }
 
 impl NegativeSentinelOwner {
@@ -576,6 +592,14 @@ impl NegativeSentinelOwner {
         match self {
             Self::BottomLayers => "support_interface_bottom_layers",
             Self::BottomSpacing => "support_bottom_interface_spacing",
+            Self::TowerInterfacePrintTemp => "filament_tower_interface_print_temp",
+            Self::InitialLayerFanSpeed => "initial_layer_fan_speed",
+            Self::InternalBridgeFanSpeed => "internal_bridge_fan_speed",
+            Self::SupportMaterialInterfaceFanSpeed => "support_material_interface_fan_speed",
+            Self::IroningFanSpeed => "ironing_fan_speed",
+            Self::LateralLatticeAngle1 => "lateral_lattice_angle_1",
+            Self::LateralLatticeAngle2 => "lateral_lattice_angle_2",
+            Self::PrimeTowerBrimWidth => "prime_tower_brim_width",
         }
     }
 
@@ -583,6 +607,14 @@ impl NegativeSentinelOwner {
         match self {
             Self::BottomLayers => ConfigValue::Int(-1),
             Self::BottomSpacing => ConfigValue::Float(-1.0),
+            Self::TowerInterfacePrintTemp => ConfigValue::Int(-1),
+            Self::InitialLayerFanSpeed
+            | Self::InternalBridgeFanSpeed
+            | Self::SupportMaterialInterfaceFanSpeed
+            | Self::IroningFanSpeed => ConfigValue::Int(-1),
+            Self::LateralLatticeAngle1 => ConfigValue::Float(-45.0),
+            Self::LateralLatticeAngle2 => ConfigValue::Float(45.0),
+            Self::PrimeTowerBrimWidth => ConfigValue::Float(-1.0),
         }
     }
 }
@@ -592,6 +624,18 @@ fn classify_phase_c_negative_candidate(key: &str) -> Option<NegativeSentinelOwne
     match key {
         "support_interface_bottom_layers" => Some(NegativeSentinelOwner::BottomLayers),
         "support_bottom_interface_spacing" => Some(NegativeSentinelOwner::BottomSpacing),
+        "filament_tower_interface_print_temp" => {
+            Some(NegativeSentinelOwner::TowerInterfacePrintTemp)
+        }
+        "initial_layer_fan_speed" => Some(NegativeSentinelOwner::InitialLayerFanSpeed),
+        "internal_bridge_fan_speed" => Some(NegativeSentinelOwner::InternalBridgeFanSpeed),
+        "support_material_interface_fan_speed" => {
+            Some(NegativeSentinelOwner::SupportMaterialInterfaceFanSpeed)
+        }
+        "ironing_fan_speed" => Some(NegativeSentinelOwner::IroningFanSpeed),
+        "lateral_lattice_angle_1" => Some(NegativeSentinelOwner::LateralLatticeAngle1),
+        "lateral_lattice_angle_2" => Some(NegativeSentinelOwner::LateralLatticeAngle2),
+        "prime_tower_brim_width" => Some(NegativeSentinelOwner::PrimeTowerBrimWidth),
         _ => None,
     }
 }
@@ -1312,4 +1356,149 @@ fn declared_volumetric_extension_rejects_invalid_values_and_object_scope() {
             scope: ConfigScope::Object("object-a".to_owned()),
         }
     );
+}
+
+/// Packet 38: `initial_layer_travel_jerk` declares `base_key = "travel_jerk"`
+/// through the host-runtime channel, so its 100% default and an authored 50%
+/// both expand to absolute values through the live registry.
+#[test]
+fn initial_layer_travel_jerk_expands_against_travel_jerk_base_key() {
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .expect("host registry must assemble")
+        .registry;
+    let entry = registry
+        .entry("initial_layer_travel_jerk")
+        .expect("host-runtime channel must declare initial_layer_travel_jerk");
+    assert_eq!(entry.field_type, "float_or_percent");
+    assert_eq!(entry.default.as_deref(), Some("100%"));
+    assert_eq!(entry.min, Some(0.0));
+    assert_eq!(entry.vector_scope, slicer_ir::VectorScope::Extruder);
+    assert_eq!(entry.base_key.as_deref(), Some("travel_jerk"));
+
+    let default_config = resolve_scope_stack(
+        &registry,
+        &ScopedConfig::default(),
+        &ResolutionTarget::default(),
+        &ExpansionContext::default(),
+    )
+    .expect("registry defaults must resolve");
+    assert_eq!(
+        default_config.extensions.get("travel_jerk"),
+        Some(&ConfigValue::Float(12.0))
+    );
+    assert_eq!(
+        default_config.extensions.get("initial_layer_travel_jerk"),
+        Some(&ConfigValue::FloatOrPercent {
+            value: 12.0,
+            is_percent: false,
+        }),
+        "default 100% must expand to the seeded travel_jerk value"
+    );
+
+    let scoped = ScopedConfig {
+        deltas: BTreeMap::from([(
+            ConfigScope::Global,
+            ScopeDelta {
+                values: BTreeMap::from([
+                    ("travel_jerk".to_owned(), ConfigValue::Float(12.0)),
+                    (
+                        "initial_layer_travel_jerk".to_owned(),
+                        ConfigValue::FloatOrPercent {
+                            value: 50.0,
+                            is_percent: true,
+                        },
+                    ),
+                ]),
+            },
+        )]),
+        ..ScopedConfig::default()
+    };
+    let resolved = resolve_scope_stack(
+        &registry,
+        &scoped,
+        &ResolutionTarget::default(),
+        &ExpansionContext::default(),
+    )
+    .expect("50% travel jerk must expand");
+    assert_eq!(
+        resolved.extensions.get("initial_layer_travel_jerk"),
+        Some(&ConfigValue::FloatOrPercent {
+            value: 6.0,
+            is_percent: false,
+        })
+    );
+    let jerk = resolved
+        .jerk_config()
+        .expect("resolved jerk values must be valid");
+    assert_eq!(jerk.travel_jerk, 12.0);
+    assert_eq!(jerk.initial_layer_travel_jerk, 6.0);
+}
+
+/// Packet 38 AC-N2: canonical bounds (`min 0`, junction deviation `max 0.3`),
+/// non-numeric spelling, and object-scope overrides are rejected with an error
+/// naming the offending key.
+#[test]
+fn speed_jerk_keys_reject_out_of_range_values_and_object_scope() {
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .expect("host registry must assemble")
+        .registry;
+    for (key, value) in [
+        ("default_jerk", ConfigValue::Float(-1.0)),
+        ("outer_wall_jerk", ConfigValue::Float(-1.0)),
+        ("infill_jerk", ConfigValue::Float(-1.0)),
+        ("travel_jerk", ConfigValue::Float(-1.0)),
+        ("initial_layer_travel_jerk", ConfigValue::Float(-1.0)),
+        ("default_junction_deviation", ConfigValue::Float(0.31)),
+        (
+            "default_jerk",
+            ConfigValue::String("not-a-number".to_owned()),
+        ),
+    ] {
+        let scoped = ScopedConfig {
+            deltas: BTreeMap::from([(
+                ConfigScope::Global,
+                ScopeDelta {
+                    values: BTreeMap::from([(key.to_owned(), value)]),
+                },
+            )]),
+            ..ScopedConfig::default()
+        };
+        let error = resolve_scope_stack(
+            &registry,
+            &scoped,
+            &ResolutionTarget::default(),
+            &ExpansionContext::default(),
+        )
+        .expect_err("invalid jerk value must be rejected");
+        assert!(
+            error.to_string().contains(key),
+            "error must name {key}: {error}"
+        );
+    }
+
+    for key in ["outer_wall_jerk", "initial_layer_travel_jerk"] {
+        let scoped = ScopedConfig {
+            deltas: BTreeMap::from([(
+                ConfigScope::Object("object-a".to_owned()),
+                ScopeDelta {
+                    values: BTreeMap::from([(key.to_owned(), ConfigValue::Float(7.0))]),
+                },
+            )]),
+            ..ScopedConfig::default()
+        };
+        let error = resolve_scope_stack(
+            &registry,
+            &scoped,
+            &ResolutionTarget {
+                object_id: "object-a".to_owned(),
+                ..ResolutionTarget::default()
+            },
+            &ExpansionContext::default(),
+        )
+        .expect_err("EXTRUDER_CAPABLE_SCOPES must reject object-scope overrides");
+        assert!(
+            matches!(error, ResolutionError::ScopeDenied { .. }) && error.to_string().contains(key),
+            "object-scope override of {key} must be denied naming the key, got {error:?}"
+        );
+    }
 }
