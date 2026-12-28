@@ -1397,3 +1397,171 @@ fn packet23_retraction_wipe_keys_match_host_runtime_declarations() {
         "retraction_distances_when_ec bounds documented"
     );
 }
+
+/// Packet `orca-feature-gaps_31`: the seventeen scarf/slope-seam, seam-gap,
+/// and loop-wipe rows in `docs/config/host-keys.toml` mirror their live
+/// `HOST_RUNTIME_KEYS` declarations (wire type, default, bounds, `base_key`,
+/// scalar-global `vector_scope`).
+#[test]
+fn packet31_scarf_seam_and_wipe_keys_match_host_runtime_declarations() {
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let expected: [(&str, &str, &str, Option<&str>, (Option<f64>, Option<f64>)); 17] = [
+        ("seam_slope_type", "enum", "none", None, (None, None)),
+        (
+            "seam_slope_conditional",
+            "bool",
+            "false",
+            None,
+            (None, None),
+        ),
+        (
+            "scarf_angle_threshold",
+            "int",
+            "155",
+            None,
+            (Some(0.0), Some(180.0)),
+        ),
+        (
+            "scarf_overhang_threshold",
+            "percent",
+            "40",
+            None,
+            (Some(0.0), None),
+        ),
+        (
+            "scarf_joint_speed",
+            "float_or_percent",
+            "100%",
+            None,
+            (Some(1.0), None),
+        ),
+        (
+            "scarf_joint_flow_ratio",
+            "float",
+            "1.0",
+            None,
+            (Some(0.0), Some(2.0)),
+        ),
+        (
+            "seam_slope_start_height",
+            "float_or_percent",
+            "0",
+            Some("layer_height"),
+            (Some(0.0), None),
+        ),
+        (
+            "seam_slope_entire_loop",
+            "bool",
+            "false",
+            None,
+            (None, None),
+        ),
+        (
+            "seam_slope_min_length",
+            "float",
+            "20.0",
+            None,
+            (Some(0.0), None),
+        ),
+        ("seam_slope_steps", "int", "10", None, (Some(1.0), None)),
+        (
+            "seam_slope_inner_walls",
+            "bool",
+            "false",
+            None,
+            (None, None),
+        ),
+        (
+            "seam_gap",
+            "float_or_percent",
+            "10%",
+            Some("nozzle_diameter"),
+            (Some(0.0), None),
+        ),
+        ("role_based_wipe_speed", "bool", "true", None, (None, None)),
+        ("wipe_on_loops", "bool", "false", None, (None, None)),
+        (
+            "wipe_before_external_loop",
+            "bool",
+            "false",
+            None,
+            (None, None),
+        ),
+        ("wipe_inward", "bool", "false", None, (None, None)),
+        (
+            "wipe_inward_distance",
+            "float_or_percent",
+            "50%",
+            None,
+            (Some(0.0), Some(100.0)),
+        ),
+    ];
+    for (key, field_type, default, base_key, bounds) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(row.scope, "print", "{key} scope");
+        assert_eq!(row.default, Some(default), "{key} code default");
+        assert_eq!((row.meta.min, row.meta.max), bounds, "{key} code bounds");
+        assert_eq!(row.meta.base_key, base_key, "{key} code base key");
+        assert_eq!(
+            row.vector_scope,
+            slicer_ir::VectorScope::None,
+            "{key} vector scope"
+        );
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(field_type),
+            "host-keys.toml {key} type"
+        );
+        let doc_default = match field_type {
+            "bool" => doc["default"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{key} bool default"))
+                .to_string(),
+            "int" => doc["default"]
+                .as_integer()
+                .unwrap_or_else(|| panic!("{key} int default"))
+                .to_string(),
+            "percent" | "float" => doc_num(doc).to_string(),
+            _ => doc["default"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{key} string default"))
+                .to_string(),
+        };
+        let defaults_match = match (doc_default.parse::<f64>(), default.parse::<f64>()) {
+            (Ok(doc_number), Ok(row_number)) => doc_number == row_number,
+            _ => doc_default == default,
+        };
+        assert!(
+            defaults_match,
+            "host-keys.toml {key} default {doc_default:?} != HOST_RUNTIME_KEYS default {default:?}"
+        );
+        assert_eq!(
+            doc.get("base_key").and_then(toml::Value::as_str),
+            base_key,
+            "host-keys.toml {key} base_key mismatch"
+        );
+        assert_eq!(
+            doc.get("vector_scope").and_then(toml::Value::as_str),
+            None,
+            "host-keys.toml {key} must stay scalar-global"
+        );
+    }
+    assert_eq!(
+        t["seam_gap"]["range"].as_str(),
+        Some(">= 0"),
+        "seam_gap min bound documented"
+    );
+    assert_eq!(
+        t["wipe_inward_distance"]["range"].as_str(),
+        Some("[0, 100]"),
+        "wipe_inward_distance bounds documented"
+    );
+}

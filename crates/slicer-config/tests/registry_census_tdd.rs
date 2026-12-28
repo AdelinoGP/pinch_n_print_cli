@@ -375,8 +375,9 @@ fn host_runtime_rows_are_exact() {
     // rows + four packet-24 G-code output-mode rows + one packet-48
     // counterbore-hole-bridging row + twelve packet-23 retraction/wipe/lift/
     // firmware/cut-placeholder rows + one packet orca-feature-gaps_37
-    // slow_down_layers row = 180.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 180);
+    // slow_down_layers row + seventeen packet orca-feature-gaps_31
+    // scarf/slope-seam and wipe rows = 197.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 197);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -776,6 +777,25 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "retraction_distances_when_ec",
             // Packet orca-feature-gaps_37: first-layer speeds and slow-down ramp.
             "slow_down_layers",
+            // Packet orca-feature-gaps_31: scarf/slope seam, seam gap, and
+            // loop/inward wipes.
+            "seam_slope_type",
+            "seam_slope_conditional",
+            "scarf_angle_threshold",
+            "scarf_overhang_threshold",
+            "scarf_joint_speed",
+            "scarf_joint_flow_ratio",
+            "seam_slope_start_height",
+            "seam_slope_entire_loop",
+            "seam_slope_min_length",
+            "seam_slope_steps",
+            "seam_slope_inner_walls",
+            "seam_gap",
+            "role_based_wipe_speed",
+            "wipe_on_loops",
+            "wipe_before_external_loop",
+            "wipe_inward",
+            "wipe_inward_distance",
         ]
     );
 
@@ -2125,4 +2145,190 @@ fn gap_fill_target_is_a_module_enum_key() {
             "{expected} must declare filter_out_gap_fill; got {declarer_ids:?}"
         );
     }
+}
+
+/// Packet `orca-feature-gaps_31` AC-1: all seventeen scarf/slope-seam, seam
+/// gap, and loop-wipe keys are live `HOST_RUNTIME_KEYS` declarations with
+/// canonical schema shapes, zero typed `ResolvedConfig` fields, and
+/// `has_scarf_joint_seam` stays undeclared.
+#[test]
+fn packet31_seam_scarf_and_wipe_keys_carry_canonical_registry_shape() {
+    let expected: [(&str, &str, &str, Option<f64>, Option<f64>, Option<&str>); 17] = [
+        ("seam_slope_type", "enum", "none", None, None, None),
+        ("seam_slope_conditional", "bool", "false", None, None, None),
+        (
+            "scarf_angle_threshold",
+            "int",
+            "155",
+            Some(0.0),
+            Some(180.0),
+            None,
+        ),
+        (
+            "scarf_overhang_threshold",
+            "percent",
+            "40",
+            Some(0.0),
+            None,
+            None,
+        ),
+        (
+            "scarf_joint_speed",
+            "float_or_percent",
+            "100%",
+            Some(1.0),
+            None,
+            None,
+        ),
+        (
+            "scarf_joint_flow_ratio",
+            "float",
+            "1.0",
+            Some(0.0),
+            Some(2.0),
+            None,
+        ),
+        (
+            "seam_slope_start_height",
+            "float_or_percent",
+            "0",
+            Some(0.0),
+            None,
+            Some("layer_height"),
+        ),
+        ("seam_slope_entire_loop", "bool", "false", None, None, None),
+        (
+            "seam_slope_min_length",
+            "float",
+            "20.0",
+            Some(0.0),
+            None,
+            None,
+        ),
+        ("seam_slope_steps", "int", "10", Some(1.0), None, None),
+        ("seam_slope_inner_walls", "bool", "false", None, None, None),
+        (
+            "seam_gap",
+            "float_or_percent",
+            "10%",
+            Some(0.0),
+            None,
+            Some("nozzle_diameter"),
+        ),
+        ("role_based_wipe_speed", "bool", "true", None, None, None),
+        ("wipe_on_loops", "bool", "false", None, None, None),
+        (
+            "wipe_before_external_loop",
+            "bool",
+            "false",
+            None,
+            None,
+            None,
+        ),
+        ("wipe_inward", "bool", "false", None, None, None),
+        (
+            "wipe_inward_distance",
+            "float_or_percent",
+            "50%",
+            Some(0.0),
+            Some(100.0),
+            None,
+        ),
+    ];
+    let manifests = parse_real_manifests();
+    let modules = projected_module_declarations(&manifests);
+    let outcome = assemble_registry(&modules, &HostChannels::from_live())
+        .unwrap_or_else(|error| panic!("real channel census failed to assemble: {error:?}"));
+    let registry = outcome.registry;
+    let typed: BTreeSet<&str> = ResolvedConfig::typed_field_keys().iter().copied().collect();
+
+    for (key, field_type, default, min, max, base_key) in expected {
+        let row = HOST_RUNTIME_KEYS
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(
+            row.field_type,
+            if key == "seam_slope_type" {
+                "string"
+            } else {
+                field_type
+            }
+        );
+        assert_eq!(row.scope, "print", "{key} scope");
+        assert_eq!(row.default, Some(default), "{key} default");
+        assert_eq!((row.meta.min, row.meta.max), (min, max), "{key} bounds");
+        assert_eq!(row.meta.base_key, base_key, "{key} base key");
+        assert!(!row.selector, "{key} is not a selector");
+        assert_eq!(row.vector_scope, VectorScope::None, "{key} vector scope");
+        assert!(
+            !row.meta.omit_from_config_block,
+            "{key} stays in CONFIG_BLOCK"
+        );
+        if key == "seam_slope_type" {
+            assert_eq!(row.meta.wire_type, Some("enum"));
+            assert_eq!(row.meta.values, ["none", "external", "all"]);
+        }
+        if key == "seam_gap" {
+            assert_eq!(row.denied_scopes, ["extruder", "tool"]);
+        } else {
+            assert!(
+                row.denied_scopes.is_empty(),
+                "{key} must stay scope-permissive"
+            );
+        }
+        assert!(
+            !typed.contains(key),
+            "{key} must not add a typed ResolvedConfig field"
+        );
+
+        let entry = registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("assembled registry must include {key}"));
+        assert_eq!(entry.field_type, field_type, "{key} registry type");
+        assert_eq!(
+            entry.default.as_deref(),
+            Some(default),
+            "{key} registry default"
+        );
+        assert_eq!((entry.min, entry.max), (min, max), "{key} registry bounds");
+        assert_eq!(
+            entry.base_key.as_deref(),
+            base_key,
+            "{key} registry base key"
+        );
+        assert_eq!(
+            entry.vector_scope,
+            VectorScope::None,
+            "{key} registry vector scope"
+        );
+        if key == "seam_gap" {
+            assert_eq!(entry.denied_scopes, ["extruder", "tool"]);
+        }
+        if key == "seam_slope_type" {
+            assert_eq!(
+                entry.values,
+                Some(vec![
+                    "none".to_owned(),
+                    "external".to_owned(),
+                    "all".to_owned()
+                ])
+            );
+        }
+        assert!(
+            !outcome.warnings.iter().any(|warning| matches!(
+                warning,
+                RegistryWarning::ModuleDefaultForHostKey { key: reported, .. } if reported == key
+            )),
+            "{key} must raise no ModuleDefaultForHostKey warning: {:?}",
+            outcome.warnings
+        );
+    }
+    assert!(
+        !HOST_RUNTIME_KEYS
+            .iter()
+            .any(|row| row.key == "has_scarf_joint_seam"),
+        "has_scarf_joint_seam is viewer-only and must stay undeclared"
+    );
+    assert!(registry.entry("has_scarf_joint_seam").is_none());
 }

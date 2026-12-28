@@ -14,6 +14,7 @@ pub mod flow_ratios;
 pub mod m73;
 pub mod ooze;
 pub mod roles;
+mod scarf;
 pub mod serialize;
 pub mod spiral_vase;
 pub mod thumbnail;
@@ -30,6 +31,7 @@ pub use error::GCodeEmitError;
 pub use estimator::{estimate_print, EstimatorLimits, PrintEstimate};
 pub use m73::{filament_stats_comment_block, inject_m73};
 pub use roles::CustomRoleDefinition;
+pub use scarf::effective_wipe_speed_mm_s;
 pub use serialize::{
     config_block_alias_rows, config_block_padding_rows, format_coord, format_xyz,
     orca_config_key_is_loadable, resolved_config_to_map, tolerance_for_role,

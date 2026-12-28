@@ -232,7 +232,7 @@ fn ac1_seam_gap_table_and_resolved_absolute_millimetres() {
     assert_eq!(entry.default.as_deref(), Some("10%"));
     assert_eq!(entry.min, Some(0.0));
     assert_eq!(entry.max, None);
-    assert_eq!(entry.denied_scopes, ["tool"]);
+    assert_eq!(entry.denied_scopes, ["extruder", "tool"]);
 
     let resolved = default_resolved(&registry);
     let value = resolved
