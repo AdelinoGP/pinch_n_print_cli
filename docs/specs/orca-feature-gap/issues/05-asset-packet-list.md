@@ -575,13 +575,13 @@ consumed.
 
 `seam_slope_entire_loop`, `seam_slope_inner_walls`, `seam_slope_min_length`, `seam_slope_start_height`, `seam_slope_steps`, `seam_slope_type`, `wipe_before_external_loop`, `wipe_on_loops`
 
-### P54 — Quality / Walls and surfaces (1/2) — emitter (8 keys, Tier B; packet 287)
+### P54 — Quality / Walls and surfaces (1/2) — emitter (8 keys, Tier B; packet 287; re-authored and implemented as `orca-feature-gaps_33`)
 
 `bottom_solid_infill_flow_ratio`, `first_layer_flow_ratio`, `gap_fill_flow_ratio`, `inner_wall_flow_ratio`, `internal_solid_infill_flow_ratio`, `outer_wall_flow_ratio`, `overhang_flow_ratio`, `set_other_flow_ratios` (adopted from P55 by ticket 61)
 
 **Re-sized by ticket 61 (2026-09-07): 7 ratios + adopted gate in, two keys returned, packet 287 authored.** `is_infill_first` (ordering lives in runtime orchestration, not emission) and `max_travel_detour_distance` (no avoidance planner to clamp) are returned to the queue as unimplemented with missing features named (no new ticket — a future claim packets them). `set_other_flow_ratios` adopted P55→P54 as a split-boundary adjustment (the gate arms this family's ratios). P54 9→8; no queue-count change.
 
-### P55 — Quality / Walls and surfaces (2/2) — emitter (7 keys in, 1 returned; Tier B; packet 288)
+### P55 — Quality / Walls and surfaces (2/2) — emitter (7 keys in, 1 returned; Tier B; packet 288; superseded by `orca-feature-gaps_33`, implemented)
 
 `print_flow_ratio`, `small_area_infill_flow_compensation`, `small_area_infill_flow_compensation_model`, `sparse_infill_flow_ratio`, `support_flow_ratio`, `support_interface_flow_ratio`, `top_solid_infill_flow_ratio`
 

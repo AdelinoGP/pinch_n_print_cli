@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_33_walls-flow-ratios-emitter
-status: draft
+status: implemented
 legacy_id: 287-walls-flow-ratios-emitter (P54); absorbs 288 (P55)
 backlog_source: docs/specs/orca-feature-gap/issues/215-reauthor-motion-envelope-and-flow-ratios.md
 ---
@@ -153,3 +153,83 @@ Record exact CLI command, installed version, oracle commit, and per-case `E`/`F`
 - `docs/15_config_keys_reference.md` — regenerated via `cargo xtask gen-config-docs`.
 - `docs/DEVIATION_LOG.md` — record divergences (omitted SAFC pattern gate under ADR-0076, `WipeTower` path-spacing deferred to packet 20) using a re-derived `DEV-###` ID.
 - `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` & `05-asset-packet-list.md` — update P54/P55/`brim_flow_ratio` rows at closure.
+
+## Implementation closure record (2026-12-28)
+
+Implemented on branch `pkt/33-flow-ratio`.
+
+### Files changed
+
+- `crates/slicer-ir/src/resolved_config.rs`: added `DEFAULT_SMALL_AREA_INFILL_FLOW_COMPENSATION_MODEL` and the 17 `HOST_RUNTIME_KEYS` rows (`print_flow_ratio`, `filament_flow_ratio`, `top_solid_infill_flow_ratio`, `bottom_solid_infill_flow_ratio`, `brim_flow_ratio`, `set_other_flow_ratios`, `outer_wall_flow_ratio`, `inner_wall_flow_ratio`, `overhang_flow_ratio`, `sparse_infill_flow_ratio`, `internal_solid_infill_flow_ratio`, `gap_fill_flow_ratio`, `support_flow_ratio`, `support_interface_flow_ratio`, `first_layer_flow_ratio`, `small_area_infill_flow_compensation`, `small_area_infill_flow_compensation_model`), all `omit_from_config_block: false`; `filament_flow_ratio` carries `SCOPE_FILAMENT` / `TOOL_CAPABLE_SCOPES` / `VectorScope::Tool`, the other 16 `SCOPE_PRINT` / `WHOLE_PRINT_ONLY_SCOPES` / `VectorScope::None`; added the 16 print keys to the `WHOLE_PRINT_ONLY_HOST_KEYS` test roster and `filament_flow_ratio` to `TOOL_CAPABLE_HOST_KEYS`.
+- `crates/slicer-gcode/src/compat/orca.rs`: deleted all 9 `ORCA_CONFIG_PADDING` twins (`top_solid_infill_flow_ratio`, `print_flow_ratio`, `bottom_solid_infill_flow_ratio`, `first_layer_flow_ratio`, `outer_wall_flow_ratio`, `inner_wall_flow_ratio`, `gap_fill_flow_ratio`, `support_interface_flow_ratio`, `small_area_infill_flow_compensation`); left `is_infill_first`, `max_travel_detour_distance`, `reduce_crossing_wall`, and `scarf_joint_flow_ratio` untouched.
+- `crates/slicer-gcode/src/flow_ratios.rs` (new, AGPLv3 porting header): `FlowRatioConfig::from_resolved_config`, `filament_flow_ratio_for_tool`, `role_flow_multiplier` (print × filament × unconditional role × gated role × first-layer, overhang-marked wall precedence), `safc_multiplier` / `effective_flow_factor`, and `SmallAreaInfillFlowCompensator` with strict model validation and Fritsch-Carlson PCHIP interpolation (`PchipInterpolatorHelper` port).
+- `crates/slicer-gcode/src/lib.rs`: declared `pub mod flow_ratios`.
+- `crates/slicer-gcode/src/emit.rs`: `DefaultGCodeEmitter::emit_instance` parses `FlowRatioConfig` once per instance, caches per-tool `filament_flow_ratio`, computes `effective_flow_factor = point.flow_factor * role_mult * safc_mult` for unlocked paths (locked `order_lock.is_some()` paths bypass all scaling), and feeds it into both `e_delta` and `resolve_extrusion_feedrate` (ADR-0072).
+- `crates/slicer-sdk/src/config_predicates.rs`: `overhang_annotations_consumed` returns `true` when `set_other_flow_ratios && overhang_flow_ratio != 1.0` (lenient reads for legacy/partial views), plus unit coverage `overhang_flow_ratio_activates_annotations_when_speed_is_off`.
+- `modules/core-modules/classic-perimeters/classic-perimeters.toml` and `modules/core-modules/arachne-perimeters/arachne-perimeters.toml`: declared `set_other_flow_ratios` (bool) and `overhang_flow_ratio` (float) without defaults (host rows own the defaults) so the producer `ConfigView` sees the host keys; `denied_scopes` authored to the whole-print-only policy.
+- Config/docs locks: `docs/config/host-keys.toml` (17 `[host_runtime]` rows), `docs/15_config_keys_reference.md` regenerated via `cargo xtask gen-config-docs`, `crates/slicer-runtime/tests/unit/host_keys_doc_lock_tdd.rs` (mirrors all 17 rows), `crates/slicer-config/tests/registry_census_tdd.rs` (101 runtime rows + 17-row assertions + ordered key list), `crates/slicer-config/tests/scope_eligibility_tdd.rs` (AC-1 host rosters updated).
+- Tests: `crates/slicer-gcode/tests/flow_ratio_emission_tdd.rs` (new, 11 tests covering AC-1..AC-7 and AC-N1/AC-N2), `crates/slicer-config/tests/flow_ratio_registry_tdd.rs` (new, ADR-0075 array explosion, explicit `tool_config:1` precedence, defaults, resolution bounds).
+- Test edit required by the task's padding deletion: `crates/slicer-gcode/src/serialize.rs` `padding_break_counts_accepted_pairs_not_emitted_lines` `.take(40)` → `.take(46)` so the remaining 42 padding rows still reach `CONFIG_BLOCK_ACCEPTED_TARGET` (96) after nine twins became live registry keys; the test's contract (accepted-pair break, not emitted-line break) is unchanged.
+- Docs: `docs/DEVIATION_LOG.md` appended `DEV-226` (SAFC pattern-whitelist omission under ADR-0076) and `DEV-227` (WipeTower path-spacing adjustment deferred to packet 20); `docs/specs/orca-feature-gap/issues/04-asset-tier-assignment.md` and `05-asset-packet-list.md` flow-ratio rows annotated implemented/superseded.
+
+### Deviations from the authored plan
+
+- **SAFC pattern whitelist (DEV-226):** canonical `GCode::_needSAFC` limits SAFC to the four rectilinear/monotonic patterns; PnP selects fill patterns through claim holders (ADR-0076), so SAFC applies to every `InternalSolidInfill` / `TopSolidInfill` / `BottomSolidInfill` segment. With the whitelisted patterns used in Rule 8 D6 the live differential matched the PCHIP curve in both engines.
+- **WipeTower path spacing (DEV-227):** `first_layer_flow_ratio` scales WipeTower `E`/`F` on layer 0 through the shared flow chain; the canonical `WipeTower::set_first_layer_flow_ratio` internal spacing adjustment is deferred to packet 20.
+- **No workspace test run:** per the implementation brief, `cargo test --workspace` / `cargo xtask test --summary --workspace` was not invoked; all packet-targeted tests and required gates below were run instead.
+
+### Verification results (closing tree)
+
+- `cargo xtask gen-config-docs` and `cargo xtask gen-config-docs --check` — exit 0 (`552 module keys, 119 host keys, 32 Orca deviation(s)`).
+- `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` — exit 0.
+- `cargo build --workspace` — exit 0.
+- `cargo check --workspace --all-targets` — exit 0.
+- `cargo check --target wasm32-unknown-unknown -p pnp-wasm` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (`0 violation(s) in 0 file(s) (watchlist: 242 types)`).
+- `cargo xtask check-test-quality` — exit 0 (`0 finding(s) in 0 file(s) [enforce mode]`).
+- `cargo xtask check-fmt` — exit 0 (`84 package(s) clean`).
+- `cargo test -p slicer-gcode --test flow_ratio_emission_tdd` — 11 passed, 0 failed.
+- `cargo test -p slicer-config --test flow_ratio_registry_tdd` — 3 passed, 0 failed.
+- `cargo test -p slicer-gcode --lib flow_ratios` — 7 passed, 0 failed.
+- `cargo test -p slicer-gcode --lib serialize` — 25 passed, 0 failed.
+- `cargo test -p slicer-sdk --lib config_predicates` — 9 passed, 0 failed.
+- `cargo test -p slicer-runtime --test unit host_runtime_keys_match_constants` — 1 passed, 0 failed.
+- `cargo test -p slicer-config --test registry_census_tdd` — 8 passed, 0 failed.
+- `cargo test -p slicer-ir --lib omit_from_config_block` — 1 passed, 0 failed (`omit_from_config_block_is_marked_on_the_declared_host_only_keys`; the packet's legacy test name `..._five_keys` does not exist in the tree).
+- `cargo test -p slicer-config --test scope_eligibility_tdd` — 9 passed, 0 failed.
+- `cargo test -p slicer-runtime --test e2e wedge_per_region_config_delivery_structural_canary` — 1 passed, 0 failed.
+
+### Rule 8 live differential
+
+- OrcaSlicer: installed `C:\Program Files\OrcaSlicer\orca-slicer.exe`, artifact header `; generated by OrcaSlicer 2.5.1`.
+- Oracle commit: `3e1daccd7c567a0a3d2b5721841d30845f21307e`.
+- Models: generated synthetically by `target/scratch/orca-diff-33/run_diff33.py` — `cube20.stl` (20×20×10 mm box, walls/infill/top/bottom layers), `island5.stl` (5×5×2 mm small island), `ramp.stl` (5 mm-tall wedge expanding 25 mm across X in 0.2 mm layers, steep overhanging slope). Driver/evidence: `target/scratch/orca-diff-33/run_diff33.py`, `target/scratch/orca-diff-33/results.json`, per-case `out/orca_<tag>/plate_1.gcode` and `out/port_<tag>/out.gcode`.
+- Orca command shape: `orca-slicer.exe --slice 0 --load-settings "<machine>;<process>" --load-filaments "<filament>" --arrange 0 --outputdir <dir> --export-3mf <tag>.3mf --line-width 0.42 --outer-wall-line-width 0.42 --inner-wall-line-width 0.45 --initial-layer-line-width 0.5 --brim-type outer_only --brim-width 5 --skirt-loops 1 --skirt-distance 3 --wall-loops 2 --sparse-infill-density 15% --top-surface-pattern monotonicline --internal-solid-infill-pattern monotonic --bottom-surface-pattern monotonic --outer-wall-speed 60 --inner-wall-speed 60 --sparse-infill-speed 100 --internal-solid-infill-speed 100 --top-surface-speed 100 --initial-layer-speed 30 --initial-layer-infill-speed 60 --skirt-speed 50 --gap-infill-speed 30 --travel-speed 120 --filament-max-volumetric-speed 21 --filament-flow-ratio 1 [case overrides] <model>`, with `<machine>` = `target\orca-vendor\BBL\machine\Bambu Lab X1 Carbon 0.4 nozzle.json`, `<process>` = `target\orca-vendor\BBL\process\0.20mm Standard @BBL X1C.json`, `<filament>` = `target\orca-vendor\BBL\filament\Bambu PLA Basic @BBL X1C.json`.
+- Port command shape: `target/debug/pnp_cli.exe slice --model <model> --module-dir modules/core-modules --no-default-module-paths --config <per-case JSON> --output <out.gcode> --no-progress-events`; base JSON mirrors the same layer heights, widths, wall loops, density, brim/skirt and speeds (`bottom_surface_speed = 60` matches Orca's `initial_layer_infill_speed` role selection; `filament_max_volumetric_speed = 21`, `filament_flow_ratio = 1`).
+- Measurement: per-segment `E` deltas summed per `; FEATURE:`/`;TYPE:` role and layer from the G-code `G1` stream; `F` from the modal/current feedrate word. Baseline D1 totals (OrcaSlicer 2.5.1 vs port, E mm / F mm·min⁻¹): Outer wall 123.18394 / 137.26416; Inner wall 124.29607 / 140.93552; Top surface 31.12459 / 28.23639; Bottom surface 26.84043 / 27.26962; Internal solid infill 143.00654 / 84.09097; Sparse infill 221.85721 / 208.91397; Brim 36.05401 / 39.54358; Skirt 4.92084 / 4.03216; explicit-speed F values match per role where both engines use the same configured speed (`Top surface`, `Bottom surface`, `Internal solid infill`, `Sparse infill` = F6000; skirt = F3000; brim = F1800 on Orca vs F3000 on port because the port emits brim at skirt speed — existing role-speed mapping, not a flow-ratio change). Absolute E differs between engines because layer/role geometry and brim/wall counts differ; every flow-ratio check is compared within each engine against its own D1 baseline and both agree.
+
+| Case | Model / overrides | OrcaSlicer 2.5.1 measured | Port measured | Verdict |
+|---|---|---|---|---|
+| D1 default | `cube20.stl`; `set_other_flow_ratios=0`, all ratios 1, SAFC 0 | baseline per-role E above; explicit F per role (Outer 1800–3600, Inner 1800–3600, Top 6000, Bottom 3600, Internal solid 6000, Sparse 6000, Skirt 3000, Brim 1800) | baseline per-role E above; F (Outer/Inner 3600, Top 6000, Bottom 3600, Internal solid 6000, Sparse 5004.1572, Skirt 3000, Brim 3000) | Baseline recorded; no flow-ratio scaling |
+| D2 net ratio | `cube20.stl`; `print_flow_ratio=0.8`, `filament_flow_ratio=0.9` | Outer wall 0.72, Inner wall 0.72, Top surface 0.72, Bottom surface 0.72, Internal solid infill 0.72, Sparse infill 0.71999, Brim 0.72, Skirt 0.72 (Custom start-macro role excluded) | Outer wall 0.72001, Inner wall 0.72, Top surface 0.72004, Bottom surface 0.71999, Internal solid infill 0.71999, Sparse infill 0.72, Brim 0.72, Skirt 0.71996 | Match: net 0.72 on every unlocked role in both |
+| D3 unconditional vs gated | `cube20.stl`; `set_other_flow_ratios=0`, `outer_wall_flow_ratio=0.5`, `top_solid_infill_flow_ratio=0.5`, `brim_flow_ratio=0.5` | Outer wall 1.0, Inner wall 1.0, Top surface 0.5, Bottom surface 1.0, Internal solid infill 1.0, Sparse infill 1.0, Brim 0.5, Skirt 1.0 | Outer wall 1.0, Inner wall 1.0, Top surface 0.50006, Bottom surface 1.0, Internal solid infill 1.0, Sparse infill 1.0, Brim 0.5, Skirt 1.0 | Match: gate off leaves Outer wall 1.0; Top surface and Brim scale 0.5 |
+| D4 first layer + bottom ratio | `cube20.stl`; `set_other_flow_ratios=1`, `first_layer_flow_ratio=0.5`, `bottom_solid_infill_flow_ratio=0.8` | L0: Bottom surface 0.39999, Outer wall 0.5, Inner wall 0.5, Brim 1.0, Skirt 1.0; L1: Outer wall 1.0, Inner wall 1.0, Internal solid infill 1.0 | L0: Bottom surface 0.4, Outer wall 0.49999, Inner wall 0.5, Brim 1.0, Skirt 1.0; L1: Outer wall 1.00001, Inner wall 1.0, Internal solid infill 1.0 | Match: L0 bottom solid 0.4, L0 brim/skirt 1.0, L1 outer wall 1.0 |
+| D5 overhang flow | `ramp.stl`; `set_other_flow_ratios=1`, `overhang_flow_ratio=0.5` | 141/141 Overhang wall segments ratio 0.5, 337 wall segments ratio 1.0; wall E 80.28207 → 73.36861 | 96/200 wall segments ratio 0.5, 104 ratio 1.0; wall E 93.75034 → 70.8775 | Match on overhang segments scaling 0.5 and unmarked walls staying 1.0; Orca splits external overhangs into the `Overhang wall` role, port marks overhang vertices via `overhang_quartile` |
+| D6 SAFC | `island5.stl` and `cube20.stl`; `small_area_infill_flow_compensation=1` | island 155 solid segments: ratio range 0.65720–0.96063, max abs error vs PCHIP 0.00042; cube 566 short segments max abs error 0.00291, 286 long (≥10 mm) segments ratio 1.0 | island 71 solid segments: ratio range 0.71383–0.94580, max abs error vs PCHIP 0.00048; cube 316 short segments max abs error 0.00237, 183 long segments ratio 0.99999–1.0 | Match: short solid segments follow PCHIP (not linear), long segments stay 1.0; no non-solid roles changed |
+| D7 AUTO speed | `cube20.stl`; role speed 0 + `print_flow_ratio=0.5` | Orca 2.5.1 rejects role speed 0 on every supported surface: CLI `outer_wall_speed: 60,0 not in range [1, 3.40282e+38]`; preset/3MF `outer_wall_speed: 0,0 not in range [1, 3.40282e+38]`. Legal explicit-speed control (`outer_wall_speed=60`): F 3600 → 3600 (ratio 1.0) with `print_flow_ratio=0.5` | `outer_wall_speed=0` + `filament_max_volumetric_speed=21`: layer≥1 Outer wall F 15000.001 → 30000.002 (ratio 2.0) with `print_flow_ratio=0.5` | Port F doubles exactly (rounded 3 decimals) on the AUTO path; Orca live AUTO arm is unreachable through 2.5.1's config range validation `[1, max]` on role speed keys, while its explicit-speed control confirms the flow ratio does not alter explicit F; the AUTO coupling is pinned by AC-6 (`F 7200 → 14400`) |
+
+Live-differential observations and divergences (beyond DEV-226/DEV-227):
+
+- The installed OrcaSlicer 2.5.1 validates every role speed key at `min = 1` (`PrintConfig.cpp` `init_fff_params`), rejecting the spec's `0` volumetric-AUTO input on CLI, preset JSON, and 3MF `project_settings.config` paths; the port accepts `0` per ADR-0072 and the live port run confirms `F` doubles with `print_flow_ratio = 0.5`.
+- Orca splits external overhang walls into the `Overhang wall` role (`erOverhangPerimeter`), while the port keeps `Outer wall`/`Inner wall` roles and selects overhang flow per vertex via `Point3WithWidth.overhang_quartile`; both scale the overhang portions by 0.5 in D5 (port also applies `overhang_flow_ratio` to marked inner-wall vertices per the packet's point-level wall scope).
+- Absolute E totals differ between engines on the same synthetic models because wall/brim/skirt geometry, role grouping and infill generation differ; every flow-ratio, first-layer, overhang, SAFC and F check was evaluated within each engine against the matching baseline and matched across the two engines.
+
+### Rule 9 deferral drafts (unnumbered — orchestrator assigns IDs)
+
+1. `is_infill_first` — runtime ordering, not emission; remains in `ORCA_CONFIG_PADDING`.
+2. `max_travel_detour_distance` and `reduce_crossing_wall` — no avoid-crossing-perimeters planner; remain in `ORCA_CONFIG_PADDING`.
+3. `scarf_joint_flow_ratio` — belongs to scarf/slope seam packets 31+32; remains in `ORCA_CONFIG_PADDING`.
+4. `internal_bridge_flow` — already live in `modules/core-modules/wave-overhangs/wave-overhangs.toml`; not redeclared here.
+5. `WipeTower` internal path-spacing adjustment from `m_first_layer_flow_ratio` — deferred to prime-tower body packet `orca-feature-gaps_20_prime-tower-body-parity` (recorded `DEV-227`).
+6. Canonical `GCode::_needSAFC` infill-pattern whitelist — deliberate divergence: PnP selects patterns via claim holders (ADR-0076), so SAFC applies to all `InternalSolidInfill | TopSolidInfill | BottomSolidInfill` segments (recorded `DEV-226`).

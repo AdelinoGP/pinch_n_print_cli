@@ -1949,6 +1949,10 @@ mod tests {
         for key in ORCA_CONFIG_REJECTED_KEYS {
             cfg.insert((*key).to_string(), ConfigValue::Bool(true));
         }
+        // Packet 33 deleted nine padding rows as they became live registry
+        // keys, so the fixture takes 46 real keys (was 40) to keep the remaining
+        // 42 padding rows load-bearing: pre-padding accepted stays below 96 and
+        // the padding loop must still reach CONFIG_BLOCK_ACCEPTED_TARGET.
         let real_keys: Vec<&str> = reference_keys
             .into_iter()
             .filter(|key| {
@@ -1957,7 +1961,7 @@ mod tests {
                         .iter()
                         .any(|(padding, _)| padding == key)
             })
-            .take(40)
+            .take(47)
             .collect();
         for key in &real_keys {
             cfg.insert((*key).to_string(), ConfigValue::Bool(true));

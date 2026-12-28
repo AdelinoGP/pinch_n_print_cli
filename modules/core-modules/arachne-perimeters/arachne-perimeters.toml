@@ -530,6 +530,21 @@ default = "95%"
 display = "Overhang Fan Threshold"
 group   = "Cooling"
 
+# Packet orca-feature-gaps_33: host runtime flow-ratio keys read by
+# overhang_annotations_consumed so overhang_flow_ratio stays live when the
+# overhang speed bands are off. No `default` (the host row owns it).
+[config.schema.set_other_flow_ratios]
+type = "bool"
+display = "Set Other Flow Ratios"
+group = "Quality"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.overhang_flow_ratio]
+type = "float"
+display = "Overhang Flow Ratio"
+group = "Quality"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
 # Region-split activation. Declaring `material` registers it in the
 # cross-manifest aggregate at plan-build time. `paint_only` is deliberately
 # absent (defaults to false): Arachne perimeters must run on unpainted layers

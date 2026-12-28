@@ -386,6 +386,79 @@ fn host_runtime_keys_match_constants() {
         }
     }
 
+    // Packet orca-feature-gaps_33: the seventeen flow-ratio / SAFC rows mirror
+    // their live HOST_RUNTIME_KEYS declarations (type, default, vector_scope).
+    for key in [
+        "print_flow_ratio",
+        "filament_flow_ratio",
+        "top_solid_infill_flow_ratio",
+        "bottom_solid_infill_flow_ratio",
+        "brim_flow_ratio",
+        "set_other_flow_ratios",
+        "outer_wall_flow_ratio",
+        "inner_wall_flow_ratio",
+        "overhang_flow_ratio",
+        "sparse_infill_flow_ratio",
+        "internal_solid_infill_flow_ratio",
+        "gap_fill_flow_ratio",
+        "support_flow_ratio",
+        "support_interface_flow_ratio",
+        "first_layer_flow_ratio",
+        "small_area_infill_flow_compensation",
+        "small_area_infill_flow_compensation_model",
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(row.field_type),
+            "host-keys.toml {key} type != HOST_RUNTIME_KEYS field_type"
+        );
+        let expected_default = row
+            .default
+            .unwrap_or_else(|| panic!("{key} must carry a canonical default"));
+        match (row.field_type, &doc["default"]) {
+            ("float", toml::Value::Float(value)) => assert_eq!(
+                *value,
+                expected_default
+                    .parse::<f64>()
+                    .expect("float default must parse"),
+                "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+            ),
+            ("bool", toml::Value::Boolean(value)) => assert_eq!(
+                value.to_string(),
+                expected_default,
+                "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+            ),
+            ("string", toml::Value::String(value)) => assert_eq!(
+                value, expected_default,
+                "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+            ),
+            (field_type, value) => panic!(
+                "host-keys.toml {key} default {value:?} has unexpected shape for {field_type}"
+            ),
+        }
+        let expected_scope = match row.vector_scope {
+            slicer_ir::VectorScope::None => None,
+            slicer_ir::VectorScope::Tool => Some("tool"),
+            slicer_ir::VectorScope::Extruder => Some("extruder"),
+        };
+        assert_eq!(
+            doc.get("vector_scope").and_then(toml::Value::as_str),
+            expected_scope,
+            "host-keys.toml {key} vector_scope != HOST_RUNTIME_KEYS vector_scope"
+        );
+        assert!(
+            !row.meta.omit_from_config_block,
+            "{key} must remain emitted in CONFIG_BLOCK"
+        );
+    }
+
     for key in ["pnp_disabled_modules", "pnp_claim_holders"] {
         let row = rows
             .iter()

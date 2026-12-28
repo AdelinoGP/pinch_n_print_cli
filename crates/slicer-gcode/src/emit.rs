@@ -2095,6 +2095,15 @@ impl DefaultGCodeEmitter {
         let mut filament_area = filament_area_for(0);
         let mut filament_area_tool = 0_u32;
 
+        // Extrusion flow-ratio configuration (`GCode::_extrude`):
+        // validated once per instance; malformed authored values fail closed.
+        let flow_ratios =
+            crate::flow_ratios::FlowRatioConfig::from_resolved_config(&self.resolved_config)
+                .map_err(GCodeEmitError::Config)?;
+        // Per-tool `filament_flow_ratio` cache, resolved lazily for the tools
+        // that actually extrude.
+        let mut tool_filament_flow_cache: BTreeMap<u32, f64> = BTreeMap::new();
+
         // Scratch buffers for the simplification pass, reused across this
         // instance's entities.
         let mut dp_keep_buf: Vec<bool> = Vec::new();
@@ -2421,6 +2430,9 @@ impl DefaultGCodeEmitter {
                 let entity_idx = entity_idx as u32;
                 let points = &entity.path.points;
                 let role = &entity.path.role;
+                // Producer-guaranteed footprint paths (ADR-0062/0063) bypass
+                // every flow-ratio multiplier and SAFC adjustment.
+                let flow_ratios_bypassed = entity.path.order_lock.is_some();
 
                 // `entity_id` must be unique within a layer: `LayerEntityIdGen`
                 // assigns monotonic ids in production, and the side-data
@@ -2533,18 +2545,60 @@ impl DefaultGCodeEmitter {
                         filament_area = filament_area_for(active_tool);
                         filament_area_tool = active_tool;
                     }
-                    let e_delta = if let Some(prev) = prev_point {
+                    let (distance, has_previous_point) = if let Some(prev) = prev_point {
                         // Calculate 3D distance
                         let dx = point.x - prev.x;
                         let dy = point.y - prev.y;
                         let dz = point.z - prev.z;
-                        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+                        ((dx * dx + dy * dy + dz * dz).sqrt(), true)
+                    } else {
+                        (0.0, false)
+                    };
+                    // Effective flow factor: the per-point `flow_factor`
+                    // multiplied by the canonical `GCode::_extrude` role ratio
+                    // chain (print × filament × role × first-layer) and the
+                    // SAFC segment compensation. Locked paths keep the
+                    // producer's `flow_factor` untouched.
+                    let effective_flow_factor = if flow_ratios_bypassed {
+                        point.flow_factor
+                    } else {
+                        let tool_filament_flow_ratio =
+                            match tool_filament_flow_cache.get(&active_tool) {
+                                Some(value) => *value,
+                                None => {
+                                    let value = flow_ratios
+                                        .filament_flow_ratio_for_tool(
+                                            self.tool_configs.get(&active_tool),
+                                        )
+                                        .map_err(GCodeEmitError::Config)?;
+                                    tool_filament_flow_cache.insert(active_tool, value);
+                                    value
+                                }
+                            };
+                        let effective = flow_ratios.effective_flow_factor(
+                            f64::from(point.flow_factor),
+                            role,
+                            tool_filament_flow_ratio,
+                            point.overhang_quartile.is_some(),
+                            layer.global_layer_index == 0,
+                            f64::from(distance),
+                        );
+                        if !effective.is_finite() {
+                            return Err(GCodeEmitError::Emit(format!(
+                                "effective flow factor for role {role:?} is not finite: {effective}"
+                            )));
+                        }
+                        effective as f32
+                    };
+                    let e_delta = if has_previous_point {
                         // Volumetric E: extruded volume (width × layer-height ×
                         // length) divided by the filament cross-section gives the
-                        // filament length to feed. `flow_factor` is a per-path
-                        // modulation (1.0 normally; e.g. ~0.1 for ironing).
+                        // filament length to feed. `effective_flow_factor` is the
+                        // per-path modulation (1.0 normally; e.g. ~0.1 for ironing)
+                        // combined with the flow-ratio and SAFC multipliers.
                         // OrcaSlicer: GCode.cpp `_extrude` → Flow::mm3_per_mm.
-                        distance * point.width * height_delta * point.flow_factor / filament_area
+                        distance * point.width * height_delta * effective_flow_factor
+                            / filament_area
                     } else {
                         0.0 // First point, no extrusion
                     };
@@ -2578,7 +2632,7 @@ impl DefaultGCodeEmitter {
                                     .unwrap_or(entity.path.speed_factor),
                                 point.width,
                                 height_delta,
-                                point.flow_factor,
+                                effective_flow_factor,
                             )?,
                         ),
                         role: role.clone(),

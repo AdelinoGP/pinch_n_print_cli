@@ -304,8 +304,8 @@ fn host_runtime_rows_are_exact() {
     // bed-temperature/plate rows + three packet-69 nozzle-hardness keys +
     // fifteen packet-27 machine-envelope / input-shaping / PLR rows +
     // three packet-73 top-surface-expansion rows + five packet-71 P42
-    // ooze-prevention/preheat rows = 107.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 107);
+    // ooze-prevention/preheat rows + seventeen packet-33 flow-ratio/SAFC keys = 124.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 124);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -617,6 +617,25 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "preheat_time",
             "preheat_steps",
             "idle_temperature",
+            // Packet orca-feature-gaps_33: extrusion flow ratios and
+            // small-area infill flow compensation.
+            "print_flow_ratio",
+            "filament_flow_ratio",
+            "top_solid_infill_flow_ratio",
+            "bottom_solid_infill_flow_ratio",
+            "brim_flow_ratio",
+            "set_other_flow_ratios",
+            "outer_wall_flow_ratio",
+            "inner_wall_flow_ratio",
+            "overhang_flow_ratio",
+            "sparse_infill_flow_ratio",
+            "internal_solid_infill_flow_ratio",
+            "gap_fill_flow_ratio",
+            "support_flow_ratio",
+            "support_interface_flow_ratio",
+            "first_layer_flow_ratio",
+            "small_area_infill_flow_compensation",
+            "small_area_infill_flow_compensation_model",
         ]
     );
 
@@ -811,6 +830,180 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
         required.denied_scopes,
         ["object", "layer_range", "modifier", "paint_semantic"].as_slice()
     );
+    // Packet orca-feature-gaps_33: the seventeen flow-ratio / SAFC rows
+    // appended after the nozzle-hardness trio.
+    let expected_flow_ratios = [
+        (
+            "print_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.01), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "filament_flow_ratio",
+            "float",
+            "filament",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::Tool,
+        ),
+        (
+            "top_solid_infill_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "bottom_solid_infill_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "brim_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "set_other_flow_ratios",
+            "bool",
+            "print",
+            "false",
+            (None, None),
+            VectorScope::None,
+        ),
+        (
+            "outer_wall_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "inner_wall_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "overhang_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "sparse_infill_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "internal_solid_infill_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "gap_fill_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "support_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "support_interface_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "first_layer_flow_ratio",
+            "float",
+            "print",
+            "1.0",
+            (Some(0.0), Some(2.0)),
+            VectorScope::None,
+        ),
+        (
+            "small_area_infill_flow_compensation",
+            "bool",
+            "print",
+            "false",
+            (None, None),
+            VectorScope::None,
+        ),
+        (
+            "small_area_infill_flow_compensation_model",
+            "string",
+            "print",
+            "0,0
+0.2,0.4444
+0.4,0.6145
+0.6,0.7059
+0.8,0.7619
+1.5,0.8571
+2,0.8889
+3,0.9231
+5,0.9520
+10,1",
+            (None, None),
+            VectorScope::None,
+        ),
+    ];
+    for (key, field_type, scope, default, (min, max), vector_scope) in expected_flow_ratios {
+        let row = HOST_RUNTIME_KEYS
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(row.key, key);
+        assert_eq!(row.field_type, field_type, "flow ratio {key} type");
+        assert_eq!(row.scope, scope, "flow ratio {key} scope");
+        assert_eq!(row.default, Some(default), "flow ratio {key} default");
+        assert_eq!(
+            (row.meta.min, row.meta.max),
+            (min, max),
+            "flow ratio {key} bounds"
+        );
+        assert_eq!(
+            row.vector_scope, vector_scope,
+            "flow ratio {key} vector scope"
+        );
+        assert!(!row.selector, "flow ratio {key} is not a selector");
+        assert!(
+            !row.meta.omit_from_config_block,
+            "flow ratio {key} emits in CONFIG_BLOCK"
+        );
+    }
+
     // Packet orca-feature-gaps_16: the support interface-fill holder key mirrors
     // packet 61's `support_base_fill_holder` field for field.
     let interface_holder = HOST_RUNTIME_KEYS

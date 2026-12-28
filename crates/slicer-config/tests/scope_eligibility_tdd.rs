@@ -106,6 +106,45 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "support_multi_bed_types",
     // Packet orca-feature-gaps_69: scalar nozzle hardness override.
     "nozzle_hrc",
+    // Packet 27: machine envelope, input shaping, and PLR.
+    "emit_machine_limits_to_gcode",
+    "enable_power_loss_recovery",
+    "input_shaping_emit",
+    "input_shaping_type",
+    "input_shaping_freq_x",
+    "input_shaping_freq_y",
+    "input_shaping_damp_x",
+    "input_shaping_damp_y",
+    "machine_max_acceleration_x",
+    "machine_max_acceleration_y",
+    "machine_max_acceleration_z",
+    "machine_max_acceleration_e",
+    "machine_max_junction_deviation",
+    "machine_min_extruding_rate",
+    "machine_min_travel_rate",
+    // Packet 71 (P42): multimaterial ooze prevention & preheat backtrace.
+    "ooze_prevention",
+    "standby_temperature_delta",
+    "preheat_time",
+    "preheat_steps",
+    // Packet orca-feature-gaps_33: flow ratios and small-area infill flow
+    // compensation.
+    "print_flow_ratio",
+    "top_solid_infill_flow_ratio",
+    "bottom_solid_infill_flow_ratio",
+    "brim_flow_ratio",
+    "set_other_flow_ratios",
+    "outer_wall_flow_ratio",
+    "inner_wall_flow_ratio",
+    "overhang_flow_ratio",
+    "sparse_infill_flow_ratio",
+    "internal_solid_infill_flow_ratio",
+    "gap_fill_flow_ratio",
+    "support_flow_ratio",
+    "support_interface_flow_ratio",
+    "first_layer_flow_ratio",
+    "small_area_infill_flow_compensation",
+    "small_area_infill_flow_compensation_model",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool
@@ -137,6 +176,10 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
     // Packet orca-feature-gaps_69: per-extruder type and per-tool HRC.
     "nozzle_type",
     "required_nozzle_HRC",
+    // Packet 71 (P42): per-filament absolute standby temperature.
+    "idle_temperature",
+    // Packet orca-feature-gaps_33: per-filament flow ratio (ADR-0075).
+    "filament_flow_ratio",
 ];
 
 /// Packet 11's host-published per-object key: canonical-model denied set

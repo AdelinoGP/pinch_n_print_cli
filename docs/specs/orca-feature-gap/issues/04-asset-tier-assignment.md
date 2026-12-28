@@ -299,7 +299,7 @@ findings (the one flagged row was a stale-asset artifact).
 | `filament_cost` | A | `slicer-gcode` statistics (`GCode::do_export` / `Extruder::filament_cost`; `GCodeProcessor` cost tags) — declared as a `string-list` host key but no consumer; the stats block (`filament_stats_comment_block`, `crates/slicer-gcode/src/m73.rs`) emits mm/cm³/g only and the cost total is deliberately omitted in packet `orca-feature-gaps_29_printer-timing-emitter`'s design note (its local clause (d)); **ticket 179** (direct); `vector_scope = none` (whole-list, packet 54's classification — the consumer indexes the list by tool) — **implemented 2026-11-30 (ticket 179)**: the block now emits `; filament cost = ` + `; total filament cost = ` at the canonical nested guard (DEV-209; the `!is_bbl_printers` totals family, `is_BBL_printer` gate, `GCodeProcessor` rewrite and wipe-tower share defer to [183](183-author-export-statistics-totals-family-and-stats-rewrite.md); numeric-list spelling to [184](184-typed-config-resolution-rejects-real-wire-spellings.md)) |
 | `filament_density` | A | declare in manifest (consumed in emit.rs); blocked on filament fog |
 | `filament_diameter` | A | declare in manifest (consumed in emit.rs); blocked on filament fog |
-| `filament_flow_ratio` | B | emitter (`GCode::_extrude`: `_mm3_per_mm *= filament_flow_ratio`, `e_per_mm /= filament_flow_ratio`; `Extruder::filament_flow_ratio`); zero tree occurrences; **ticket 174** (direct); `vector_scope = tool` |
+| `filament_flow_ratio` | B | emitter (`GCode::_extrude`: `_mm3_per_mm *= filament_flow_ratio`, `e_per_mm /= filament_flow_ratio`; `Extruder::filament_flow_ratio`); **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (`HOST_RUNTIME_KEYS`, `VectorScope::Tool`, per-tool `extensions` read in `DefaultGCodeEmitter`); `vector_scope = tool` |
 | `filament_ironing_flow` | B | top-surface-ironing (`Layer::make_ironing`: nil-able per-filament override of `ironing_flow`); zero tree occurrences; **ticket 178** (direct; needs packet 54's `for-tool` view and the module's tool-denied feedrate table relaxed); `vector_scope = tool` |
 | `filament_ironing_inset` | B | top-surface-ironing (same override of `ironing_inset`); zero tree occurrences; **ticket 178** — note the global `ironing_inset` is itself still only a padding row pending packet `orca-feature-gaps_18_top-surface-ironing-keys`, so the override is second-order until that lands; `vector_scope = tool` |
 | `filament_ironing_spacing` | B | top-surface-ironing (same override of `ironing_spacing`); zero tree occurrences; **ticket 178**; `vector_scope = tool` |
@@ -565,25 +565,25 @@ findings (the one flagged row was a stale-asset artifact).
 | `min_feature_size` | A | arachne-perimeters |
 
 ### Quality / Walls and surfaces
-| `bottom_solid_infill_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 287** by ticket 61 |
+| `bottom_solid_infill_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 287) |
 | `extruder` | B | — **P80 dissolved, folded into ticket 124** by ticket 87 (2026-09-10): canonical's `extruder` (coInt, 0 = inherit) assigns objects/volumes to tools and normalises onto the six `*_filament_id` selectors (`apply_to_print_region_config`, `PrintObject.cpp`, plus `normalize_fdm` / `auto_assign_extruders` / 3MF/Model bookkeeping); this port already resolves those six per entity at runtime (ticket 46) and carries per-object `extruder` metadata only as `ResolvedConfig.extensions` — a standalone packet would be declaration-only (rule 1); the per-object identity the assignment needs is 124's sequential-printing feature |
-| `first_layer_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 287** by ticket 61 |
-| `gap_fill_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 287** by ticket 61 |
-| `inner_wall_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 287** by ticket 61 |
-| `internal_solid_infill_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 287** by ticket 61 |
+| `first_layer_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 287) |
+| `gap_fill_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 287) |
+| `inner_wall_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 287) |
+| `internal_solid_infill_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 287) |
 | `is_infill_first` | B | — **returned to the queue, unimplemented** by ticket 61: per-region walls-vs-infill order (+ first-layer-always-walls exception) lives in runtime orchestration (`assemble_ordered_entities_with_support_identities`), not emission — the emitter preserves `ordered_entities` and must not reorder; wiring it in the emitter would be the wrong seam (ticket-27 hazard) |
 | `max_travel_detour_distance` | B | — **returned to the queue, unimplemented** by ticket 61: zero-disables detour cap over a perimeter-avoiding planner the port does not have (path-optimization emits direct inter-region travel; the emitter consumes precomputed travels) — a limit with no planner would be declaration-only (rule 1); missing feature: avoid-crossing-perimeters planner |
-| `outer_wall_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 287** by ticket 61 |
-| `overhang_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 287** by ticket 61 (overhang selection via point-level `overhang_quartile` marking, DEV-179(b) — the port has no `OverhangPerimeter` role) |
-| `print_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 288** by ticket 62 |
+| `outer_wall_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 287) |
+| `overhang_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 287) (overhang selection via point-level `overhang_quartile` marking; port has no `OverhangPerimeter` role) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** |
+| `print_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 288) |
 | `reduce_crossing_wall` | B | — **returned to the queue, unimplemented** by ticket 62: the enable for perimeter-avoiding travel (`AvoidCrossingPerimeters::travel_to` + `init_layer`, `GCode.cpp`) over a planner the port does not have (path-optimization emits direct inter-region travel; the emitter consumes precomputed travels — ticket-61's detour precedent); wiring the bool alone would be declaration-only (rule 1); missing feature: avoid-crossing-perimeters planner (shared with `max_travel_detour_distance`) |
-| `set_other_flow_ratios` | B | crates/slicer-gcode (emission flow scaling) — **adopted into packet 287** by ticket 61 (split-boundary adjustment: the gate arms P54's ratios, so the decision lives in one place — P55 sheds it 9→8 with a backward dep) |
-| `small_area_infill_flow_compensation` | B | crates/slicer-gcode (emission flow scaling) — **in packet 288** by ticket 62 |
-| `small_area_infill_flow_compensation_model` | B | crates/slicer-gcode (emission flow scaling) — **in packet 288** by ticket 62 |
-| `sparse_infill_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 288** by ticket 62 |
-| `support_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 288** by ticket 62 |
-| `support_interface_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 288** by ticket 62 |
-| `top_solid_infill_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **in packet 288** by ticket 62 |
+| `set_other_flow_ratios` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (adopted from 287/288; the gate arms the nine gated ratios) |
+| `small_area_infill_flow_compensation` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 288) |
+| `small_area_infill_flow_compensation_model` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 288) |
+| `sparse_infill_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 288) |
+| `support_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 288) |
+| `support_interface_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 288) |
+| `top_solid_infill_flow_ratio` | B | crates/slicer-gcode (emission flow scaling) — **implemented 2026-12-28 in packet `orca-feature-gaps_33`** (re-authored from 288) |
 
 ### Speed / Acceleration
 | `accel_to_decel_enable` | B | crates/slicer-gcode (per-entity accel selection + flavor M204/SET_VELOCITY_LIMIT) — **in packet 289** by ticket 63 |
