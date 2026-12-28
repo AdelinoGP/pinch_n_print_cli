@@ -450,6 +450,55 @@ impl DefaultGCodeEmitter {
         })
     }
 
+    /// Resolves a print-scoped boolean config key from the global
+    /// `resolved_config.extensions`, falling back to `default` when absent or
+    /// not a [`ConfigValue::Bool`].
+    fn tool_extension_bool(&self, key: &str, default: bool) -> bool {
+        match self.resolved_config.extensions.get(key) {
+            Some(ConfigValue::Bool(value)) => *value,
+            _ => default,
+        }
+    }
+
+    /// Resolves a print-scoped integer config key from the global
+    /// `resolved_config.extensions`, falling back to `default`.
+    fn global_extension_i64(&self, key: &str, default: i64) -> i64 {
+        match self.resolved_config.extensions.get(key) {
+            Some(ConfigValue::Int(value)) => *value,
+            _ => default,
+        }
+    }
+
+    /// Resolves a print-scoped floating-point config key from the global
+    /// `resolved_config.extensions`, accepting an integer spelling too and
+    /// falling back to `default`.
+    fn global_extension_f64(&self, key: &str, default: f64) -> f64 {
+        match self.resolved_config.extensions.get(key) {
+            Some(ConfigValue::Float(value)) => *value,
+            Some(ConfigValue::Int(value)) => *value as f64,
+            _ => default,
+        }
+    }
+
+    /// Resolved P42 ooze-prevention / preheat settings with canonical defaults.
+    fn ooze_settings(&self) -> crate::ooze::OozeSettings {
+        crate::ooze::OozeSettings {
+            enabled: self.tool_extension_bool("ooze_prevention", false),
+            standby_temperature_delta: self.global_extension_i64("standby_temperature_delta", -5),
+            preheat_time: self.global_extension_f64("preheat_time", 30.0),
+            preheat_steps: self.global_extension_i64("preheat_steps", 1),
+        }
+    }
+
+    /// Active nozzle temperature for `tool` (canonical `OozePrevention::_get_temp`).
+    fn active_nozzle_temp_for(&self, tool: u32, on_first_layer: bool) -> Option<i64> {
+        crate::ooze::active_nozzle_temp(
+            on_first_layer,
+            self.tool_extension_i64(tool, "nozzle_temperature"),
+            self.tool_extension_i64(tool, "nozzle_temperature_initial_layer"),
+        )
+    }
+
     /// Canonical bed-temperature selector (`GCode::get_highest_bed_temperature`
     /// and `GCode::get_bed_temperature`, `GCode.cpp`).
     ///
@@ -1363,8 +1412,16 @@ impl DefaultGCodeEmitter {
         if self.imex_plan.active {
             slicer_ir::imex::apply_imex_to_gcode(&mut gcode_ir, &self.imex_plan);
         }
-        let (estimate, elapsed) =
+        let (estimate, mut elapsed) =
             crate::estimator::estimate_print_with_elapsed(&gcode_ir, &limits, &tool_diameters);
+        crate::ooze::inject_ooze_preheat(
+            &mut gcode_ir.commands,
+            &mut elapsed,
+            &self.ooze_settings(),
+            self.tool_configs.len().max(1),
+            self.flavor,
+            |tool, on_first| self.active_nozzle_temp_for(tool, on_first),
+        );
         if !self.resolved_config.disable_m73 {
             crate::m73::inject_m73(&mut gcode_ir, &elapsed);
         }
@@ -1481,6 +1538,19 @@ impl DefaultGCodeEmitter {
             // (`203-by-object-m624-skip-flush-mask`) (`enable_prime_tower` is
             // forced off for by-object prints, so `emit_instance`'s pre-`T<n>`
             // retract synthesis is inactive too).
+            let ooze = self.ooze_settings();
+            if ooze.enabled {
+                if let Some(pre_cmd) = crate::ooze::pre_toolchange_command(
+                    self.flavor,
+                    state.current_tool,
+                    self.tool_extension_i64(state.current_tool, "idle_temperature")
+                        .unwrap_or(0),
+                    ooze.standby_temperature_delta,
+                    self.active_nozzle_temp_for(state.current_tool, true),
+                ) {
+                    commands.push(pre_cmd);
+                }
+            }
             commands.push(GCodeCommand::ToolChange {
                 // No entity anchors a boundary change.
                 after_entity_index: u32::MAX,
@@ -1490,6 +1560,17 @@ impl DefaultGCodeEmitter {
             state.current_tool = next_first_tool;
             if let Some(pa_cmd) = self.pressure_advance_command_for_tool(next_first_tool) {
                 commands.push(pa_cmd);
+            }
+            if ooze.enabled {
+                if let Some(post_cmd) = crate::ooze::post_toolchange_command(
+                    next_first_tool,
+                    self.tool_extension_i64(next_first_tool, "idle_temperature")
+                        .unwrap_or(0),
+                    ooze.standby_temperature_delta,
+                    self.active_nozzle_temp_for(next_first_tool, true),
+                ) {
+                    commands.push(post_cmd);
+                }
             }
         }
 
@@ -1615,6 +1696,7 @@ impl DefaultGCodeEmitter {
         // `GCode::_do_export`'s `m_second_layer_things_done = false` for every
         // object instance.
         let mut second_layer_things_done = false;
+        let ooze = self.ooze_settings();
 
         // Walk layers in order (already Z-sorted by LayerFinalization)
         for layer in rows {
@@ -1679,6 +1761,12 @@ impl DefaultGCodeEmitter {
             // state differs (de-dupe by equality).
             if summary.emitted_rows == 2 && !second_layer_things_done {
                 for &tool in &used_tools {
+                    // Canonical `GCode::process_layer` skips non-current
+                    // extruders in the 1st-to-2nd-layer transition when ooze
+                    // prevention is enabled.
+                    if ooze.enabled && tool != state.current_tool {
+                        continue;
+                    }
                     if let (Some(temp), Some(init_temp)) = (
                         self.tool_extension_i64(tool, "nozzle_temperature"),
                         self.tool_extension_i64(tool, "nozzle_temperature_initial_layer"),
@@ -1727,6 +1815,7 @@ impl DefaultGCodeEmitter {
                     // in `layer.tool_changes`; the layer-boundary one here is
                     // emitted via a separate path). See packet 58 tool-rotation
                     // scheduling contract follow-up (i).
+                    let on_first_layer = summary.emitted_rows == 1;
                     if self.resolved_config.enable_prime_tower {
                         commands.push(GCodeCommand::Retract {
                             // Retract the outgoing tool's filament (per-tool override).
@@ -1734,6 +1823,18 @@ impl DefaultGCodeEmitter {
                             speed: 2400.0,
                             mode: slicer_ir::RetractMode::Gcode,
                         });
+                    }
+                    if ooze.enabled {
+                        if let Some(pre_cmd) = crate::ooze::pre_toolchange_command(
+                            self.flavor,
+                            state.current_tool,
+                            self.tool_extension_i64(state.current_tool, "idle_temperature")
+                                .unwrap_or(0),
+                            ooze.standby_temperature_delta,
+                            self.active_nozzle_temp_for(state.current_tool, on_first_layer),
+                        ) {
+                            commands.push(pre_cmd);
+                        }
                     }
                     commands.push(GCodeCommand::ToolChange {
                         after_entity_index: u32::MAX,
@@ -1743,6 +1844,17 @@ impl DefaultGCodeEmitter {
                     state.current_tool = required_tool;
                     if let Some(pa_cmd) = self.pressure_advance_command_for_tool(required_tool) {
                         commands.push(pa_cmd);
+                    }
+                    if ooze.enabled {
+                        if let Some(post_cmd) = crate::ooze::post_toolchange_command(
+                            required_tool,
+                            self.tool_extension_i64(required_tool, "idle_temperature")
+                                .unwrap_or(0),
+                            ooze.standby_temperature_delta,
+                            self.active_nozzle_temp_for(required_tool, on_first_layer),
+                        ) {
+                            commands.push(post_cmd);
+                        }
                     }
                 }
             }
@@ -2123,6 +2235,19 @@ impl DefaultGCodeEmitter {
                         });
                     }
 
+                    let on_first_layer = summary.emitted_rows == 1;
+                    if ooze.enabled {
+                        if let Some(pre_cmd) = crate::ooze::pre_toolchange_command(
+                            self.flavor,
+                            tc.from_tool,
+                            self.tool_extension_i64(tc.from_tool, "idle_temperature")
+                                .unwrap_or(0),
+                            ooze.standby_temperature_delta,
+                            self.active_nozzle_temp_for(tc.from_tool, on_first_layer),
+                        ) {
+                            commands.push(pre_cmd);
+                        }
+                    }
                     commands.push(GCodeCommand::ToolChange {
                         after_entity_index: tc.after_entity_index,
                         from: tc.from_tool,
@@ -2131,6 +2256,17 @@ impl DefaultGCodeEmitter {
                     state.current_tool = tc.to_tool;
                     if let Some(pa_cmd) = self.pressure_advance_command_for_tool(tc.to_tool) {
                         commands.push(pa_cmd);
+                    }
+                    if ooze.enabled {
+                        if let Some(post_cmd) = crate::ooze::post_toolchange_command(
+                            tc.to_tool,
+                            self.tool_extension_i64(tc.to_tool, "idle_temperature")
+                                .unwrap_or(0),
+                            ooze.standby_temperature_delta,
+                            self.active_nozzle_temp_for(tc.to_tool, on_first_layer),
+                        ) {
+                            commands.push(post_cmd);
+                        }
                     }
                     // A tool change starts a new per-color extrusion fragment:
                     // force the next entity to re-emit its `;TYPE:` label even

@@ -300,8 +300,9 @@ fn host_runtime_rows_are_exact() {
     // Base 50 (after deduplicating `support_type` into typed ResolvedConfig) +
     // five packet-57 sequential-print keys + two ADR-0075 rows + three ADR-0076
     // holder rows + two packet-11 alignment rows + two ticket-05 lifecycle rows
-    // + fifteen packet-70 bed-temperature/plate rows = 79.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 79);
+    // + fifteen packet-70 bed-temperature/plate rows + five packet-71 P42
+    // ooze-prevention/preheat rows = 84.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 84);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -579,6 +580,13 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "textured_cool_plate_temp_initial_layer",
             "supertack_plate_temp",
             "supertack_plate_temp_initial_layer",
+            // P42 (packet orca-feature-gaps_71): multimaterial ooze prevention
+            // and the advance-preheat backtrace.
+            "ooze_prevention",
+            "standby_temperature_delta",
+            "preheat_time",
+            "preheat_steps",
+            "idle_temperature",
         ]
     );
 

@@ -1036,6 +1036,60 @@ fn p38_p78_bed_temp_bounds() {
     }
 }
 
+/// AC-N1 (packet `orca-feature-gaps_71`, P42): the five ooze-prevention /
+/// preheat host keys enforce their canonical `PrintConfig.cpp`
+/// `init_fff_params` bounds (`max_temp = 1500`, `preheat_time` [0, 120],
+/// `preheat_steps` [1, 10]) and `ooze_prevention` is denied at `Tool` scope.
+#[test]
+fn p42_ooze_prevention_bounds() {
+    let bounds = ConfigBoundsIndex::empty();
+    for (key, value, expected) in [
+        ("preheat_steps", ConfigValue::Int(0), 0.0),
+        ("preheat_steps", ConfigValue::Int(11), 11.0),
+        ("preheat_time", ConfigValue::Float(-1.0), -1.0),
+        ("preheat_time", ConfigValue::Float(121.0), 121.0),
+        (
+            "standby_temperature_delta",
+            ConfigValue::Int(-1501),
+            -1501.0,
+        ),
+        ("idle_temperature", ConfigValue::Int(1501), 1501.0),
+    ] {
+        let mut source = HashMap::new();
+        source.insert(key.to_string(), value);
+        let error = resolve_global_config(&source, &bounds)
+            .expect_err("out-of-range ooze-prevention value must reject");
+        assert_out_of_range(error, key, expected, None);
+    }
+
+    let scoped = HashMap::from([(
+        "tool_config:0:ooze_prevention".to_string(),
+        ConfigValue::Bool(true),
+    )]);
+    let scoped = ingest_resolution_config(&scoped, &bounds)
+        .expect("a declared per-tool statement must ingest");
+    let error = resolve_scope_stack(
+        bounds.registry(),
+        &scoped,
+        &ResolutionTarget {
+            tool_index: Some(0),
+            ..ResolutionTarget::default()
+        },
+        &ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        },
+    )
+    .expect_err("ooze_prevention is whole-print-only and must be denied at tool scope");
+    assert_eq!(
+        error,
+        ResolutionError::ScopeDenied {
+            key: "ooze_prevention".to_owned(),
+            scope: slicer_config::ConfigScope::Tool(0),
+        }
+    );
+}
+
 #[test]
 fn config_schema_type_disagreement_is_a_typed_error() {
     // Two modules declaring the same key with different field_types.

@@ -11,6 +11,7 @@ pub mod emit;
 pub mod error;
 pub mod estimator;
 pub mod m73;
+pub mod ooze;
 pub mod roles;
 pub mod serialize;
 pub mod thumbnail;
