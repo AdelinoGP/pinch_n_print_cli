@@ -1,5 +1,6 @@
 //! Frozen preparation identity and owner-private transport failures.
 
+#[cfg(feature = "wasmtime")]
 use crate::host::HostExecutionContext;
 use slicer_ir::{ModuleId, StageId};
 pub use slicer_schema::preparation::PreparationInputError;
@@ -9,14 +10,18 @@ use slicer_schema::preparation::{
 };
 use slicer_sdk::error::ModuleError;
 use std::{fmt, sync::Arc};
+#[cfg(feature = "wasmtime")]
 use wasmtime::component::Component;
+#[cfg(feature = "wasmtime")]
 use wasmtime::{Engine, Store};
 
+#[cfg(feature = "wasmtime")]
 #[path = "preparation_bindings.rs"]
 // The fixture-only re-exports make undocumented bindgen-generated members reachable.
 // Keep this allowance on generated bindings, never on the authored public facade.
 #[cfg_attr(feature = "preparation-test-fixtures", allow(missing_docs))]
 mod preparation_bindings;
+#[cfg(feature = "wasmtime")]
 #[path = "preparation_host.rs"]
 mod preparation_host;
 #[path = "preparation_input.rs"]
@@ -28,27 +33,32 @@ pub(crate) mod preparation_projection;
 pub use preparation_projection::{
     CommittedPreparationProjection, PreparationDiagnosticAccounting, PreparationProjectionRequest,
 };
+#[cfg(feature = "wasmtime")]
 #[path = "preparation_wasm.rs"]
 mod preparation_wasm;
 /// Real WIT plan lookup handler, exposed only for transport contract fixtures.
-#[cfg(feature = "preparation-test-fixtures")]
+#[cfg(all(feature = "wasmtime", feature = "preparation-test-fixtures"))]
 pub use preparation_bindings::perimeters::slicer::layer_preparation::plan_access::Host as WitPlanAccess;
 /// Real WIT piece read and plan open handlers, plus their exact transport error.
-#[cfg(feature = "preparation-test-fixtures")]
+#[cfg(all(feature = "wasmtime", feature = "preparation-test-fixtures"))]
 pub use preparation_bindings::perimeters::slicer::layer_preparation::preparation_types::{
     HostPreparedPiece as WitPreparedPiece, HostPreparedPlanView as WitPreparedPlanView,
     PreparationError as WitPreparationError,
 };
+#[cfg(feature = "wasmtime")]
 pub use preparation_host::PreparedHostState;
+#[cfg(feature = "wasmtime")]
 pub use preparation_host::{PreparationOutputData, PreparedPieceData, PreparedPlanViewData};
 pub use preparation_input::{CommittedPreparationInputs, PreparationSelectionContext};
 pub use preparation_native::{freeze_native, NativePreparationArtifact, PreparationInputData};
 
 // The ordinary-dispatch stub registers these two interfaces on
 // `Linker<HostExecutionContext>` and implements their host traits there.
+#[cfg(feature = "wasmtime")]
 pub(crate) use preparation_bindings::perimeters::slicer::layer_preparation::{
     plan_access, preparation_types,
 };
+#[cfg(feature = "wasmtime")]
 pub(crate) use preparation_host::PreparationProjectionOutputData;
 
 pub use crate::preparation_store::{
@@ -134,11 +144,13 @@ pub struct FrozenPreparationBinding {
     declaration: Option<PreparationDeclaration>,
     native: Option<slicer_sdk::native::NativePreparedStageEntry>,
     native_plain: Option<slicer_sdk::native::NativeStageEntry>,
+    #[cfg(feature = "wasmtime")]
     wasm: Option<preparation_wasm::FrozenWasmArtifact>,
 }
 
 impl FrozenPreparationBinding {
     /// Invoke a frozen WASM component in a fresh owner-bound store.
+    #[cfg(feature = "wasmtime")]
     pub fn with_wasm_plan<R>(
         &self,
         owner: &PreparationOwner,
@@ -192,11 +204,29 @@ pub(crate) fn test_binding() -> FrozenPreparationBinding {
         )),
         native: None,
         native_plain: None,
+        #[cfg(feature = "wasmtime")]
         wasm: None,
     }
 }
 
+/// Reject an external preparation artifact in an integrated-only build.
+#[cfg(not(feature = "wasmtime"))]
+pub fn freeze_wasm(
+    module_id: ModuleId,
+    _declaration: Option<PreparationDeclaration>,
+    _engine: crate::instance::WasmEngine,
+    _component: crate::instance::WasmComponent,
+    _stage_id: StageId,
+) -> Result<FrozenPreparationBinding, PreparationFailure> {
+    Err(PreparationFailure::Trap {
+        detail: format!(
+            "external preparation module '{module_id}' requires the native `wasmtime` feature"
+        ),
+    })
+}
+
 /// Freeze one WASM artifact after typed validation of its declared preparation capability.
+#[cfg(feature = "wasmtime")]
 pub fn freeze_wasm(
     module_id: ModuleId,
     declaration: Option<PreparationDeclaration>,
@@ -238,6 +268,7 @@ pub fn freeze_wasm(
         declaration,
         native: None,
         native_plain: None,
+        #[cfg(feature = "wasmtime")]
         wasm: Some(preparation_wasm::FrozenWasmArtifact {
             engine,
             component,

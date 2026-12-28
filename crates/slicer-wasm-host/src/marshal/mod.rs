@@ -1,7 +1,6 @@
 pub mod accumulators;
 pub mod in_;
 pub mod leaf;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 /// Origin tracking for WIT output buckets — [`OriginId`], [`OriginBucket`], and [`MarshalError`].
 pub mod origin;
@@ -182,7 +181,6 @@ pub fn perimeter_source_projection_is_identity(slice: &slicer_ir::SliceIR) -> bo
 
 /// Convert a native SDK support builder through the same host-side join used
 /// for renderer output, preserving origin-based plan identity.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn convert_native_support_output_with_plan(
     builder: &slicer_sdk::builders::SupportOutputBuilder,
     layer_index: u32,

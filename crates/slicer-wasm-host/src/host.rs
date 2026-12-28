@@ -6,11 +6,15 @@
 //!   output collectors, and a `ResourceTable` for host resource handle management
 //! - Trait implementations bridging the generated WIT interface to real host data
 
+#![cfg_attr(not(feature = "wasmtime"), allow(missing_docs))]
+
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+#[cfg(feature = "wasmtime")]
+use web_time::Instant;
 
 use slicer_ir::MeshIR;
+#[cfg(feature = "wasmtime")]
 use wasmtime::component::{Resource, ResourceTable};
 
 // ── Resource backing data structs ───────────────────────────────────────
@@ -466,6 +470,7 @@ pub struct SupportQueryViewData {
 
 #[allow(missing_docs)]
 pub mod layer_perimeters {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:layer-perimeters/perimeters-module",
@@ -498,11 +503,33 @@ pub mod layer_perimeters {
             "slicer:ir-handles/ir-handles@1.0.0.paint-region-layer-view": super::PaintRegionLayerData,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:layer-perimeters/perimeters-module",
+        // Canonical definer: this mod is the type-identity root for the
+        // shared dep interfaces AND the concrete resource backing structs
+        // (ADR-0002 / packet 75). The five dep-interface aliases cannot
+        // be expressed inside this mod (bindgen rejects self-references)
+        // — every other stage world aliases this mod's generated types
+        // via its own `with:` block. All 10 concrete resource
+        // backing-struct bindings are listed here so the host's
+        // `impl HostX for HostExecutionContext` block matches the
+        // bindgen-generated trait signatures. The `interfaces not
+        // referenced in target world` notice bindgen emits for the
+        // resource keys this world does not consume is expected —
+        // the resource types are still generated and aliased into the
+        // other stage worlds via the shared `slicer:ir-handles/ir-handles`
+        // and `slicer:config/config-types` interfaces.
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::PerimetersModule as LayerModule;
 }
 
 #[allow(missing_docs)]
 pub mod layer_perimeters_postprocess {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:layer-perimeters-postprocess/perimeters-postprocess-module",
@@ -518,11 +545,27 @@ pub mod layer_perimeters_postprocess {
             "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:layer-perimeters-postprocess/perimeters-postprocess-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::PerimetersPostprocessModule as LayerModule;
 }
 
 #[allow(missing_docs)]
 pub mod layer_infill {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:layer-infill/infill-module",
@@ -544,11 +587,31 @@ pub mod layer_infill {
                 super::SupportQueryViewData,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:layer-infill/infill-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            // Specialist query-view resources imported by this world; the
+            // record types (`support-plan-entry-view` etc.) are generated
+            // locally per world, only the resource backing structs are
+            // shared (packet layer-module-preparation_01, W7a).
+        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::InfillModule as LayerModule;
 }
 
 #[allow(missing_docs)]
 pub mod layer_infill_postprocess {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:layer-infill-postprocess/infill-postprocess-module",
@@ -564,11 +627,27 @@ pub mod layer_infill_postprocess {
             "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:layer-infill-postprocess/infill-postprocess-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::InfillPostprocessModule as LayerModule;
 }
 
 #[allow(missing_docs)]
 pub mod layer_support {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:layer-support/support-module",
@@ -588,11 +667,29 @@ pub mod layer_support {
                 super::SupportQueryViewData,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:layer-support/support-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            // Specialist support-query resource imported by this world
+            // (packet layer-module-preparation_01, W7a).
+        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::SupportModule as LayerModule;
 }
 
 #[allow(missing_docs)]
 pub mod layer_anchored_events {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:layer-anchored-events/anchored-events-module",
@@ -608,11 +705,27 @@ pub mod layer_anchored_events {
             "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:layer-anchored-events/anchored-events-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::AnchoredEventsModule as LayerModule;
 }
 
 #[allow(missing_docs)]
 pub mod layer_support_postprocess {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:layer-support-postprocess/support-postprocess-module",
@@ -630,11 +743,26 @@ pub mod layer_support_postprocess {
                 super::SupportQueryViewData,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:layer-support-postprocess/support-postprocess-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::SupportPostprocessModule as LayerModule;
 }
 
 #[allow(missing_docs)]
 pub mod layer_path_optimization {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:layer-path-optimization/path-optimization-module",
@@ -650,11 +778,27 @@ pub mod layer_path_optimization {
             "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:layer-path-optimization/path-optimization-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::PathOptimizationModule as LayerModule;
 }
 
 #[allow(missing_docs)]
 pub mod prepass_mesh_analysis {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:prepass-mesh-analysis/mesh-analysis-module",
@@ -670,15 +814,36 @@ pub mod prepass_mesh_analysis {
             "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:prepass-mesh-analysis/mesh-analysis-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::slicer::prepass_mesh_analysis::mesh_analysis_types::{
         FacetAnnotation, FacetClass, HostMeshAnalysisOutput, MeshAnalysisOutput,
         SurfaceGroupProposal,
     };
+    #[cfg(not(feature = "wasmtime"))]
+    pub use self::slicer::prepass_mesh_analysis::mesh_analysis_types::{
+        FacetAnnotation, FacetClass, MeshAnalysisOutput, SurfaceGroupProposal,
+    };
+    #[cfg(feature = "wasmtime")]
     pub use self::MeshAnalysisModule as PrepassModule;
 }
 
 #[allow(missing_docs)]
 pub mod prepass_layer_planning {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:prepass-layer-planning/layer-planning-module",
@@ -694,14 +859,35 @@ pub mod prepass_layer_planning {
             "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:prepass-layer-planning/layer-planning-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::slicer::prepass_layer_planning::layer_planning_types::{
         HostLayerPlanOutput, LayerPlanOutput, LayerProposal,
     };
+    #[cfg(not(feature = "wasmtime"))]
+    pub use self::slicer::prepass_layer_planning::layer_planning_types::{
+        LayerPlanOutput, LayerProposal,
+    };
+    #[cfg(feature = "wasmtime")]
     pub use self::LayerPlanningModule as PrepassModule;
 }
 
 #[allow(missing_docs)]
 pub mod prepass_seam_planning {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:prepass-seam-planning/seam-planning-module",
@@ -717,13 +903,33 @@ pub mod prepass_seam_planning {
             "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:prepass-seam-planning/seam-planning-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::slicer::prepass_seam_planning::seam_planning_types::{
         HostSeamPlanningOutput, HostSeamPlanningView, SeamPlanEntry, SeamPlanningOutput,
         SeamPlanningRegionInput, SeamPlanningView,
     };
+    #[cfg(not(feature = "wasmtime"))]
+    pub use self::slicer::prepass_seam_planning::seam_planning_types::{
+        SeamPlanEntry, SeamPlanningOutput, SeamPlanningRegionInput, SeamPlanningView,
+    };
     pub use self::slicer::prepass_types::prepass_types::{
         MeshObjectView, PaintLayerView, PaintStrokeView, PaintValueView,
     };
+    #[cfg(feature = "wasmtime")]
     pub use self::SeamPlanningModule as PrepassModule;
 }
 
@@ -731,6 +937,7 @@ pub mod prepass_seam_planning {
 /// (packet 60, D6): both stage ids instantiate this one binding.
 #[allow(missing_docs)]
 pub mod prepass_slice_postprocess {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:prepass-slice-postprocess/slice-postprocess-module",
@@ -747,15 +954,37 @@ pub mod prepass_slice_postprocess {
             "slicer:prepass-types/prepass-types": super::prepass_seam_planning::slicer::prepass_types::prepass_types,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:prepass-slice-postprocess/slice-postprocess-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:prepass-types/prepass-types": super::prepass_seam_planning::slicer::prepass_types::prepass_types,
+        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::slicer::prepass_slice_postprocess::slice_postprocess_types::{
         HostSlicePostprocessOutput, HostSlicePostprocessView, PathZUpdate, RegionKey,
         SlicePostprocessOutput, SlicePostprocessView, SliceRegion,
     };
+    #[cfg(not(feature = "wasmtime"))]
+    pub use self::slicer::prepass_slice_postprocess::slice_postprocess_types::{
+        PathZUpdate, RegionKey, SlicePostprocessOutput, SlicePostprocessView, SliceRegion,
+    };
+    #[cfg(feature = "wasmtime")]
     pub use self::SlicePostprocessModule as PrepassModule;
 }
 
 #[allow(missing_docs)]
 pub mod prepass_support_geometry {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:prepass-support-geometry/support-geometry-module",
@@ -772,18 +1001,44 @@ pub mod prepass_support_geometry {
             "slicer:prepass-types/prepass-types": super::prepass_seam_planning::slicer::prepass_types::prepass_types,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:prepass-support-geometry/support-geometry-module",
+        with: {
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+            "slicer:prepass-types/prepass-types": super::prepass_seam_planning::slicer::prepass_types::prepass_types,
+        },
+        generate_all,
+    });
+    #[cfg(feature = "wasmtime")]
     pub use self::slicer::prepass_support_geometry::support_geometry_types::{
         Diagnostic, HostSupportGeometryOutput, RaftPlan, RegionSegmentationView,
         RegionSegmentationViewEntry, SeverityLevel, SupportGeometryOutput, SupportGeometryView,
         SupportGeometryViewEntry, SupportPlanEntry,
     };
+    #[cfg(not(feature = "wasmtime"))]
+    pub use self::slicer::prepass_support_geometry::support_geometry_types::{
+        Diagnostic, RaftPlan, RegionSegmentationView, RegionSegmentationViewEntry, SeverityLevel,
+        SupportGeometryOutput, SupportGeometryView, SupportGeometryViewEntry, SupportPlanEntry,
+    };
+    #[cfg(feature = "wasmtime")]
     pub use self::SupportGeometryModule as PrepassModule;
 }
 
 // Re-export commonly used generated types for convenience.
+#[cfg(feature = "wasmtime")]
 pub use layer_anchored_events::LayerModule as LayerAnchoredEventsModule;
+#[cfg(feature = "wasmtime")]
 pub use layer_infill::LayerModule as LayerInfillModule;
+#[cfg(feature = "wasmtime")]
 pub use layer_infill_postprocess::LayerModule as LayerInfillPostprocessModule;
+#[cfg(feature = "wasmtime")]
 pub use layer_path_optimization::LayerModule as LayerPathOptimizationModule;
 pub use layer_perimeters::exports::slicer::layer_perimeters::perimeters::ModuleError;
 pub use layer_perimeters::slicer::config::config_types::ConfigValue;
@@ -797,25 +1052,42 @@ pub use layer_perimeters::slicer::ir_handles::ir_handles::MaterialBoundarySegmen
 /// `RetractMode` end-to-end across the guest→host boundary.
 pub use layer_perimeters::slicer::ir_handles::ir_handles::RetractMode as WitRetractMode;
 pub use layer_perimeters::slicer::ir_handles::ir_handles::WallBoundaryType as WitWallBoundaryType;
+#[cfg(feature = "wasmtime")]
 pub use layer_perimeters::slicer::ir_handles::ir_handles::{
     GcodeMoveCmd, HostPerimeterOutputBuilder, PaintSemantic, PaintValue, PriorInfillRegion,
     PriorSupportEntry, RegionKey, SeamCandidate, SeamPosition, SegmentAnnotationsEntry,
     SegmentAnnotationsPolygon, SemanticRegion, SupportRole as WitSupportRole, WallFeatureFlag,
     WallLoopType, WallLoopView,
 };
+#[cfg(not(feature = "wasmtime"))]
+pub use layer_perimeters::slicer::ir_handles::ir_handles::{
+    GcodeMoveCmd, PaintSemantic, PaintValue, PriorInfillRegion, PriorSupportEntry, RegionKey,
+    SeamCandidate, SeamPosition, SegmentAnnotationsEntry, SegmentAnnotationsPolygon,
+    SemanticRegion, SupportRole as WitSupportRole, WallFeatureFlag, WallLoopType, WallLoopView,
+};
 pub use layer_perimeters::slicer::types::geometry::{
     BoundingBox3, ExPolygon, ExtrusionPath3d, ExtrusionRole, Point2, Point3, Point3WithWidth,
     Polygon,
 };
+#[cfg(feature = "wasmtime")]
 pub use layer_perimeters::LayerModule;
+#[cfg(feature = "wasmtime")]
 pub use layer_perimeters::LayerModule as LayerPerimetersModule;
+#[cfg(feature = "wasmtime")]
 pub use layer_perimeters_postprocess::LayerModule as LayerPerimetersPostprocessModule;
+#[cfg(feature = "wasmtime")]
 pub use layer_support::LayerModule as LayerSupportModule;
+#[cfg(feature = "wasmtime")]
 pub use layer_support_postprocess::LayerModule as LayerSupportPostprocessModule;
+#[cfg(feature = "wasmtime")]
 pub use prepass_layer_planning::PrepassModule as PrepassLayerPlanningModule;
+#[cfg(feature = "wasmtime")]
 pub use prepass_mesh_analysis::PrepassModule as PrepassMeshAnalysisModule;
+#[cfg(feature = "wasmtime")]
 pub use prepass_seam_planning::PrepassModule as PrepassSeamPlanningModule;
+#[cfg(feature = "wasmtime")]
 pub use prepass_slice_postprocess::PrepassModule as PrepassSlicePostprocessModule;
+#[cfg(feature = "wasmtime")]
 pub use prepass_support_geometry::PrepassModule as PrepassSupportGeometryModule;
 
 // Keep the shared converter paths available until the per-stage dispatch
@@ -832,25 +1104,57 @@ pub use layer_perimeters as layer;
 pub mod prepass {
     pub use super::layer_perimeters::slicer::ir_handles::ir_handles::PaintValue;
     pub use super::layer_perimeters::slicer::types::geometry::Point3;
+#[cfg(feature = "wasmtime")]
     pub use super::prepass_layer_planning::{
         HostLayerPlanOutput, LayerPlanOutput, LayerPlanningModule, LayerProposal,
     };
+#[cfg(not(feature = "wasmtime"))]
+    pub use super::prepass_layer_planning::{
+        LayerPlanOutput,
+        LayerProposal,
+    };
     pub use super::layer_perimeters::slicer::types::geometry::SeamPoint3WithWidth;
     pub use super::prepass_layer_planning::slicer::prepass_layer_planning::layer_planning_types::RegionLayerProposal;
+#[cfg(feature = "wasmtime")]
     pub use super::prepass_mesh_analysis::{
         FacetAnnotation, FacetClass, HostMeshAnalysisOutput, MeshAnalysisModule, MeshAnalysisOutput,
         SurfaceGroupProposal,
     };
+#[cfg(not(feature = "wasmtime"))]
+    pub use super::prepass_mesh_analysis::{
+        FacetAnnotation,
+        FacetClass,
+        MeshAnalysisOutput,
+        SurfaceGroupProposal,
+    };
+#[cfg(feature = "wasmtime")]
     pub use super::prepass_seam_planning::{
         HostSeamPlanningOutput, HostSeamPlanningView, MeshObjectView, PaintLayerView,
         PaintStrokeView, PaintValueView, SeamPlanEntry, SeamPlanningModule, SeamPlanningOutput,
         SeamPlanningRegionInput, SeamPlanningView,
     };
+#[cfg(not(feature = "wasmtime"))]
+    pub use super::prepass_seam_planning::{
+        MeshObjectView,
+        PaintLayerView,
+        PaintStrokeView,
+        PaintValueView,
+        SeamPlanEntry,
+        SeamPlanningOutput,
+        SeamPlanningRegionInput,
+        SeamPlanningView,
+    };
     pub use super::prepass_seam_planning::slicer::prepass_seam_planning::seam_planning_types::{
         ScoredSeamCandidate, SeamReason,
     };
+#[cfg(feature = "wasmtime")]
     pub use super::prepass_support_geometry::{
         HostSupportGeometryOutput, SupportGeometryModule, SupportGeometryOutput, SupportPlanEntry,
+    };
+#[cfg(not(feature = "wasmtime"))]
+    pub use super::prepass_support_geometry::{
+        SupportGeometryOutput,
+        SupportPlanEntry,
     };
     pub use super::prepass_support_geometry::slicer::prepass_support_geometry::support_geometry_types::{
         RaftPlan, RegionSegmentationView, RegionSegmentationViewEntry, SupportGeometryView,
@@ -1133,6 +1437,7 @@ pub struct FinalizationOutputBuilderData {
 
 #[allow(missing_docs)]
 pub mod finalization_layer {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:finalization-layer-finalization/layer-finalization-module",
@@ -1152,8 +1457,27 @@ pub mod finalization_layer {
             "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:finalization-layer-finalization/layer-finalization-module",
+        with: {
+            // Reuse the layer world's geometry + config types (packet 75, Phase 3 / ADR-0002).
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            // See the identical note in the `prepass` bindgen! block above:
+            // `host-services#generate-arachne-walls` (packet 112, Step 9A)
+            // transitively pulls in `slicer:ir-handles/ir-handles`.
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+        },
+        generate_all,
+    });
 }
 
+#[cfg(feature = "wasmtime")]
 pub use finalization_layer::LayerFinalizationModule;
 
 // Per-stage world (packet 163): `layer-finalization-types` is now an
@@ -1183,17 +1507,38 @@ pub use finalization_layer::LayerFinalizationModule;
 /// would trigger `E0252` — keeping them inside `finalization_types`
 /// keeps the two `RegionKey`s in disjoint namespaces.
 pub mod finalization_types {
+    #[cfg(feature = "wasmtime")]
     pub use super::finalization_layer::slicer::finalization_layer_finalization::layer_finalization_types::{
         AnnotationKind, AnnotationView, EntityMutation, EntitySpeedProfileView,
         FinalizationOutputBuilder, HostFinalizationOutputBuilder, HostLayerCollectionView,
         LayerCollectionView, PaintValue, PrintEntityView, RegionKey, RetractModeView, SortKey,
         SyntheticLayerData, ToolChangeView, TravelMoveView, TravelRetractView, ZHopView,
     };
+#[cfg(not(feature = "wasmtime"))]
+    pub use super::finalization_layer::slicer::finalization_layer_finalization::layer_finalization_types::{
+        AnnotationKind,
+        AnnotationView,
+        EntityMutation,
+        EntitySpeedProfileView,
+        FinalizationOutputBuilder,
+        LayerCollectionView,
+        PaintValue,
+        PrintEntityView,
+        RegionKey,
+        RetractModeView,
+        SortKey,
+        SyntheticLayerData,
+        ToolChangeView,
+        TravelMoveView,
+        TravelRetractView,
+        ZHopView,
+    };
     // The world-imports `Host` trait is generated inside the imported
     // `layer-finalization-types` interface (per packet 163, the world
     // now imports the local `-types` interface rather than declaring
     // its resources at the world root, so bindgen produces the trait
     // there).
+    #[cfg(feature = "wasmtime")]
     pub use super::finalization_layer::slicer::finalization_layer_finalization::layer_finalization_types::Host;
 }
 
@@ -1204,6 +1549,7 @@ pub struct PostpassGcodeOutputBuilderData;
 
 #[allow(missing_docs)]
 pub mod postpass_gcode {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:postpass-gcode-postprocess/gcode-postprocess-module",
@@ -1223,8 +1569,27 @@ pub mod postpass_gcode {
             "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:postpass-gcode-postprocess/gcode-postprocess-module",
+        with: {
+            // Reuse the layer world's geometry + config types (packet 75, Phase 3 / ADR-0002).
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            // See the identical note in the `prepass` bindgen! block above:
+            // `host-services#generate-arachne-walls` (packet 112, Step 9A)
+            // transitively pulls in `slicer:ir-handles/ir-handles`.
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+        },
+        generate_all,
+    });
 }
 
+#[cfg(feature = "wasmtime")]
 pub use postpass_gcode::GcodePostprocessModule;
 
 // Per-stage world (packet 163): `gcode-postprocess-types` is now an
@@ -1255,20 +1620,28 @@ pub use postpass_gcode::GcodePostprocessModule;
 /// re-exports here would trigger `E0252` — keeping them inside
 /// `postpass_types` keeps the two sets in disjoint namespaces.
 pub mod postpass_types {
+    #[cfg(feature = "wasmtime")]
     pub use super::postpass_gcode::slicer::postpass_gcode_postprocess::gcode_postprocess_types::{
         GcodeCommand, GcodeFanSpeedCmd, GcodeMoveCmd, GcodeOutputBuilder, GcodeRetractCmd,
         GcodeTemperatureCmd, GcodeToolChangeCmd, HostGcodeOutputBuilder, RetractMode,
+    };
+    #[cfg(not(feature = "wasmtime"))]
+    pub use super::postpass_gcode::slicer::postpass_gcode_postprocess::gcode_postprocess_types::{
+        GcodeCommand, GcodeFanSpeedCmd, GcodeMoveCmd, GcodeOutputBuilder, GcodeRetractCmd,
+        GcodeTemperatureCmd, GcodeToolChangeCmd, RetractMode,
     };
     // The world-imports `Host` trait is generated inside the imported
     // `gcode-postprocess-types` interface (per packet 163, the world
     // now imports the local `-types` interface rather than declaring
     // its resources at the world root, so bindgen produces the trait
     // there).
+    #[cfg(feature = "wasmtime")]
     pub use super::postpass_gcode::slicer::postpass_gcode_postprocess::gcode_postprocess_types::Host;
 }
 
 #[allow(missing_docs)]
 pub mod postpass_text {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:postpass-text-postprocess/text-postprocess-module",
@@ -1288,18 +1661,45 @@ pub mod postpass_text {
             "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
         },
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:postpass-text-postprocess/text-postprocess-module",
+        with: {
+            // Reuse the layer world's geometry + config types (packet 75, Phase 3 / ADR-0002).
+            "slicer:types/geometry": super::layer_perimeters::slicer::types::geometry,
+            "slicer:config/config-types": super::layer_perimeters::slicer::config::config_types,
+            "slicer:common/host-services": super::layer_perimeters::slicer::common::host_services,
+            "slicer:common/profiling": super::layer_perimeters::slicer::common::profiling,
+            "slicer:common/module-errors": super::layer_perimeters::slicer::common::module_errors,
+            // See the identical note in the `prepass` bindgen! block above:
+            // `host-services#generate-arachne-walls` (packet 112, Step 9A)
+            // transitively pulls in `slicer:ir-handles/ir-handles`.
+            "slicer:ir-handles/ir-handles@1.0.0": super::layer_perimeters::slicer::ir_handles::ir_handles,
+        },
+        generate_all,
+    });
 }
 
+#[cfg(feature = "wasmtime")]
 pub use postpass_text::TextPostprocessModule;
 
 #[allow(missing_docs)]
 pub mod plugin_pages {
+    #[cfg(feature = "wasmtime")]
     wasmtime::component::bindgen!({
         path: "../slicer-schema/wit",
         world: "slicer:plugin-pages/plugin-pages",
     });
+    #[cfg(not(feature = "wasmtime"))]
+    wit_bindgen::generate!({
+        path: "../slicer-schema/wit",
+        world: "slicer:plugin-pages/plugin-pages",
+        generate_all,
+    });
 }
 
+#[cfg(feature = "wasmtime")]
 pub use plugin_pages::PluginPages;
 
 pub use crate::marshal::accumulators::{
@@ -1331,6 +1731,7 @@ pub struct MemTracker {
     pub peak_bytes: u64,
 }
 
+#[cfg(feature = "wasmtime")]
 impl wasmtime::ResourceLimiter for MemTracker {
     fn memory_growing(
         &mut self,
@@ -1364,6 +1765,7 @@ impl wasmtime::ResourceLimiter for MemTracker {
 ///
 /// After the call returns, the dispatcher extracts collected outputs from
 /// this context and integrates them into the pipeline state.
+#[cfg(feature = "wasmtime")]
 pub struct HostExecutionContext {
     /// Manifest write paths for finalization annotation authorization.
     pub(crate) finalization_ir_writes: Vec<String>,
@@ -1615,6 +2017,7 @@ pub struct HostExecutionContext {
     pub(crate) profile_stack: Vec<u32>,
 }
 
+#[cfg(feature = "wasmtime")]
 impl wasmtime_wasi::WasiView for HostExecutionContext {
     fn ctx(&mut self) -> wasmtime_wasi::WasiCtxView<'_> {
         wasmtime_wasi::WasiCtxView {
@@ -1661,6 +2064,7 @@ pub fn check_finalization_write_path(
 /// per-call output accumulators default to `Default::default()` (i.e.
 /// empty) and are mutated through accessors on the built context.
 #[must_use = "HostExecutionContextBuilder yields a HostExecutionContext via .build()"]
+#[cfg(feature = "wasmtime")]
 pub struct HostExecutionContextBuilder {
     module_id: String,
     layer_z: f32,
@@ -1670,6 +2074,7 @@ pub struct HostExecutionContextBuilder {
     exact_z_query: Option<Arc<crate::exact_z_query::ExactZQueryService>>,
 }
 
+#[cfg(feature = "wasmtime")]
 impl HostExecutionContextBuilder {
     /// Start a builder with the three required identity fields.
     ///
@@ -1768,6 +2173,7 @@ impl HostExecutionContextBuilder {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl HostExecutionContext {
     /// Install the exact manifest write set for a finalization call.
     pub fn with_finalization_ir_writes(mut self, writes: &[String]) -> Self {
@@ -2502,12 +2908,14 @@ impl HostExecutionContext {
 
 const MESH_QUERY_EPSILON: f32 = 1.0e-4;
 
+#[cfg(feature = "wasmtime")]
 fn object_not_found_error(service: &str, object_id: &str) -> wasmtime::Error {
     wasmtime::Error::msg(format!(
         "OBJECT_NOT_FOUND: host-service {service} could not find object '{object_id}'"
     ))
 }
 
+#[cfg(feature = "wasmtime")]
 fn lookup_object_mesh<'a>(
     ctx: &'a HostExecutionContext,
     service: &str,
@@ -2826,6 +3234,7 @@ pub(crate) fn surface_normal_at_against(
     None
 }
 
+#[cfg(feature = "wasmtime")]
 fn raycast_z_down_mesh_query(
     ctx: &mut HostExecutionContext,
     object_id: &str,
@@ -2840,6 +3249,7 @@ fn raycast_z_down_mesh_query(
     Ok(raycast_z_down_against(object, x, y, start_z))
 }
 
+#[cfg(feature = "wasmtime")]
 fn surface_normal_at_mesh_query(
     ctx: &mut HostExecutionContext,
     object_id: &str,
@@ -2854,6 +3264,7 @@ fn surface_normal_at_mesh_query(
     Ok(surface_normal_at_against(object, x, y, z))
 }
 
+#[cfg(feature = "wasmtime")]
 fn object_bounds_mesh_query(
     ctx: &mut HostExecutionContext,
     object_id: &str,
@@ -2921,18 +3332,22 @@ pub static HOST_ARACHNE_WALL_SEQUENCE_CAPTURE: std::sync::Mutex<Vec<hs::WallSequ
 // `module-errors` only contains a record (no functions/resources),
 // so the generated Host trait is empty and requires a trivial impl.
 // Now sourced from canonical slicer:common/module-errors package.
+#[cfg(feature = "wasmtime")]
 impl layer_perimeters::slicer::common::module_errors::Host for HostExecutionContext {}
 
+#[cfg(feature = "wasmtime")]
 impl geo::Host for HostExecutionContext {}
 
 // ── Fuel profiling (ADR-0055) ───────────────────────────────────────────
 
+#[cfg(feature = "wasmtime")]
 impl crate::instance::FuelSampleSink for HostExecutionContext {
     fn record_host_entry_fuel(&mut self, consumed: u64) {
         self.host_entry_fuel = consumed;
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl prof::Host for HostExecutionContext {
     fn profile_enabled(&mut self) -> wasmtime::Result<bool> {
         Ok(self.profiling_enabled)
@@ -2995,6 +3410,7 @@ fn ir_bounds_to_layer(bounds: slicer_ir::BoundingBox3) -> BoundingBox3 {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl hs::Host for HostExecutionContext {
     fn log(&mut self, level: hs::LogLevel, message: String) -> wasmtime::Result<()> {
         let level_str = match level {
@@ -3466,6 +3882,7 @@ pub use crate::marshal::in_::{sliced_region_to_data, sliced_region_to_data_with_
 // Re-exported above via pub(crate) use crate::marshal::leaf::*.
 
 #[cfg(test)]
+#[cfg(feature = "wasmtime")]
 mod region_origin_tests {
     use super::*;
 
@@ -3701,6 +4118,7 @@ pub(crate) fn parse_canonical_region_id(raw: &str) -> Result<u64, String> {
     Ok(parsed)
 }
 
+#[cfg(feature = "wasmtime")]
 impl ct::HostConfigView for HostExecutionContext {
     fn get(
         &mut self,
@@ -3827,8 +4245,10 @@ impl ct::HostConfigView for HostExecutionContext {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl ct::Host for HostExecutionContext {}
 
+#[cfg(feature = "wasmtime")]
 impl HostExecutionContext {
     /// Record the region identity backed by the given slice-region-view resource
     /// as the currently-active slice origin. Subsequent pushes to the support
@@ -3859,6 +4279,7 @@ impl HostExecutionContext {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl ir::HostSliceRegionView for HostExecutionContext {
     fn object_id(&mut self, self_: Resource<SliceRegionData>) -> wasmtime::Result<String> {
         self.touch_slice_region(&self_)?;
@@ -4093,6 +4514,7 @@ impl ir::HostSliceRegionView for HostExecutionContext {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl HostExecutionContext {
     /// Record the region identity backed by the given perimeter-region-view
     /// resource as the currently-active one. Subsequent pushes to perimeter
@@ -4127,6 +4549,7 @@ impl HostExecutionContext {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl ir::HostPerimeterRegionView for HostExecutionContext {
     fn object_id(&mut self, self_: Resource<PerimeterRegionData>) -> wasmtime::Result<String> {
         self.touch_perimeter_region(&self_)?;
@@ -4332,6 +4755,7 @@ impl ir::HostPerimeterRegionView for HostExecutionContext {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl ir::HostInfillOutputBuilder for HostExecutionContext {
     fn push_sparse_path(
         &mut self,
@@ -4420,6 +4844,7 @@ impl ir::HostInfillOutputBuilder for HostExecutionContext {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl ir::HostPerimeterOutputBuilder for HostExecutionContext {
     fn push_wall_loop(
         &mut self,
@@ -4544,6 +4969,7 @@ impl ir::HostPerimeterOutputBuilder for HostExecutionContext {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl ir::HostGcodeOutputBuilder for HostExecutionContext {
     fn push_move(
         &mut self,
@@ -4669,6 +5095,7 @@ impl ir::HostGcodeOutputBuilder for HostExecutionContext {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl ir::HostLayerCollectionBuilder for HostExecutionContext {
     fn set_entity_order(
         &mut self,
@@ -4751,6 +5178,7 @@ impl ir::HostLayerCollectionBuilder for HostExecutionContext {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl ir::HostSupportOutputBuilder for HostExecutionContext {
     fn push_support_path(
         &mut self,
@@ -4866,6 +5294,7 @@ impl ir::HostSupportOutputBuilder for HostExecutionContext {
 /// The four built-in arms delegate to the IR registry, so this function
 /// owns no spelling; the `Custom` arm reborrows the payload after rejecting
 /// any name that collides with a built-in registry key.
+#[cfg(feature = "wasmtime")]
 fn wit_paint_semantic_key(semantic: &PaintSemantic) -> wasmtime::Result<&str> {
     match semantic {
         PaintSemantic::Material => Ok(slicer_ir::PaintSemantic::Material.key()),
@@ -4881,6 +5310,7 @@ fn wit_paint_semantic_key(semantic: &PaintSemantic) -> wasmtime::Result<&str> {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl ir::HostPaintRegionLayerView for HostExecutionContext {
     fn get_regions(
         &mut self,
@@ -4921,6 +5351,7 @@ impl ir::HostPaintRegionLayerView for HostExecutionContext {
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl ir::Host for HostExecutionContext {}
 
 // ── Specialist query-view host impls (packet
@@ -4934,8 +5365,11 @@ impl ir::Host for HostExecutionContext {}
 // same backing struct (`SupportQueryViewData`) via the bindgen `with:`
 // resource key.
 
+#[cfg(feature = "wasmtime")]
 impl layer_infill::slicer::support_queries::support_queries::Host for HostExecutionContext {}
+#[cfg(feature = "wasmtime")]
 impl layer_support::slicer::support_queries::support_queries::Host for HostExecutionContext {}
+#[cfg(feature = "wasmtime")]
 impl layer_support_postprocess::slicer::support_queries::support_queries::Host
     for HostExecutionContext
 {
@@ -5059,6 +5493,7 @@ macro_rules! wit_raft_plan {
     };
 }
 
+#[cfg(feature = "wasmtime")]
 impl layer_infill::slicer::support_queries::support_queries::HostSupportQueryView
     for HostExecutionContext
 {
@@ -5124,6 +5559,7 @@ impl layer_infill::slicer::support_queries::support_queries::HostSupportQueryVie
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl layer_support::slicer::support_queries::support_queries::HostSupportQueryView
     for HostExecutionContext
 {
@@ -5189,6 +5625,7 @@ impl layer_support::slicer::support_queries::support_queries::HostSupportQueryVi
     }
 }
 
+#[cfg(feature = "wasmtime")]
 impl layer_support_postprocess::slicer::support_queries::support_queries::HostSupportQueryView
     for HostExecutionContext
 {
@@ -5261,6 +5698,7 @@ impl layer_support_postprocess::slicer::support_queries::support_queries::HostSu
 
 // ── Prepass world host trait impls ─────────────────────────────────────
 
+#[cfg(feature = "wasmtime")]
 mod prepass_impls {
     use super::*;
 
@@ -5566,6 +6004,7 @@ mod prepass_impls {
 
 // ── Finalization world host trait impls ────────────────────────────────
 
+#[cfg(feature = "wasmtime")]
 mod finalization_impls {
     // Per packet 163, the per-stage finalization world
     // (`slicer:finalization-layer-finalization/layer-finalization-module`)
@@ -6289,6 +6728,7 @@ mod finalization_impls {
 
 // ── Postpass world host trait impls ───────────────────────────────────
 
+#[cfg(feature = "wasmtime")]
 mod postpass_impls {
     // Per packet 163, the per-stage postpass world
     // (`slicer:postpass-gcode-postprocess/gcode-postprocess-module`)
@@ -6467,6 +6907,7 @@ mod postpass_impls {
 // Re-exported above via `pub use crate::marshal::out::merge_slice_postprocess_into`.
 
 #[cfg(test)]
+#[cfg(feature = "wasmtime")]
 mod tests {
     use super::*;
 

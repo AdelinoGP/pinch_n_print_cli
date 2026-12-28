@@ -22,6 +22,11 @@ openrscad-ir = { path = "../../vendor/openrscad/crates/openrscad-ir", optional =
 openrscad-eval = { path = "../../vendor/openrscad/crates/openrscad-eval", optional = true }
 openrscad-geom = { path = "../../vendor/openrscad/crates/openrscad-geom", optional = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# getrandom 0.3 (reached by openrscad) needs both the `wasm_js` feature and
+# `.cargo/config.toml`'s `getrandom_backend="wasm_js"` cfg on wasm32.
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
 [dev-dependencies]
 # Integration tests name the IR point shapes directly when building oracles.
 slicer-ir = { path = "../slicer-ir" }

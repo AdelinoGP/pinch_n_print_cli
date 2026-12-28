@@ -197,15 +197,18 @@ name = "{underscore_name}"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-slicer-sdk = {{ path = "../../crates/slicer-sdk" }}
+slicer-sdk = {{ path = "../../crates/slicer-sdk", default-features = false }}
 slicer-schema = {{ path = "../../crates/slicer-schema" }}
 slicer-ir = {{ path = "../../crates/slicer-ir" }}
+# Required by the `#[slicer_module]` macro's guest component export glue.
+# The emitted `wit_bindgen::generate!` call is gated behind
+# `#[cfg(feature = "wasm-guest")]` and is never expanded on native builds.
+wit-bindgen = {{ version = "0.60.0", optional = true }}
 
-# Required by the `#[slicer_module]` macro's wasm32-only component export
-# glue. On native builds the emitted `wit_bindgen::generate!` call is gated
-# behind `#[cfg(target_arch = "wasm32")]` and never expanded.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen = "0.60.0"
+[features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+wasm-guest = ["slicer-sdk/wasm-guest", "dep:wit-bindgen"]
 
 [dev-dependencies]
 slicer-sdk = {{ path = "../../crates/slicer-sdk", features = ["test"] }}
@@ -519,8 +522,8 @@ mod tests {
         assert!(toml.contains("slicer-sdk"));
         assert!(toml.contains(r#"slicer-schema = { path = "../../crates/slicer-schema" }"#));
         assert!(toml.contains(r#"slicer-ir = { path = "../../crates/slicer-ir" }"#));
-        assert!(toml.contains(r#"wit-bindgen = "0.60.0""#));
-        assert!(toml.contains(r#"[target.'cfg(target_arch = "wasm32")'.dependencies]"#));
+        assert!(toml.contains(r#"wit-bindgen = { version = "0.60.0", optional = true }"#));
+        assert!(toml.contains("wasm-guest = [\"slicer-sdk/wasm-guest\", \"dep:wit-bindgen\"]"));
         assert!(toml
             .contains(r#"slicer-sdk = { path = "../../crates/slicer-sdk", features = ["test"] }"#));
     }

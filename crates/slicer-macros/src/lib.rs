@@ -429,7 +429,7 @@ fn generate_slicer_module_impl(
                 };
 
             #[doc(hidden)]
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(feature = "wasm-guest"))]
             pub fn __slicer_prepared_native_entry() -> ::slicer_sdk::native::NativePreparedStageEntry {
                 ::slicer_sdk::native::NativePreparedStageEntry {
                     stage: Self::__slicer_native_entry(),
@@ -451,9 +451,9 @@ fn generate_slicer_module_impl(
                 // Prepared native sidecars also call the ordinary entry in lib-test
                 // builds. Preserve the historical test exclusion for plain modules.
                 let native_layer_cfg = if preparation {
-                    quote! { #[cfg(not(target_arch = "wasm32"))] }
+                    quote! { #[cfg(not(feature = "wasm-guest"))] }
                 } else {
-                    quote! { #[cfg(all(not(target_arch = "wasm32"), not(test)))] }
+                    quote! { #[cfg(all(not(feature = "wasm-guest"), not(test)))] }
                 };
                 quote! {
                     #native_layer_cfg
@@ -485,12 +485,12 @@ fn generate_slicer_module_impl(
     } else if stage_id_literal.starts_with("PrePass::") {
         match native_prepass_entry_body(self_ty, stage_method_literal) {
             Some(body) => quote! {
-                #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+                #[cfg(all(not(feature = "wasm-guest"), not(test)))]
                 #[doc(hidden)]
                 pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
                     ::slicer_sdk::native::NativeStageEntry::Prepass(Self::__slicer_native_prepass_entry)
                 }
-                #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+                #[cfg(all(not(feature = "wasm-guest"), not(test)))]
                 fn __slicer_native_prepass_entry(
                     req: &::slicer_sdk::native::NativePrepassRequest,
                     _layer_planning_objects: ::std::option::Option<&[::slicer_sdk::traits::LayerPlanningObject]>,
@@ -530,24 +530,24 @@ fn generate_slicer_module_impl(
             }
         };
         quote! {
-            #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+            #[cfg(all(not(feature = "wasm-guest"), not(test)))]
             #[doc(hidden)]
             pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
                 ::slicer_sdk::native::NativeStageEntry::Postpass(Self::__slicer_native_postpass_entry)
             }
-            #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+            #[cfg(all(not(feature = "wasm-guest"), not(test)))]
             fn __slicer_native_postpass_entry(req: &::slicer_sdk::native::NativePostpassRequest) -> ::std::result::Result<::slicer_sdk::native::NativePostpassResponse, ::slicer_sdk::error::ModuleError> {
                 #body
             }
         }
     } else if stage_id_literal == "PostPass::LayerFinalization" {
         quote! {
-            #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+            #[cfg(all(not(feature = "wasm-guest"), not(test)))]
             #[doc(hidden)]
             pub fn __slicer_native_entry() -> ::slicer_sdk::native::NativeStageEntry {
                 ::slicer_sdk::native::NativeStageEntry::Finalization(Self::__slicer_native_finalization_entry)
             }
-            #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+            #[cfg(all(not(feature = "wasm-guest"), not(test)))]
             fn __slicer_native_finalization_entry(req: &::slicer_sdk::native::NativeFinalizationRequest) -> ::std::result::Result<::slicer_sdk::native::NativeFinalizationResponse, ::slicer_sdk::error::ModuleError> {
                 let module = <#self_ty as ::slicer_sdk::traits::FinalizationModule>::from_config(&req.config)?;
                 let mut output = ::slicer_sdk::traits::FinalizationOutputBuilder::new();
@@ -680,7 +680,7 @@ fn generate_slicer_module_impl(
 
     // ── wasm32-only real export glue ────────────────────────────────
     //
-    // On `target_arch = "wasm32"` the macro emits one `extern "C"` shim
+    // On `feature = "wasm-guest"` the macro emits one `extern "C"` shim
     // for a detected stage export with `#[export_name]` set to the
     // documented kebab-case WIT export name. These shims
     // register genuine export entries in the final .wasm artifact so
@@ -740,7 +740,7 @@ fn generate_slicer_module_impl(
                 proc_macro2::Span::call_site(),
             );
             quote! {
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(feature = "wasm-guest")]
                 #[export_name = #stage_export_name_literal]
                 pub extern "C" fn #shim_name() -> i32 { 0 }
             }
@@ -786,7 +786,7 @@ fn generate_slicer_module_impl(
     };
 
     let wasm_export_shims = quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[allow(dead_code)]
         mod #shim_mod_ident {
             #stage_shim_tokens
@@ -1846,7 +1846,7 @@ fn build_postpass_gcode_glue(self_ty: &syn::Type) -> TokenStream2 {
     };
 
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_postpass_gcode_world_export {
             use super::#self_ty;
@@ -2042,7 +2042,7 @@ fn build_postpass_text_glue(self_ty: &syn::Type) -> TokenStream2 {
     };
 
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_postpass_text_world_export {
             use super::#self_ty;
@@ -2102,7 +2102,7 @@ fn build_finalization_world_glue(self_ty: &syn::Type) -> TokenStream2 {
     );
 
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_finalization_world_export {
             // Per packet 163: the finalization tier is now a per-stage
@@ -2766,7 +2766,7 @@ fn build_prepass_mesh_analysis_glue(self_ty: &syn::Type) -> TokenStream2 {
         }
     };
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_prepass_mesh_analysis_world_export {
             use super::#self_ty;
@@ -2847,7 +2847,7 @@ fn build_prepass_layer_planning_glue(self_ty: &syn::Type) -> TokenStream2 {
         }
     };
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_prepass_layer_planning_world_export {
             use super::#self_ty;
@@ -2997,7 +2997,7 @@ fn build_prepass_seam_planning_glue(self_ty: &syn::Type) -> TokenStream2 {
         }
     };
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_prepass_seam_planning_world_export {
             use super::#self_ty;
@@ -3215,7 +3215,7 @@ fn build_prepass_slice_postprocess_glue(self_ty: &syn::Type, stage_method: &str)
         }
     };
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_prepass_slice_postprocess_world_export {
             use super::#self_ty;
@@ -3450,7 +3450,7 @@ fn build_prepass_support_geometry_glue(self_ty: &syn::Type) -> TokenStream2 {
         }
     };
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_prepass_support_geometry_world_export {
             use super::#self_ty;
@@ -4908,7 +4908,7 @@ fn build_layer_perimeters_glue(self_ty: &syn::Type, preparation: bool) -> TokenS
     };
     let arm = prepared_stage_arm(arm, preparation);
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_layer_perimeters_world_export {
             use super::#self_ty;
@@ -4966,7 +4966,7 @@ fn build_layer_perimeters_postprocess_glue(self_ty: &syn::Type, preparation: boo
     };
     let arm = prepared_stage_arm(arm, preparation);
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_layer_perimeters_postprocess_world_export {
             use super::#self_ty;
@@ -5026,7 +5026,7 @@ fn build_layer_infill_glue(self_ty: &syn::Type, preparation: bool) -> TokenStrea
     };
     let arm = prepared_stage_arm(arm, preparation);
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_layer_infill_world_export {
             use super::#self_ty;
@@ -5106,7 +5106,7 @@ fn build_layer_infill_postprocess_glue(self_ty: &syn::Type, preparation: bool) -
     };
     let arm = prepared_stage_arm(arm, preparation);
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_layer_infill_postprocess_world_export {
             use super::#self_ty;
@@ -5185,7 +5185,7 @@ fn build_layer_support_glue(self_ty: &syn::Type, preparation: bool) -> TokenStre
     };
     let arm = prepared_stage_arm(arm, preparation);
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_layer_support_world_export {
             use super::#self_ty;
@@ -5252,7 +5252,7 @@ fn build_layer_anchored_events_glue(self_ty: &syn::Type, preparation: bool) -> T
     };
     let arm = prepared_stage_arm(arm, preparation);
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_layer_anchored_events_world_export {
             use super::#self_ty;
@@ -5334,7 +5334,7 @@ fn build_layer_support_postprocess_glue(self_ty: &syn::Type, preparation: bool) 
     };
     let arm = prepared_stage_arm(arm, preparation);
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_layer_support_postprocess_world_export {
             use super::#self_ty;
@@ -5397,7 +5397,7 @@ fn build_layer_path_optimization_glue(self_ty: &syn::Type, preparation: bool) ->
     };
     let arm = prepared_stage_arm(arm, preparation);
     quote! {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(feature = "wasm-guest")]
         #[doc(hidden)]
         mod __slicer_layer_path_optimization_world_export {
             use super::#self_ty;

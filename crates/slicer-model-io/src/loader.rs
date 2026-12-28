@@ -448,18 +448,90 @@ pub fn load_model_with_options(
     })
 }
 
-/// Load a 3MF model from an in-memory archive using default limits.
+/// Load an STL, OBJ, or 3MF model from memory using default limits.
 ///
-/// `source_label` supplies the basename used for deterministic object IDs; it
-/// does not touch the filesystem. This is the byte-slice counterpart of
-/// [`load_model`] for the shared 3MF format importer.
+/// `source_label` supplies the format extension and the basename used for
+/// deterministic object IDs; it does not touch the filesystem. This is the
+/// byte-slice counterpart of [`load_model`].
 ///
 /// # Errors
 ///
-/// Returns [`ModelLoadError`] for invalid archives, malformed geometry, or
+/// Returns [`ModelLoadError`] for an unknown extension, malformed geometry, or
 /// limit violations.
 pub fn load_model_from_bytes(bytes: &[u8], source_label: &str) -> Result<MeshIR, ModelLoadError> {
-    load_3mf_from_bytes_with_options(bytes, source_label, &ModelLoadOptions::default())
+    load_model_from_bytes_with_options(bytes, source_label, &ModelLoadOptions::default())
+}
+
+/// Load an in-memory model with explicit limits and identity normalization.
+///
+/// # Errors
+///
+/// Returns [`ModelLoadError`] for invalid options, malformed geometry, or limit
+/// violations.
+pub fn load_model_from_bytes_with_options(
+    bytes: &[u8],
+    source_label: &str,
+    options: &ModelLoadOptions,
+) -> Result<MeshIR, ModelLoadError> {
+    load_model_from_bytes_with_normalizer(bytes, source_label, options, &NoopImportNormalization)
+}
+
+/// Load an in-memory model with a pure key/enum normalization hook.
+///
+/// # Errors
+///
+/// Returns [`ModelLoadError`] for invalid options, malformed geometry, or limit
+/// violations. External OBJ material libraries are refused rather than read
+/// from the filesystem.
+pub fn load_model_from_bytes_with_normalizer(
+    bytes: &[u8],
+    source_label: &str,
+    options: &ModelLoadOptions,
+    normalizer: &dyn ImportNormalization,
+) -> Result<MeshIR, ModelLoadError> {
+    if let Some(detail) = options.limits.first_violation() {
+        return Err(ModelLoadError::InvalidLoadOptions {
+            detail: detail.to_string(),
+        });
+    }
+    let source_label = if source_label.trim().is_empty() {
+        "model.stl"
+    } else {
+        source_label
+    };
+    let path = Path::new(source_label);
+    let format = detect_format(path)?;
+    let mut reader = std::io::Cursor::new(bytes);
+    let its = match format {
+        ModelFormat::Stl => load_stl(&mut reader)?,
+        ModelFormat::Obj => {
+            let (models, _materials) =
+                tobj::load_obj_buf(&mut reader, &tobj::GPU_LOAD_OPTIONS, |_path| {
+                    Err(tobj::LoadError::ReadError)
+                })
+                .map_err(|error| ModelLoadError::ObjParse(error.to_string()))?;
+            merge_obj_models(&models)?
+        }
+        ModelFormat::ThreeMf => {
+            return load_3mf_mesh(&mut reader, source_label, &options.limits, normalizer)
+        }
+        ModelFormat::Scad => return Err(scad_refusal()),
+    };
+    let object = assemble_object(
+        path_object_id(path, 0),
+        its,
+        ObjectConfig {
+            data: HashMap::new(),
+        },
+        Vec::new(),
+        None,
+    );
+    let build_volume = compute_bounding_box_union(std::iter::once(&object.mesh));
+    Ok(MeshIR {
+        objects: vec![object],
+        build_volume,
+        ..Default::default()
+    })
 }
 
 /// Load `model.3mf` from an in-memory archive using default limits.
@@ -809,7 +881,11 @@ fn checked_mesh(set: IndexedTriangleSet) -> Result<IndexedTriangleSet, ModelLoad
 fn load_obj(path: &Path) -> Result<IndexedTriangleSet, ModelLoadError> {
     let (models, _materials) = tobj::load_obj(path, &tobj::GPU_LOAD_OPTIONS)
         .map_err(|e| ModelLoadError::ObjParse(e.to_string()))?;
+    merge_obj_models(&models)
+}
 
+/// Merge all OBJ meshes into one indexed triangle set.
+fn merge_obj_models(models: &[tobj::Model]) -> Result<IndexedTriangleSet, ModelLoadError> {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
 

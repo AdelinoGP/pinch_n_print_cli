@@ -37,7 +37,7 @@ pub mod error;
 pub mod host;
 pub mod host_batch;
 pub mod layer_collection_builder;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 pub mod native;
 pub mod order_lock;
 pub mod paint_wire;

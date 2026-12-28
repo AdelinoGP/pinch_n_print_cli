@@ -6,12 +6,16 @@ authors.workspace = true
 description = "Traditional rectilinear support fill generator implementing LayerModule for Layer::Support stage"
 
 [dependencies]
-slicer-sdk = { path = "../../../crates/slicer-sdk" }
+slicer-sdk = { path = "../../../crates/slicer-sdk", default-features = false }
+wit-bindgen = { workspace = true, optional = true }
 slicer-schema = { path = "../../../crates/slicer-schema" }
 slicer-ir = { path = "../../../crates/slicer-ir" }
 slicer-core = { path = "../../../crates/slicer-core" }
 
 [features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+wasm-guest = ["dep:wit-bindgen", "slicer-sdk/wasm-guest"]
 # Empty selection feature (default off). It gates the crate-internal
 # `src/property_tests.rs` unit-test module that exercises this module's private
 # `TraditionalSupport::fill_expolygon` scan kernel. It never enters a
@@ -33,8 +37,6 @@ path = "tests/traditional_family_tdd.rs"
 # Required by the `#[slicer_module]` macro's wasm32-only component export
 # glue. On native builds the emitted `wit_bindgen::generate!` call is
 # gated behind `#[cfg(target_arch = "wasm32")]` and never expanded.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen.workspace = true
 
 [lints]
 workspace = true

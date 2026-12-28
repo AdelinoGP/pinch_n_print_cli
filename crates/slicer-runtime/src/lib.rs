@@ -25,7 +25,7 @@ pub mod profiling_report;
 pub mod progress_events;
 pub mod progress_instrumentation;
 pub mod region_partition;
-#[cfg(feature = "report")]
+#[cfg(all(feature = "report", not(target_arch = "wasm32")))]
 pub mod report;
 pub mod run;
 /// Sequential-print clearance validation (packet 57, `print_sequence = "by object"`).
@@ -194,12 +194,13 @@ pub use profiling_report::{
     format_profile_summary, ProfileAggregator, ProfileCallDetail, ProfileModuleRow,
     ProfileScopeRow, ProfileSummary, ProfileUnit,
 };
+pub use progress_events::{ProgressEvent, ProgressEventEmitter};
 pub use progress_instrumentation::ProgressPipelineInstrumentation;
 pub use run::{
     prepare_prepass_context, run_slice, run_slice_preparation_capture,
     run_slice_preparation_visual_capture, run_slice_with_export_options,
-    run_slice_with_runtime_extensions, PrepassContext, SliceExportOptions, SliceOutcome,
-    SliceRunError, SliceRunErrorKind, SliceRunOptions,
+    run_slice_with_export_options_and_emitter, run_slice_with_runtime_extensions, PrepassContext,
+    SliceExportOptions, SliceOutcome, SliceRunError, SliceRunErrorKind, SliceRunOptions,
 };
 pub use slice_postprocess_prepass::{
     commit_shell_classification_builtin, ShellClassificationError,

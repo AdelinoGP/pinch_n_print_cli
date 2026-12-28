@@ -25,13 +25,16 @@
 
 use std::cell::RefCell;
 use std::sync::OnceLock;
+#[cfg(not(all(target_arch = "wasm32", feature = "native-host")))]
 use std::time::Instant;
+#[cfg(all(target_arch = "wasm32", feature = "native-host"))]
+use web_time::Instant;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(feature = "wasm-guest")]
 use slicer_ir::Point2;
 use slicer_ir::{BoundingBox3, ExPolygon, Point3, Polygon};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(feature = "wasm-guest")]
 mod __sdk_host_services_import {
     ::wit_bindgen::generate!({
         inline: r#"
@@ -140,7 +143,7 @@ world sdk-host-services {
 /// Generates open, parallel hatch lines clipped to polygon areas.
 #[must_use]
 pub fn hatch_areas(areas: &[ExPolygon], spacing_mm: f32, angle_degrees: f32) -> Vec<Polygon> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         slicer_core::polygon_ops::hatch_areas(areas, spacing_mm, angle_degrees)
             .into_iter()
@@ -149,7 +152,7 @@ pub fn hatch_areas(areas: &[ExPolygon], spacing_mm: f32, angle_degrees: f32) -> 
             })
             .collect()
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         let areas = areas
             .iter()
@@ -278,7 +281,7 @@ thread_local! {
 /// guest; without this arm the WIT import was never called and every module log
 /// was silently discarded before reaching `hs::Host::log` on the host side.
 pub fn log(level: LogLevel, message: &str) {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         LOG_CAPTURE.with(|cell| {
             if let Some(buf) = cell.borrow_mut().as_mut() {
@@ -288,7 +291,7 @@ pub fn log(level: LogLevel, message: &str) {
             eprintln!("[{}] {}", level.as_str(), message);
         });
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         // Self-contained mini WIT world scoped to just this one function, as
         // with `medial_axis`'s equivalent inline binding: it does not depend on
@@ -394,12 +397,12 @@ fn with_mesh_source<R>(f: impl FnOnce(Option<&dyn MeshSource>) -> R) -> R {
 ///
 /// Returned by [`install_mesh_source_guard`]. Restoration runs on normal
 /// return, on early `return`, and on unwind.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 pub struct MeshSourceGuard {
     previous: Option<Box<dyn MeshSource>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 impl Drop for MeshSourceGuard {
     fn drop(&mut self) {
         MESH_SOURCE.with(|cell| {
@@ -413,7 +416,7 @@ impl Drop for MeshSourceGuard {
 ///
 /// Scoped rather than closure-based because native dispatch legs contain
 /// early `return`s; the guard's `Drop` runs on every exit path and on unwind.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 #[must_use]
 pub fn install_mesh_source_guard(source: Box<dyn MeshSource>) -> MeshSourceGuard {
     let previous = MESH_SOURCE.with(|cell| cell.borrow_mut().replace(source));
@@ -427,11 +430,11 @@ pub fn install_mesh_source_guard(source: Box<dyn MeshSource>) -> MeshSourceGuard
 /// is installed, returns `None`.
 #[must_use]
 pub fn raycast_z_down(object_id: &str, x: f32, y: f32, start_z: f32) -> Option<f32> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         with_mesh_source(|src| src.and_then(|s| s.raycast_z_down(object_id, x, y, start_z)))
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         __sdk_host_services_import::slicer::common::host_services::raycast_z_down(
             object_id, x, y, start_z,
@@ -443,11 +446,11 @@ pub fn raycast_z_down(object_id: &str, x: f32, y: f32, start_z: f32) -> Option<f
 /// no [`MeshSource`] is installed.
 #[must_use]
 pub fn surface_normal_at(object_id: &str, x: f32, y: f32, z: f32) -> Option<Point3> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         with_mesh_source(|src| src.and_then(|s| s.surface_normal_at(object_id, x, y, z)))
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         __sdk_host_services_import::slicer::common::host_services::surface_normal_at(
             object_id, x, y, z,
@@ -466,7 +469,7 @@ pub fn surface_normal_at(object_id: &str, x: f32, y: f32, z: f32) -> Option<Poin
 /// zero-box no-op so callers cannot accidentally proceed with bogus
 /// bounds.
 pub fn object_bounds(object_id: &str) -> Result<BoundingBox3, HostUnavailable> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         with_mesh_source(|src| {
             src.and_then(|s| s.object_bounds(object_id))
@@ -476,7 +479,7 @@ pub fn object_bounds(object_id: &str) -> Result<BoundingBox3, HostUnavailable> {
                 })
         })
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         let bb =
             __sdk_host_services_import::slicer::common::host_services::object_bounds(object_id);
@@ -523,11 +526,11 @@ pub fn clip_polygons(
     clip: &[ExPolygon],
     op: ClipOperation,
 ) -> Vec<ExPolygon> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         slicer_core::polygon_ops::clip_polygons(subject, clip, to_core_clip_op(op))
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         use __sdk_host_services_import::slicer::common::host_services as svc;
         let op = match op {
@@ -590,7 +593,7 @@ fn offset_polygons_with_optional_miter_limit(
     arc_tolerance_mm: f32,
     miter_limit: Option<f32>,
 ) -> Vec<ExPolygon> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         match miter_limit {
             Some(miter_limit) => slicer_core::polygon_ops::offset_with_miter_limit(
@@ -608,7 +611,7 @@ fn offset_polygons_with_optional_miter_limit(
             ),
         }
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         use __sdk_host_services_import::slicer::common::host_services as svc;
         let join = match join {
@@ -637,7 +640,7 @@ fn offset_polygons_with_optional_miter_limit(
 /// drift apart.
 #[must_use]
 pub fn simplify_polygon(polygon: &Polygon, tolerance_mm: f32) -> Polygon {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         let polygon = __sdk_host_services_import::slicer::common::host_services::simplify_polygon(
             &__sdk_host_services_import::to_wit_polygon(polygon),
@@ -645,7 +648,7 @@ pub fn simplify_polygon(polygon: &Polygon, tolerance_mm: f32) -> Polygon {
         );
         return __sdk_host_services_import::from_wit_polygon(&polygon);
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         slicer_core::polygon_ops::simplify_polygon_mm(polygon, tolerance_mm)
     }
@@ -666,12 +669,12 @@ pub fn medial_axis(
     min_width: f32,
     max_width: f32,
 ) -> Result<Vec<slicer_ir::ThickPolyline>, String> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         slicer_core::medial_axis::medial_axis(input, min_width, max_width)
             .map_err(|e| format!("{:?}", e))
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         // On wasm32, invoke the host import generated by wit-bindgen.
         // We generate a minimal import-only binding here so we can call
@@ -801,7 +804,7 @@ pub fn generate_arachne_walls(
     polygons: &[ExPolygon],
     params: &ArachneParams,
 ) -> Result<(Vec<slicer_ir::ExtrusionLine>, Vec<slicer_ir::ExtrusionLine>), String> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         slicer_core::arachne::pipeline::run_arachne_pipeline(
             polygons,
@@ -810,7 +813,7 @@ pub fn generate_arachne_walls(
         )
         .map_err(|e| format!("{:?}", e))
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         // On wasm32, invoke the host import generated by wit-bindgen. As with
         // `medial_axis`'s equivalent inline binding, this is a self-contained
@@ -1012,11 +1015,11 @@ fn process_start() -> Instant {
 /// profiling baseline (`HostExecutionContext::start_time.elapsed()`).
 #[must_use]
 pub fn now_us() -> u64 {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         process_start().elapsed().as_micros() as u64
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         __sdk_host_services_import::slicer::common::host_services::now_us()
     }
@@ -1045,11 +1048,11 @@ pub fn now_us() -> u64 {
 /// with no configured filament list.
 #[must_use]
 pub fn tool_count() -> u32 {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         TOOL_TOPOLOGY.with(|scope| scope.borrow().as_ref().map_or(1, |t| t.tool_count))
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         __sdk_host_services_import::slicer::common::host_services::tool_count()
     }
@@ -1063,11 +1066,11 @@ pub fn tool_count() -> u32 {
 /// Off-wasm this reads the [`with_tool_topology`] scope and defaults to `1`.
 #[must_use]
 pub fn extruder_count() -> u32 {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         TOOL_TOPOLOGY.with(|scope| scope.borrow().as_ref().map_or(1, |t| t.extruder_count))
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         __sdk_host_services_import::slicer::common::host_services::extruder_count()
     }
@@ -1084,7 +1087,7 @@ pub fn extruder_count() -> u32 {
 /// single-extruder answer.
 #[must_use]
 pub fn extruder_for_tool(tool_index: u32) -> Option<u32> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         TOOL_TOPOLOGY.with(|scope| match scope.borrow().as_ref() {
             Some(topology) => topology.extruder_for_tool(tool_index),
@@ -1093,7 +1096,7 @@ pub fn extruder_for_tool(tool_index: u32) -> Option<u32> {
             None => ToolTopology::single().extruder_for_tool(tool_index),
         })
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         __sdk_host_services_import::slicer::common::host_services::extruder_for_tool(tool_index)
     }
@@ -1111,7 +1114,7 @@ pub type CanonicalLightningWidths = std::collections::BTreeMap<String, f64>;
 /// scope. WASM guests call the same `host-services` function through WIT.
 #[must_use]
 pub fn canonical_lightning_width(object_id: &str) -> Option<f64> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         CANONICAL_LIGHTNING_WIDTHS.with(|scope| {
             scope
@@ -1120,7 +1123,7 @@ pub fn canonical_lightning_width(object_id: &str) -> Option<f64> {
                 .and_then(|widths| widths.get(object_id).copied())
         })
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         __sdk_host_services_import::slicer::common::host_services::canonical_lightning_width(
             object_id,
@@ -1128,7 +1131,7 @@ pub fn canonical_lightning_width(object_id: &str) -> Option<f64> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 thread_local! {
     /// Innermost call-local canonical width map for this native worker.
     static CANONICAL_LIGHTNING_WIDTHS: RefCell<Option<CanonicalLightningWidths>> =
@@ -1137,7 +1140,7 @@ thread_local! {
 
 /// Install a complete per-object width map for the duration of `run` on this
 /// thread. The previous map is restored on normal return and on unwind.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 pub fn with_canonical_lightning_widths<R>(
     widths: CanonicalLightningWidths,
     run: impl FnOnce() -> R,
@@ -1156,7 +1159,7 @@ pub fn with_canonical_lightning_widths<R>(
 
 /// WASM reads the map from `host-services`; this pass-through keeps native
 /// module call sites target-independent.
-#[cfg(target_arch = "wasm32")]
+#[cfg(feature = "wasm-guest")]
 pub fn with_canonical_lightning_widths<R>(
     _widths: CanonicalLightningWidths,
     run: impl FnOnce() -> R,
@@ -1171,7 +1174,7 @@ pub fn with_canonical_lightning_widths<R>(
 /// Mirrors the two `host-services` accessors a WASM guest reaches through the
 /// boundary, so a natively-linked module can call [`tool_count`],
 /// [`extruder_count`] and [`extruder_for_tool`] unchanged.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolTopology {
     /// Number of logical tools, at least `1`.
@@ -1182,7 +1185,7 @@ pub struct ToolTopology {
     pub filament_map: Vec<u32>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 impl ToolTopology {
     /// Single-tool, single-extruder topology: tool 0 prints on extruder 0.
     #[must_use]
@@ -1206,14 +1209,14 @@ impl ToolTopology {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 impl Default for ToolTopology {
     fn default() -> Self {
         Self::single()
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 thread_local! {
     /// Innermost installed topology for this thread, if any.
     static TOOL_TOPOLOGY: std::cell::RefCell<Option<ToolTopology>> =
@@ -1226,7 +1229,7 @@ thread_local! {
 /// panicking module cannot leak its topology into the next invocation. Native
 /// integrated dispatch wraps every module invocation in this scope, mirroring
 /// what the WASM boundary gives a guest for free.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 pub fn with_tool_topology<R>(topology: ToolTopology, run: impl FnOnce() -> R) -> R {
     struct Restore(Option<ToolTopology>);
     impl Drop for Restore {
@@ -1245,7 +1248,7 @@ pub fn with_tool_topology<R>(topology: ToolTopology, run: impl FnOnce() -> R) ->
 /// WASM guests read the host through `host-services`, so this is a pass-through
 /// there; it exists so the same call compiles on both legs and a module never
 /// has to branch on the target.
-#[cfg(target_arch = "wasm32")]
+#[cfg(feature = "wasm-guest")]
 pub fn with_tool_topology<R>(_topology: ToolTopology, run: impl FnOnce() -> R) -> R {
     run()
 }
@@ -1255,7 +1258,7 @@ pub fn with_tool_topology<R>(_topology: ToolTopology, run: impl FnOnce() -> R) -
 /// On `wasm32` the topology lives in the host and is reached through
 /// `host-services`; this mirrored type exists so a module can name the shape
 /// without a target-conditional import.
-#[cfg(target_arch = "wasm32")]
+#[cfg(feature = "wasm-guest")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolTopology {
     /// Number of logical tools, at least `1`.
@@ -1296,7 +1299,7 @@ pub mod test_support {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, not(feature = "wasm-guest")))]
 mod canonical_lightning_width_tests {
     use super::*;
 
@@ -1344,7 +1347,7 @@ mod canonical_lightning_width_tests {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, not(feature = "wasm-guest")))]
 mod arachne_params_tests {
     use super::ArachneParams;
 

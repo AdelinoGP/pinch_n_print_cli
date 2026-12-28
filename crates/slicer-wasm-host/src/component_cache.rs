@@ -25,7 +25,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 use crate::instance::{WasmComponent, WasmEngine, WasmLoadError};
 
@@ -115,8 +115,8 @@ mod tests {
 
     #[test]
     fn repeated_compile_of_the_same_bytes_returns_the_same_component() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let nanos = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or(0);
         let dir = std::env::temp_dir().join(format!(

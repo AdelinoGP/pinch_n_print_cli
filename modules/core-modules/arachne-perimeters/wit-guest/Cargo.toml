@@ -7,6 +7,10 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-arachne-perimeters = { path = ".." }
+arachne-perimeters = { path = "..", default-features = false }
 
 [workspace]
+
+[features]
+default = []
+wasm-guest = ["arachne-perimeters/wasm-guest"]

@@ -6,7 +6,8 @@ authors.workspace = true
 description = "Default constant-angle traditional support body holder (ADR-0076 claim:support-base-fill)"
 
 [dependencies]
-slicer-sdk = { path = "../../../crates/slicer-sdk" }
+slicer-sdk = { path = "../../../crates/slicer-sdk", default-features = false }
+wit-bindgen = { workspace = true, optional = true }
 slicer-schema = { path = "../../../crates/slicer-schema" }
 slicer-ir = { path = "../../../crates/slicer-ir" }
 slicer-core = { path = "../../../crates/slicer-core" }
@@ -19,8 +20,11 @@ slicer-gcode = { path = "../../../crates/slicer-gcode" }
 name = "body_fill_tdd"
 path = "tests/body_fill_tdd.rs"
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+wasm-guest = ["dep:wit-bindgen", "slicer-sdk/wasm-guest"]

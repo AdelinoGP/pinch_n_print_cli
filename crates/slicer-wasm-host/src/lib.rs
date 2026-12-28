@@ -1,25 +1,39 @@
 //! WIT / wasmtime marshalling and dispatch for Pinch 'n Print's WASM module host.
 //!
-//! Extracted from `slicer-runtime` in packet 83. ADR-0002 requires all four
-//! `bindgen!` invocations (layer / prepass / finalization / postpass) to be
-//! co-located in this crate so the `with:` remap pattern produces shared
-//! Rust type identity across the four worlds. The layer world is canonical;
-//! see `host.rs` for the ordering rule.
+//! The default `wasmtime` feature provides external component execution on
+//! native targets. With default features disabled, the same crate exposes the
+//! transport-neutral marshalling, selection, preparation, and direct native
+//! module dispatcher needed by an integrated `wasm32` host. No second dispatch
+//! crate is required (ADR-0056 §6).
 
 pub mod batch;
 pub mod binding;
+#[cfg(feature = "wasmtime")]
 mod component_cache;
+#[cfg(not(feature = "wasmtime"))]
+#[path = "component_cache_integrated.rs"]
+mod component_cache;
+#[cfg(feature = "wasmtime")]
+pub mod dispatch;
+#[cfg(not(feature = "wasmtime"))]
+#[path = "dispatch_integrated.rs"]
 pub mod dispatch;
 pub mod exact_z_query;
 pub mod execution_plan_live;
 mod finalization_drain;
 pub mod host;
+#[cfg(feature = "wasmtime")]
+pub mod instance;
+#[cfg(not(feature = "wasmtime"))]
+#[path = "instance_integrated.rs"]
 pub mod instance;
 /// IR-to-WIT and WIT-to-IR marshalling helpers for the WASM stage boundary.
 pub mod marshal;
+#[cfg(feature = "wasmtime")]
 pub mod plugin_pages;
 pub mod pool;
 pub mod preparation;
+#[cfg(feature = "wasmtime")]
 mod preparation_denied;
 mod preparation_store;
 /// Host-side fuel/scope profiling: mark records, the scope-stack fold, and the
@@ -52,6 +66,7 @@ pub use pool::{
     WasmInstanceLease, WasmInstancePool,
 };
 
+#[cfg(feature = "wasmtime")]
 pub use plugin_pages::{
     call_plugin_page_data, PluginPageError, PLUGIN_PAGE_MAX_REQUEST_BYTES,
     PLUGIN_PAGE_MAX_RESPONSE_BYTES,

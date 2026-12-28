@@ -786,6 +786,7 @@ pub(crate) fn run_pipeline_until_preparation(
 ///
 /// Failures are reported but never fatal: this is a diagnostic side-channel and
 /// must not be able to fail a slice.
+#[cfg(not(target_arch = "wasm32"))]
 fn dump_prepass_ir_if_requested(blackboard: &Blackboard) {
     let Ok(dir) = std::env::var("PNP_DUMP_PREPASS_IR") else {
         return;
@@ -822,6 +823,23 @@ fn dump_prepass_ir_if_requested(blackboard: &Blackboard) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn dump_prepass_ir_if_requested(_blackboard: &Blackboard) {}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_thumbnail_bytes(path: &str) -> Result<Vec<u8>, PostpassError> {
+    std::fs::read(path).map_err(|_| PostpassError::GCodeSerialization {
+        message: format!("thumbnail_path: file not found: {path}"),
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_thumbnail_bytes(path: &str) -> Result<Vec<u8>, PostpassError> {
+    Err(PostpassError::GCodeSerialization {
+        message: format!("thumbnail_path '{path}' requires filesystem access, which is unavailable in the wasm transport"),
+    })
+}
+
 /// PNG file signature — first 8 bytes of every valid PNG.
 const PNG_MAGIC: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -854,9 +872,7 @@ fn run_postpass_with_thumbnail(
     // If thumbnail_path is non-empty, read the file and check PNG magic; fail fast on error.
     let thumbnail_bytes: Option<Vec<u8>> = match raw_config_source.get("thumbnail_path") {
         Some(ConfigValue::String(path)) if path != DEFAULT_THUMBNAIL_PATH => {
-            let bytes = std::fs::read(path).map_err(|_| PostpassError::GCodeSerialization {
-                message: format!("thumbnail_path: file not found: {path}"),
-            })?;
+            let bytes = read_thumbnail_bytes(path)?;
             if bytes.len() < 8 || bytes[..8] != PNG_MAGIC {
                 return Err(PipelineError::Postpass(PostpassError::GCodeSerialization {
                     message: format!("thumbnail_path: invalid PNG magic in file: {path}"),

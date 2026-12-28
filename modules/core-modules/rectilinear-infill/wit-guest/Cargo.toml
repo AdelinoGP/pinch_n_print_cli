@@ -7,6 +7,10 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-rectilinear-infill = { path = ".." }
+rectilinear-infill = { path = "..", default-features = false }
 
 [workspace]
+
+[features]
+default = []
+wasm-guest = ["rectilinear-infill/wasm-guest"]

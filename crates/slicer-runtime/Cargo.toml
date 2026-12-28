@@ -5,8 +5,15 @@ edition = "2021"
 authors = ["Pinch 'n Print Team"]
 
 [features]
-default = ["report"]
+default = ["report", "wasm-plugins"]
 report = []
+wasm-plugins = ["slicer-wasm-host/wasmtime"]
+# Explicit integrated-tier selection for transports built with
+# `--no-default-features --features integrated-all` (pnp-wasm on wasm32).
+integrated-all = ["slicer-integrated-modules/integrated-all"]
+# Declares the `wasm-guest` cfg that `slicer-macros` emits on generated native
+# entries; this host crate only expands the macro in test fixtures.
+wasm-guest = []
 # Opt-in gate for the H-RUNTIME property targets and the inline
 # `region_partition::property_tests` unit tests. Empty on purpose: it exists so
 # `required-features` can keep Proptest harnesses out of default builds. The
@@ -20,9 +27,8 @@ slicer-ir = { path = "../slicer-ir" }
 slicer-schema = { path = "../slicer-schema" }
 slicer-core = { path = "../slicer-core", features = ["host-algos"] }
 slicer-sdk = { path = "../slicer-sdk" }
-slicer-helpers = { path = "../slicer-helpers" }
 slicer-scheduler = { path = "../slicer-scheduler" }
-slicer-wasm-host = { path = "../slicer-wasm-host" }
+slicer-wasm-host = { path = "../slicer-wasm-host", default-features = false }
 # Every core module is wired here so the integrated tier (tier 5) exposes the
 # full 30-module catalog by default. Keep this list in sync with
 # `modules/core-modules/*` (guarded by `integrated_registrations` tests).
@@ -71,9 +77,9 @@ serde_json = "1.0"
 postcard = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 log = "0.4"
-directories = "6"
 rstar = "0.12"
 png = "0.18"
+web-time = "1.1"
 
 [dev-dependencies]
 wasmtime = { workspace = true }

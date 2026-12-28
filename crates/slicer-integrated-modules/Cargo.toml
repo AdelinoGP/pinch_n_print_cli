@@ -45,6 +45,43 @@ wave-overhangs = { path = "../../modules/core-modules/wave-overhangs", optional 
 
 [features] # arachne-perimeters and tree-support-planner are optional pilot integrations
 default = []
+wasm-guest = ["slicer-sdk/wasm-guest"]
+# Every core module enabled at once. Transport adapters that ship the complete
+# integrated tier (pnp-wasm, slicer-runtime's `integrated-all`) select this
+# instead of repeating the 31-module list.
+integrated-all = [
+    "arachne-perimeters",
+    "classic-perimeters",
+    "crosshatch-infill",
+    "fan-mover",
+    "fuzzy-skin",
+    "gyroid-infill",
+    "infill-linker",
+    "layer-planner-default",
+    "lightning-infill",
+    "machine-gcode-emit",
+    "monotonic-infill",
+    "overhang-classifier-default",
+    "part-cooling",
+    "path-optimization-default",
+    "raft-default",
+    "rectilinear-infill",
+    "seam-placer",
+    "seam-planner-default",
+    "skirt-brim",
+    "support-linker",
+    "support-surface-ironing",
+    "top-surface-ironing",
+    "traditional-support",
+    "traditional-support-body",
+    "traditional-support-body-honeycomb",
+    "traditional-support-planner",
+    "traditional-support-interface-grid",
+    "tree-support",
+    "tree-support-planner",
+    "wave-overhangs",
+    "wipe-tower",
+]
 classic-perimeters = ["dep:classic-perimeters"]
 arachne-perimeters = ["dep:arachne-perimeters"]
 tree-support-planner = ["dep:tree-support-planner"]

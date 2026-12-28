@@ -286,7 +286,7 @@ impl PrintPreparationInput {
     }
 
     /// Adapt a native host reader while preserving every transport error variant.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     pub fn from_host_reader(
         reader: Arc<dyn Fn(u64, u64) -> Result<Vec<u8>, PreparationTransportError> + Send + Sync>,
     ) -> Self {
@@ -300,7 +300,7 @@ impl PrintPreparationInput {
         // An aborting WASM panic cannot carry its payload in the trap. Transport
         // the actual panic detail over the ordinary logging import first.
         // Enable the identical hook path for isolated native SDK controls too.
-        #[cfg(any(target_arch = "wasm32", feature = "test"))]
+        #[cfg(any(feature = "wasm-guest", feature = "test"))]
         {
             static PANIC_REPORTING: std::sync::Once = std::sync::Once::new();
             PANIC_REPORTING.call_once(|| {
@@ -490,7 +490,7 @@ pub struct PreparedPlanOutput {
 
 impl PreparedPlanOutput {
     /// Adapt a native host writer, retaining the pilot's atomic staging checks.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     pub fn from_host_writer(
         writer: Arc<dyn Fn(&str, &[u8]) -> Result<(), PreparationTransportError> + Send + Sync>,
     ) -> Self {
@@ -697,7 +697,7 @@ fn active_scope(scope: &Weak<PlanScope>) -> Result<Rc<PlanScope>, PreparationErr
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 fn host_plan_callbacks(view: Arc<dyn PreparedPlanRead + Send + Sync>) -> PreparedPlanCallbacks {
     PreparedPlanCallbacks::new(move |name| {
         view.open(name)
@@ -715,7 +715,7 @@ fn host_plan_callbacks(view: Arc<dyn PreparedPlanRead + Send + Sync>) -> Prepare
 }
 
 /// Bind a native host view for one call, restoring prior bindings even on unwind.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 pub fn with_prepared_plan_view<R>(
     view: Arc<dyn PreparedPlanRead + Send + Sync>,
     call: impl FnOnce() -> R,
@@ -738,7 +738,7 @@ pub struct PreparedPlanView {
 
 impl PreparedPlanView {
     /// Wrap a native host view; resource validity remains enforced by the host.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     pub fn from_host_view(view: Arc<dyn PreparedPlanRead + Send + Sync>) -> Self {
         Self {
             scope: Weak::new(),

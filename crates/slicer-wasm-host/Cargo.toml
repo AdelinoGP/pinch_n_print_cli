@@ -6,8 +6,15 @@ authors = ["Pinch 'n Print Team"]
 description = "WIT/wasmtime marshalling and dispatch for Pinch 'n Print's WASM module host"
 
 [features]
+default = ["wasmtime"]
+# External component execution is native-only. Integrated wasm32 hosts disable
+# default features and use the direct native-module dispatcher instead.
+wasmtime = ["dep:wasmtime", "dep:wasmtime-wasi"]
 # Mirrors crates/slicer-runtime for delivery-capture observations in contract tests.
 perimeter-spatial-test-support = ["slicer-core/perimeter-spatial-test-support"]
+# Declares the `wasm-guest` cfg that `slicer-macros` emits on generated native
+# entries; this host crate only expands the macro in contract-test fixtures.
+wasm-guest = []
 # Opt-in gate for the host pre-pass property target. Empty on purpose: it
 # exists so `required-features` keeps the Proptest harness out of default
 # builds and out of the guest graph.
@@ -16,8 +23,10 @@ property_testing = []
 preparation-test-fixtures = []
 
 [dependencies]
-wasmtime = { workspace = true }
-wasmtime-wasi = { workspace = true }
+wasmtime = { workspace = true, optional = true }
+wasmtime-wasi = { workspace = true, optional = true }
+# Type-only WIT bindings for the integrated transport (no component runtime).
+wit-bindgen.workspace = true
 # Fan-out for the batched host services (see `batch.rs`, ADR-0049).
 rayon = "1.10"
 log = "0.4"
@@ -27,6 +36,7 @@ slicer-ir = { path = "../slicer-ir" }
 slicer-scheduler = { path = "../slicer-scheduler" }
 slicer-schema = { path = "../slicer-schema" }
 slicer-sdk = { path = "../slicer-sdk" }
+web-time = "1.1"
 
 [dev-dependencies]
 slicer_sdk = { package = "slicer-sdk", path = "../slicer-sdk", features = ["property_testing"] }

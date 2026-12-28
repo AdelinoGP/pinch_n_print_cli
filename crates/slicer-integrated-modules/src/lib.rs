@@ -494,7 +494,7 @@ integrated_registry!(
 /// the generated `__slicer_prepared_native_entry()` /
 /// `__SLICER_PREPARATION_SCHEMA` pair is a typed associated item, not something
 /// discoverable from a manifest string at runtime.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(feature = "wasm-guest"))]
 pub fn prepared_native_entries() -> Vec<(
     String,
     slicer_sdk::native::NativePreparedStageEntry,

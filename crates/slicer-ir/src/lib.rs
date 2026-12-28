@@ -28,6 +28,7 @@ pub mod paint_policy;
 pub mod paint_wire;
 pub mod polygon_measure;
 pub mod polygon_predicate;
+pub mod polyline;
 pub mod prepared_regions;
 /// Region-id namespace ownership: strides, encodes, and decodes (packet 10).
 pub mod region_id;
@@ -57,6 +58,7 @@ pub use polygon_predicate::{
     point_in_ring_units_f64_div_mul, point_in_ring_units_f64_forward, point_in_ring_units_strict,
     point_in_ring_units_truncating,
 };
+pub use polyline::{drop_short_segments_mm, simplify_polyline_mm};
 pub use prepared_regions::PreparedRegionData;
 pub use region_id::{
     is_modifier_namespace_id, modifier_base_region_id, modifier_sub_region_id,

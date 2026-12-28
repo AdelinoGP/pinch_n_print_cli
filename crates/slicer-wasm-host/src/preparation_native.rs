@@ -427,6 +427,7 @@ pub fn freeze_native(
         declaration,
         native,
         native_plain,
+        #[cfg(feature = "wasmtime")]
         wasm: None,
     })
 }
@@ -525,6 +526,7 @@ impl FrozenPreparationBinding {
         request: Option<PreparationProjectionRequest>,
         validate: impl FnOnce(&StagedPreparation) -> Result<(), PreparationFailure>,
     ) -> Result<(), PreparationFailure> {
+        #[cfg(feature = "wasmtime")]
         if self.wasm.is_some() {
             return self.prepare_wasm(owner, input, request, validate);
         }

@@ -7,6 +7,10 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-traditional-support-planner = { path = ".." }
+traditional-support-planner = { path = "..", default-features = false }
 
 [workspace]
+
+[features]
+default = []
+wasm-guest = ["traditional-support-planner/wasm-guest"]

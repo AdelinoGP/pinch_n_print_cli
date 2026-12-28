@@ -8,6 +8,10 @@ name = "seam_planner_default"
 crate-type = ["cdylib"]
 
 [dependencies]
-seam-planner-default = { path = ".." }
+seam-planner-default = { path = "..", default-features = false }
 
 [workspace]
+
+[features]
+default = []
+wasm-guest = ["seam-planner-default/wasm-guest"]

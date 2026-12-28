@@ -221,7 +221,7 @@ impl<H: ProfilingHost> Sink for BridgeSink<H> {
 
 // ── The WIT-backed host, and the guest sink built on it ─────────────────
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(feature = "wasm-guest")]
 mod wit {
     // Self-contained mini WIT world scoped to just the profiling interface, as
     // with `host::log`'s and `host::medial_axis`'s equivalent inline bindings:
@@ -279,7 +279,7 @@ world sdk-profiling {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(feature = "wasm-guest")]
 static GUEST_SINK: BridgeSink<wit::WitProfilingHost> = BridgeSink::new(wit::WitProfilingHost);
 
 /// Installs the guest profiling sink, exactly once per guest instance.
@@ -296,7 +296,7 @@ static GUEST_SINK: BridgeSink<wit::WitProfilingHost> = BridgeSink::new(wit::WitP
 /// keep running natively, and the native sink slot belongs to whoever owns that
 /// process (`slicer-wasm-host` installs its own).
 pub fn install_guest_sink() {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         GUEST_SINK.prime();
         slicer_core::profile::install(&GUEST_SINK);
@@ -321,11 +321,11 @@ pub fn install_guest_sink() {
 /// has run, both of which mean "nothing is recording, skip the scope".
 #[must_use]
 pub fn register_scope(name: &str) -> Option<ScopeId> {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(feature = "wasm-guest")]
     {
         GUEST_SINK.register_scope(name)
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(feature = "wasm-guest"))]
     {
         let _ = name;
         None
