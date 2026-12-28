@@ -148,6 +148,8 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     // Packet orca-feature-gaps_35: Klipper accel_to_decel print-wide flags.
     "accel_to_decel_enable",
     "accel_to_decel_factor",
+    // Packet orca-feature-gaps_25: spiral vase mode selector.
+    "spiral_mode",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool

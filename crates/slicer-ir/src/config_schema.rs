@@ -128,12 +128,15 @@ pub struct ConfigSchema {
 /// there is no defined ordering between the two keys, so last-writer-wins
 /// would make the resolved value depend on hash iteration order —
 /// non-deterministic across runs.
-pub const CONFIG_KEY_ALIASES: [(&str, &str); 2] = [
+pub const CONFIG_KEY_ALIASES: [(&str, &str); 3] = [
     ("first_layer_line_width", "initial_layer_line_width"),
     // Renamed to the canonical OrcaSlicer spelling (`PrintConfig.cpp`'s
     // `support_threshold_angle`); the old in-tree name stays accepted so
     // existing profiles and 3MF project settings keep resolving.
     ("support_overhang_angle", "support_threshold_angle"),
+    // Adopted the canonical OrcaSlicer `spiral_mode` spelling (packet 25);
+    // the old in-tree `spiral_vase` spelling resolves through this alias.
+    ("spiral_vase", "spiral_mode"),
 ];
 
 /// Resolve a legacy key spelling to its canonical key.

@@ -1076,3 +1076,154 @@ fn percent_max_bound_is_enforced() {
         ResolutionError::Application(ConfigResolutionError::OutOfRange { .. })
     ));
 }
+
+// ── Packet orca-feature-gaps_25: spiral_mode alias and validation ──────────
+
+fn live_host_registry() -> ConfigSchemaRegistry {
+    assemble_registry(&[], &HostChannels::from_live())
+        .expect("live host channels must assemble")
+        .registry
+}
+
+#[test]
+fn spiral_mode_alias_resolves_to_canonical_and_rejects_conflict() {
+    let registry = live_host_registry();
+
+    assert_eq!(
+        slicer_config::canonical_config_key("spiral_vase"),
+        "spiral_mode",
+        "legacy spiral_vase must route through CONFIG_KEY_ALIASES"
+    );
+
+    for authored_key in ["spiral_mode", "spiral_vase"] {
+        let mut ingestor = ConfigIngestor::tolerant(&registry);
+        ingestor
+            .ingest_flat(&HashMap::from([(
+                authored_key.to_owned(),
+                ConfigValue::Bool(true),
+            )]))
+            .expect("a single spiral spelling must ingest");
+        let resolved = resolve_scope_stack(
+            &registry,
+            &ingestor.finish().scoped,
+            &ResolutionTarget::default(),
+            &expansion(),
+        )
+        .unwrap_or_else(|error| panic!("{authored_key}: resolve must succeed, got {error:?}"));
+        assert_eq!(
+            resolved.extensions.get("spiral_mode"),
+            Some(&ConfigValue::Bool(true)),
+            "{authored_key}: authored value must resolve to canonical spiral_mode"
+        );
+        assert!(
+            !resolved.extensions.contains_key("spiral_vase"),
+            "{authored_key}: legacy spelling must not survive into resolved extensions"
+        );
+    }
+
+    // Supplying both spellings in one source is rejected deterministically.
+    let mut ingestor = ConfigIngestor::tolerant(&registry);
+    ingestor
+        .ingest_flat(&HashMap::from([
+            ("spiral_mode".to_owned(), ConfigValue::Bool(true)),
+            ("spiral_vase".to_owned(), ConfigValue::Bool(false)),
+        ]))
+        .expect("both spellings ingest; conflict is detected at resolution");
+    let error = resolve_scope_stack(
+        &registry,
+        &ingestor.finish().scoped,
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect_err("supplying both spiral_mode and spiral_vase must reject");
+    let message = error.to_string();
+    assert!(
+        message.contains("spiral_mode") && message.contains("spiral_vase"),
+        "conflict error must name both spellings, got {message}"
+    );
+    match error {
+        ResolutionError::Application(ConfigResolutionError::TypeMismatch { key, .. }) => {
+            assert_eq!(key, "spiral_mode and spiral_vase");
+        }
+        other => panic!("expected alias TypeMismatch conflict, got {other:?}"),
+    }
+}
+
+#[test]
+fn spiral_mode_rejects_invalid_values() {
+    let registry = live_host_registry();
+    let invalid_cases = [
+        ("spiral_mode", ConfigValue::String("yes".to_owned())),
+        ("spiral_starting_flow_ratio", ConfigValue::Float(1.5)),
+        ("spiral_finishing_flow_ratio", ConfigValue::Float(-0.1)),
+        (
+            "spiral_mode_max_xy_smoothing",
+            ConfigValue::String("abc".to_owned()),
+        ),
+    ];
+
+    for (key, value) in invalid_cases {
+        let mut ingestor = ConfigIngestor::new(&registry);
+        let ingest = ingestor.ingest_flat(&HashMap::from([(key.to_owned(), value.clone())]));
+        let rejection = match ingest {
+            Err(error) => Some(error.to_string()),
+            Ok(()) => resolve_scope_stack(
+                &registry,
+                &ingestor.finish().scoped,
+                &ResolutionTarget::default(),
+                &expansion(),
+            )
+            .err()
+            .map(|error| error.to_string()),
+        };
+        let message = rejection.unwrap_or_else(|| {
+            panic!("{key}={value:?} must be rejected, but resolution accepted it")
+        });
+        assert!(
+            message
+                .to_ascii_lowercase()
+                .contains(&key.to_ascii_lowercase()),
+            "rejection for {key}={value:?} must name the key, got {message}"
+        );
+    }
+
+    // Direct validate_extension coverage for a non-numeric float-or-percent
+    // spelling (bypasses ingestion coercion).
+    let error = resolve_scope_stack(
+        &registry,
+        &scoped([(
+            ConfigScope::Global,
+            delta([(
+                "spiral_mode_max_xy_smoothing",
+                ConfigValue::String("abc".to_owned()),
+            )]),
+        )]),
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect_err("validate_extension must reject a non-numeric smoothing cap");
+    assert!(
+        error.to_string().contains("spiral_mode_max_xy_smoothing"),
+        "validate_extension rejection must name the key, got {error:?}"
+    );
+
+    for (key, value) in [
+        ("spiral_starting_flow_ratio", 1.5_f64),
+        ("spiral_finishing_flow_ratio", -0.1_f64),
+    ] {
+        let error = resolve_scope_stack(
+            &registry,
+            &scoped([(
+                ConfigScope::Global,
+                delta([(key, ConfigValue::Float(value))]),
+            )]),
+            &ResolutionTarget::default(),
+            &expansion(),
+        )
+        .expect_err("validate_extension must reject out-of-range spiral flow ratios");
+        assert!(
+            error.to_string().contains(key),
+            "range rejection must name {key}, got {error:?}"
+        );
+    }
+}

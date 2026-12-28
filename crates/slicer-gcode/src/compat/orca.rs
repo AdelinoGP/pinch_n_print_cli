@@ -135,7 +135,6 @@ pub const ORCA_CONFIG_REJECTED_KEYS: &[&str] = &[
     "smaller_perimeter_line_width",
     "solid_infill_speed",
     "sparse_fill_holder",
-    "spiral_vase",
     "support_area_rasterizer",
     "support_branch_merge_distance_mm",
     "support_interface_flow",
@@ -165,12 +164,10 @@ pub fn orca_config_key_is_loadable(key: &str) -> bool {
 }
 
 /// Appendix keys and their PnP source keys.
-pub const ORCA_CONFIG_ALIAS_KEYS: &[(&str, &str)] =
-    &[("resolution", "resolution"), ("spiral_mode", "spiral_vase")];
+pub const ORCA_CONFIG_ALIAS_KEYS: &[(&str, &str)] = &[("resolution", "resolution")];
 
 /// Cosmetic Orca config rows used only to satisfy the desktop loader's floor.
 pub const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
-    ("spiral_mode", "0"),
     ("raft_layers", "0"),
     ("brim_type", "auto_brim"),
     ("sparse_infill_pattern", "crosshatch"),

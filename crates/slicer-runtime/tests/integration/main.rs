@@ -20,6 +20,7 @@ mod by_object_tool_keys_tdd;
 mod internal_bridge_angle_alignment_tdd;
 mod sidecar_integer_config_spelling_tdd;
 mod slice_run_error_tdd;
+mod spiral_vase_modes_tdd;
 mod structured_support_identity;
 mod support_disabled_no_output;
 mod support_eligibility_signal_tdd;

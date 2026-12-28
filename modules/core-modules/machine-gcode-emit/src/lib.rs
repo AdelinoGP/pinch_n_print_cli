@@ -435,27 +435,34 @@ impl PostpassModule for MachineGcodeEmit {
         // (`(is_i3_printer && !m_spiral_vase) || is_multi_extruder`). Suppression
         // is applied to the template itself, so every emission site observes it.
         //
-        // Three recorded divergences from canonical, all documented on the
+        // Two recorded divergences from canonical, documented on the
         // ticket-27 rows of `docs/DEVIATION_LOG.md`:
         //  - `undefine` (the default) does **not** suppress here; canonical
         //    injects nothing on an undefined single-extruder machine. This port
         //    had no structure gate at all, and setting `time_lapse_gcode` has
         //    always been sufficient to get injection; suppressing at the default
         //    would silently drop output for every existing user.
-        //  - the `!m_spiral_vase` clause is not wired: this port has no spiral
-        //    mode (`spiral_mode` is an unimplemented queue key). When spiral
-        //    lands it must extend this gate.
         //  - `is_multi_extruder` is `nozzle_diameter.size() > 1` in canonical
         //    (`Print::extruder_count` / `GCode::process_layer`). ADR-0075 closes
         //    `DEV-168` clause (c): the host now answers the extruder count
         //    through `host-services.extruder-count`, so this reads the real
         //    machine instead of inferring it from toolchanges in the stream.
+        // The `!m_spiral_vase` clause is wired (packet 25): an i3 printer in
+        // spiral mode suppresses traditional time-lapse injection, while a
+        // multi-extruder machine still injects.
         let multi_tool = slicer_sdk::host::extruder_count() > 1;
+        let spiral_mode = config.get_bool("spiral_mode").unwrap_or(false);
+        let is_i3 = matches!(
+            config.get("printer_structure"),
+            Some(ConfigValue::String(s)) if s == "i3"
+        );
         let structure_suppresses_timelapse = (!multi_tool
-            && matches!(
-                config.get("printer_structure"),
-                Some(ConfigValue::String(s)) if matches!(s.as_str(), "corexy" | "hbot" | "delta")
-            ))
+            && (is_i3 && spiral_mode
+                || matches!(
+                    config.get("printer_structure"),
+                    Some(ConfigValue::String(s))
+                        if matches!(s.as_str(), "corexy" | "hbot" | "delta")
+                )))
             || (config.get_bool("enable_prime_tower").unwrap_or(false)
                 && matches!(
                     config.get("timelapse_type"),

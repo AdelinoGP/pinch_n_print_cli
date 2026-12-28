@@ -989,3 +989,79 @@ fn p94_top_surface_expansion_keys_match_host_runtime_declarations() {
         assert!(!row.meta.omit_from_config_block);
     }
 }
+
+#[test]
+fn packet25_spiral_rows_match_host_runtime_declarations() {
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let expected = [
+        ("spiral_mode", "bool", "false", None, None),
+        ("spiral_mode_smooth", "bool", "false", None, None),
+        (
+            "spiral_mode_max_xy_smoothing",
+            "float_or_percent",
+            "200%",
+            Some(0.0),
+            Some(1000.0),
+        ),
+        (
+            "spiral_starting_flow_ratio",
+            "float",
+            "0.0",
+            Some(0.0),
+            Some(1.0),
+        ),
+        (
+            "spiral_finishing_flow_ratio",
+            "float",
+            "0.0",
+            Some(0.0),
+            Some(1.0),
+        ),
+    ];
+    for (key, field_type, default, min, max) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(row.field_type, field_type, "{key} code type");
+        assert_eq!(row.default, Some(default), "{key} code default");
+        assert_eq!(doc["type"].as_str(), Some(field_type), "{key} doc type");
+        match field_type {
+            "bool" => assert_eq!(
+                doc["default"].as_bool(),
+                Some(default.parse::<bool>().expect("bool default")),
+                "{key} doc default"
+            ),
+            "float" => assert_eq!(
+                doc_num(doc),
+                default.parse::<f64>().expect("float default"),
+                "{key} doc default"
+            ),
+            _ => assert_eq!(doc["default"].as_str(), Some(default), "{key} doc default"),
+        }
+        assert_eq!((row.meta.min, row.meta.max), (min, max), "{key} bounds");
+    }
+    let spiral_mode = rows
+        .iter()
+        .find(|row| row.key == "spiral_mode")
+        .expect("spiral_mode row");
+    assert!(spiral_mode.selector, "spiral_mode is a selector key");
+    assert_eq!(
+        spiral_mode.denied_scopes,
+        slicer_ir::resolved_config::WHOLE_PRINT_ONLY_SCOPES
+    );
+    let smoothing = rows
+        .iter()
+        .find(|row| row.key == "spiral_mode_max_xy_smoothing")
+        .expect("spiral_mode_max_xy_smoothing row");
+    assert_eq!(smoothing.meta.base_key, Some("nozzle_diameter"));
+    assert_eq!(
+        t["spiral_mode_max_xy_smoothing"]["base_key"].as_str(),
+        Some("nozzle_diameter")
+    );
+}

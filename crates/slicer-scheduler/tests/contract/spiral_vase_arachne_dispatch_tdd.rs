@@ -8,12 +8,16 @@
 //! is a static source-text probe and does not exercise the actual behavior.
 //! This contract test exercises the real `dedup_same_claim_modules_*` API.
 
-use slicer_ir::SemVer;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use slicer_config::{ExpansionContext, ResolutionTarget};
+use slicer_ir::{ConfigKey, ConfigValue, SemVer};
+use slicer_scheduler::config_resolution::{resolve_config, ConfigBoundsIndex};
 use slicer_scheduler::{
     dedup_same_claim_modules_for_test, dedup_same_claim_modules_with_wall_generator,
     LoadDiagnostic, LoadedModule, LoadedModuleBuilder,
 };
-use std::path::PathBuf;
 
 // Module ids match the private `CLASSIC_PERIMETERS_MODULE_ID` /
 // `ARACHNE_PERIMETERS_MODULE_ID` consts in execution_plan.rs.
@@ -114,6 +118,82 @@ fn spiral_vase_arachne_dispatch_active_forces_classic() {
         "spiral_vase=true must force classic-perimeters regardless of \
          wall_generator=arachne; got {:?}",
         ids
+    );
+}
+
+fn resolve_spiral_flag(entries: &[(&str, ConfigValue)]) -> Result<bool, String> {
+    let source: HashMap<ConfigKey, ConfigValue> = entries
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), value.clone()))
+        .collect();
+    let bounds = ConfigBoundsIndex::empty();
+    let resolved = resolve_config(
+        &source,
+        &bounds,
+        &ResolutionTarget::default(),
+        &ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    resolved
+        .spiral_vase_config()
+        .map(|config| config.enabled)
+        .map_err(|error| error.to_string())
+}
+
+/// AC-1: canonical `spiral_mode` and legacy `spiral_vase` (routed through
+/// `CONFIG_KEY_ALIASES`) both force classic-perimeters; both spellings in one
+/// source are rejected; neither spelling leaves `wall_generator` untouched.
+#[test]
+fn spiral_vase_arachne_dispatch_alias_and_canonical_sources() {
+    let wall = |value: &str| ("wall_generator", ConfigValue::String(value.to_owned()));
+    for (label, entries) in [
+        (
+            "canonical spiral_mode",
+            vec![wall("arachne"), ("spiral_mode", ConfigValue::Bool(true))],
+        ),
+        (
+            "legacy spiral_vase alias",
+            vec![wall("arachne"), ("spiral_vase", ConfigValue::Bool(true))],
+        ),
+    ] {
+        let spiral = resolve_spiral_flag(&entries)
+            .unwrap_or_else(|error| panic!("{label}: resolution must succeed: {error}"));
+        assert!(spiral, "{label}: resolved spiral flag must be true");
+        let mut modules = two_module_set();
+        let ids = kept_ids(&mut modules, Some("arachne"), spiral);
+        assert_eq!(
+            ids,
+            vec![CLASSIC_PERIMETERS_MODULE_ID.to_string()],
+            "{label}: classic-perimeters must be forced over wall_generator=arachne"
+        );
+    }
+
+    let default_spiral =
+        resolve_spiral_flag(&[wall("arachne")]).expect("default source must resolve");
+    assert!(
+        !default_spiral,
+        "absent spiral_mode must resolve to the canonical false default"
+    );
+    let mut modules = two_module_set();
+    let ids = kept_ids(&mut modules, Some("arachne"), default_spiral);
+    assert_eq!(
+        ids,
+        vec![ARACHNE_PERIMETERS_MODULE_ID.to_string()],
+        "both spiral spellings absent must preserve wall_generator=arachne"
+    );
+
+    let conflict = resolve_spiral_flag(&[
+        wall("arachne"),
+        ("spiral_mode", ConfigValue::Bool(true)),
+        ("spiral_vase", ConfigValue::Bool(false)),
+    ])
+    .expect_err("supplying both spiral spellings in one source must reject");
+    assert!(
+        conflict.contains("spiral_mode") && conflict.contains("spiral_vase"),
+        "alias conflict error must name both spellings, got {conflict}"
     );
 }
 

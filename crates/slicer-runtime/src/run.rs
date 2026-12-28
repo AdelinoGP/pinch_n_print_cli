@@ -935,7 +935,7 @@ fn resolve_runtime_scopes(
         }
     }
 
-    let default_config = memo.resolve(&ResolutionTarget::default())?.clone();
+    let mut default_config = memo.resolve(&ResolutionTarget::default())?.clone();
 
     let mut tool_configs = BTreeMap::new();
     for tool_index in 0..topology.tool_count {
@@ -1079,6 +1079,17 @@ fn resolve_runtime_scopes(
             .unwrap_or(usize::MAX)
     });
 
+    // Packet orca-feature-gaps_25: canonical `DynamicPrintConfig::normalize_fdm`
+    // (`PrintConfig.cpp`) forces spiral-vase slicing options (`wall_loops = 1`,
+    // `alternate_extra_wall = false`, `top_shell_layers = 0`,
+    // `sparse_infill_density = 0`) before the SpiralVase post-stage runs.
+    normalize_spiral_mode_configs(
+        &mut default_config,
+        &mut target_configs,
+        &mut tool_configs,
+        &mut extruder_configs,
+    )?;
+
     // Packet 18 (BUG-06): sum the two memos' performed resolutions before the
     // contexts move into the result (the memos borrow them).
     #[cfg(test)]
@@ -1094,6 +1105,77 @@ fn resolve_runtime_scopes(
         #[cfg(test)]
         resolved_target_count,
     })
+}
+
+/// Apply canonical `DynamicPrintConfig::normalize_fdm` spiral-mode overrides
+/// (`PrintConfig.cpp`) to every resolved config tier.
+///
+/// When `spiral_mode` is enabled, canonical sets `wall_loops = 1`,
+/// `alternate_extra_wall = false`, `top_shell_layers = 0`, and
+/// `sparse_infill_density = 0` before slicing/emission so the print becomes a
+/// single-wall vase and the SpiralVase post-stage has one loop per layer.
+fn normalize_spiral_mode_configs(
+    default_config: &mut ResolvedConfig,
+    target_configs: &mut std::collections::BTreeMap<String, ResolvedConfig>,
+    tool_configs: &mut std::collections::BTreeMap<u32, ResolvedConfig>,
+    extruder_configs: &mut std::collections::BTreeMap<u32, ResolvedConfig>,
+) -> Result<(), SliceRunError> {
+    let spiral_mode = default_config
+        .spiral_vase_config()
+        .map_err(SliceRunError::config_resolution)?
+        .enabled;
+    let apply = |config: &mut ResolvedConfig| {
+        // `spiral_mode` is a selector (its authored value travels in the
+        // selector channel and selector defaults are not seeded by
+        // `resolve_scope_stack`). Materialize the canonical default so every
+        // module ConfigView and the CONFIG_BLOCK see the live setting.
+        if !config.extensions.contains_key("spiral_mode") {
+            config
+                .extensions
+                .insert("spiral_mode".to_owned(), ConfigValue::Bool(false));
+        }
+        if spiral_mode {
+            config.wall_loops = 1;
+            config.top_shell_layers = 0;
+            config.sparse_infill_density = 0.0;
+            config
+                .extensions
+                .insert("alternate_extra_wall".to_owned(), ConfigValue::Bool(false));
+        }
+    };
+    apply(default_config);
+    for config in target_configs.values_mut() {
+        apply(config);
+    }
+    for config in tool_configs.values_mut() {
+        apply(config);
+    }
+    for config in extruder_configs.values_mut() {
+        apply(config);
+    }
+    Ok(())
+}
+
+/// Pre-slice spiral-vase validation (`Print::validate`, `Print.cpp` plus the
+/// port's relative-E precondition). Called once per slice before any stage
+/// runs so the fatal error names `spiral_mode`.
+fn validate_spiral_mode_preconditions(
+    config: &ResolvedConfig,
+    objects: &[slicer_ir::ObjectMesh],
+) -> Result<(), SliceRunError> {
+    let spiral = config
+        .spiral_vase_config()
+        .map_err(SliceRunError::config_resolution)?;
+    let sequential = config.sequential_print_config().map_err(|error| {
+        SliceRunError::config_resolution(format!("sequential print config: {error}"))
+    })?;
+    slicer_scheduler::validate_spiral_mode_for_objects(
+        spiral.enabled,
+        spiral.use_relative_e_distances,
+        sequential.print_sequence,
+        objects,
+    )
+    .map_err(|error| SliceRunError::config_resolution(format!("{error}")))
 }
 
 /// Preserve the retained authored shape so each host key's declared DSL
@@ -3000,6 +3082,9 @@ fn run_slice_shared(
         #[cfg(test)]
             resolved_target_count: _,
     } = resolve_runtime_scopes(&registry, &mut scoped_config, mesh_ir.as_ref())?;
+    // Packet orca-feature-gaps_25: canonical `Print::validate` spiral-vase
+    // preconditions (copies, region compatibility, relative E).
+    validate_spiral_mode_preconditions(&default_resolved_config, &mesh_ir.objects)?;
     // Packet 68: canonical 0-based logical-extruder -> physical-tool map,
     // validated fatally (negative / non-integer entries). Empty when unauthored.
     let physical_extruder_map = slicer_config::resolution::resolve_physical_extruder_map(
@@ -4184,6 +4269,9 @@ pub fn prepare_prepass_context(
         #[cfg(test)]
             resolved_target_count: _,
     } = resolve_runtime_scopes(&registry, &mut scoped_config, mesh_ir.as_ref())?;
+    // Packet orca-feature-gaps_25: canonical `Print::validate` spiral-vase
+    // preconditions (copies, region compatibility, relative E).
+    validate_spiral_mode_preconditions(&default_resolved_config, &mesh_ir.objects)?;
     validate_regional_lifecycle(
         &discovered_modules,
         &disabled_modules,

@@ -43,7 +43,10 @@ fn neutral_rpc_slice_returns_clean_gcode_and_structured_preview() {
     let gcode = result["gcode"].as_str().expect("G-code string");
     assert!(!gcode.contains("OrcaSlicer-compatible"));
     assert!(!gcode.contains("Generic PNP Printer"));
-    assert!(!gcode.contains("; spiral_mode ="));
+    // `spiral_mode` is a live PnP registry key now (packet 25), emitted from
+    // the resolved config even under the Neutral profile; `raft_layers`
+    // remains Orca-only padding and must stay absent.
+    assert!(gcode.contains("; spiral_mode = 0"));
     assert!(!gcode.contains("; raft_layers ="));
 
     assert_eq!(result["preview_ir"]["preview_ir_version"], "1.0.0");

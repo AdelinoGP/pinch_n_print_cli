@@ -232,3 +232,12 @@ outer_wall_jerk                        = { default = 9.0, type = "float", range 
 top_surface_jerk                       = { default = 9.0, type = "float", range = ">= 0", vector_scope = "extruder", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats default 9, min 0; TopSolidInfill print jerk" }
 travel_jerk                            = { default = 12.0, type = "float", range = ">= 0", vector_scope = "extruder", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats default 12, min 0; layer-1+ travel jerk" }
 initial_layer_travel_jerk              = { default = "100%", type = "float_or_percent", range = ">= 0", vector_scope = "extruder", base_key = "travel_jerk", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloatsOrPercents default 100% over travel_jerk, min 0; layer-0 travel jerk (ticket 166)" }
+# Packet orca-feature-gaps_25: spiral vase mode (`PrintConfigDef::init_fff_params`
+# in `PrintConfig.cpp`; `SpiralVase::process_layer` in `SpiralVase.cpp`).
+# `spiral_mode` is a selector (forces classic perimeters); the four parameter
+# keys are read by `ResolvedConfig::spiral_vase_config`.
+spiral_mode                       = { default = false, type = "bool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coBool, default false; selector that forces classic-perimeters and enables the SpiralVase post-stage" }
+spiral_mode_smooth                = { default = false, type = "bool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coBool, default false; interpolates XY toward the previous layer so the spiral has no seam" }
+spiral_mode_max_xy_smoothing      = { default = "200%", type = "float_or_percent", range = "[0, 1000]", base_key = "nozzle_diameter", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloatOrPercent, default 200%, min 0 max 1000, max_literal 10 (GUI clamp), ratio_over nozzle_diameter; resolved to mm against nozzle_diameter" }
+spiral_starting_flow_ratio        = { default = 0.0, type = "float", range = "[0.0, 1.0]", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat, default 0.0, min 0 max 1; first spiral layer ramps 0%→100% (or this ratio→100%)" }
+spiral_finishing_flow_ratio       = { default = 0.0, type = "float", range = "[0.0, 1.0]", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat, default 0.0, min 0 max 1; appended flat-Z transition layer ramps 100%→this ratio (default 0%)" }

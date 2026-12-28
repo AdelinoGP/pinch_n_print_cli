@@ -188,7 +188,7 @@ fn arachne_perimeters_simple_square_produces_walls() {
                     slicer_ir::ConfigValue::Bool(false),
                 ),
                 (
-                    "spiral_vase".to_string(),
+                    "spiral_mode".to_string(),
                     slicer_ir::ConfigValue::Bool(false),
                 ),
                 (

@@ -195,7 +195,7 @@ fn prev_layer_boundary_reaches_live_perimeters_guest_view() {
         "alternate_extra_wall".into(),
         ConfigValueStorage::Bool(false),
     );
-    fields.insert("spiral_vase".into(), ConfigValueStorage::Bool(false));
+    fields.insert("spiral_mode".into(), ConfigValueStorage::Bool(false));
     fields.insert(
         "extra_perimeters_on_overhangs".into(),
         ConfigValueStorage::Bool(false),

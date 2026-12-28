@@ -52,7 +52,7 @@ fn baseline_config() -> ConfigViewBuilder {
         .bool("slice_has_paint", false)
         .bool("precise_outer_wall", false)
         .bool("alternate_extra_wall", false)
-        .bool("spiral_vase", false)
+        .bool("spiral_mode", false)
         .bool("extra_perimeters_on_overhangs", false)
         .bool("only_one_wall_top", false)
         .bool("only_one_wall_first_layer", false)
@@ -535,7 +535,7 @@ fn alternate_extra_wall_suppressed_by_spiral_vase_and_zero_density() {
             .int("wall_loops", 2)
             .float("line_width", 0.4)
             .bool("alternate_extra_wall", true)
-            .bool("spiral_vase", spiral)
+            .bool("spiral_mode", spiral)
             .float("sparse_infill_density", density)
             .build()
     };

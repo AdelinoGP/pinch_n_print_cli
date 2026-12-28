@@ -53,7 +53,7 @@ fn make_config(alternate_extra_wall: bool) -> ConfigView {
         .int("wall_loops", BASE_WALL_COUNT as i64)
         .int("max_bead_count", BASE_MAX_BEAD_COUNT)
         .bool("alternate_extra_wall", alternate_extra_wall)
-        .bool("spiral_vase", false)
+        .bool("spiral_mode", false)
         .float("sparse_infill_density", 20.0)
         // Required-read baseline (packet 06 5c', item 11): the classified
         // reads in run_perimeters/arachne_params_from_config are now

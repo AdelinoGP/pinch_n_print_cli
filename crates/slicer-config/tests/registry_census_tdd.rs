@@ -306,8 +306,8 @@ fn host_runtime_rows_are_exact() {
     // three packet-73 top-surface-expansion rows + five packet-71 P42
     // ooze-prevention/preheat rows + seventeen packet-33 flow-ratio/SAFC keys +
     // twelve packet-35 acceleration keys + nine packet-38 per-role/travel XY
-    // jerk and first-layer JD rows = 145.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 145);
+    // jerk and first-layer JD rows + five packet-25 spiral-vase rows = 150.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 150);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -661,6 +661,13 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "top_surface_jerk",
             "travel_jerk",
             "initial_layer_travel_jerk",
+            // Packet orca-feature-gaps_25: spiral vase mode and SpiralVase
+            // post-stage parameters.
+            "spiral_mode",
+            "spiral_mode_smooth",
+            "spiral_mode_max_xy_smoothing",
+            "spiral_starting_flow_ratio",
+            "spiral_finishing_flow_ratio",
         ]
     );
 

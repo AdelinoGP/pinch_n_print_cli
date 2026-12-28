@@ -601,12 +601,36 @@ fn oracle_population_derivation_controls() {
         "oracle population must be non-empty"
     );
 
+    // Packet orca-feature-gaps_25 registered `spiral_mode` as a live host key
+    // (declared by the perimeter modules too), so the authored `"0"` now
+    // enters the population as a real observation rather than dropping out
+    // as undeclared.
     assert!(
-        inputs.registry.entry("spiral_mode").is_none(),
-        "spiral_mode must remain undeclared in the registry"
+        inputs.registry.entry("spiral_mode").is_some(),
+        "spiral_mode must be declared in the assembled registry"
     );
-    assert!(!observations_have(&population, "spiral_mode", "0"));
+    assert!(
+        observations_have(&population, "spiral_mode", "0"),
+        "declared authored spiral_mode must enter the observation population"
+    );
     assert!(!observations_have(&population, "bridge_density", "100%"));
+    // Keep the undeclared-key negative control with an explicit synthetic key
+    // absent from the assembled registry.
+    let mut with_undeclared = inputs.authored.clone();
+    with_undeclared.insert(
+        "pkt25_undeclared_probe".to_owned(),
+        AuthoredValue::string("0"),
+    );
+    let undeclared_population = derive_population(
+        &with_undeclared,
+        &inputs.registry,
+        &inputs.ownership,
+        &inputs.object_scope_keys,
+    );
+    assert!(
+        !observations_have(&undeclared_population, "pkt25_undeclared_probe", "0"),
+        "an undeclared authored key must stay outside the observation population"
+    );
 
     let list_key = inputs
         .authored
