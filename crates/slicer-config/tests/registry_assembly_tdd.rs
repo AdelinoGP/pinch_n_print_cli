@@ -1298,12 +1298,25 @@ fn live_host_channels_carry_the_adr_0075_vector_axes() {
     assert_eq!(
         keys_with(VectorScope::Tool),
         [
+            // P38 + P78 (packet 70): the 12 per-filament plate-temperature vectors.
+            "cool_plate_temp",
+            "cool_plate_temp_initial_layer",
+            "eng_plate_temp",
+            "eng_plate_temp_initial_layer",
             "filament_density",
             "filament_diameter",
             "filament_flush_temp",
             "filament_flush_volumetric_speed",
             "filament_max_volumetric_speed",
+            "hot_plate_temp",
+            "hot_plate_temp_initial_layer",
             "nozzle_temperature_range_high",
+            "supertack_plate_temp",
+            "supertack_plate_temp_initial_layer",
+            "textured_cool_plate_temp",
+            "textured_cool_plate_temp_initial_layer",
+            "textured_plate_temp",
+            "textured_plate_temp_initial_layer",
         ]
     );
     assert_eq!(

@@ -12,6 +12,7 @@ struct ParsedManifest {
     module_id: String,
     manifest_path: PathBuf,
     field_types: BTreeMap<String, String>,
+    field_values: BTreeMap<String, Vec<String>>,
 }
 
 fn workspace_root() -> PathBuf {
@@ -106,10 +107,27 @@ fn parse_real_manifests() -> Vec<ParsedManifest> {
                 .iter()
                 .map(|(key, value)| (key.clone(), manifest_field_type(value, key, &path)))
                 .collect();
+            let field_values = manifest_schema(&document, &path)
+                .iter()
+                .filter_map(|(key, value)| {
+                    let values = value
+                        .as_table()
+                        .and_then(|table| table.get("values"))
+                        .and_then(toml::Value::as_array)?;
+                    Some((
+                        key.clone(),
+                        values
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_owned))
+                            .collect(),
+                    ))
+                })
+                .collect();
             ParsedManifest {
                 module_id,
                 manifest_path: path.clone(),
                 field_types,
+                field_values,
             }
         })
         .collect::<Vec<_>>();
@@ -194,9 +212,13 @@ fn host_field_types() -> BTreeMap<String, String> {
             .or_insert_with(|| field_type.to_owned());
     }
     for row in HOST_RUNTIME_KEYS {
+        // The reconciled declaration type is the wire-type override when one
+        // is set (`"enum"` over a `"string"` row, e.g. `curr_bed_type`),
+        // matching `runtime_declaration` in `slicer-config`.
+        let field_type = row.meta.wire_type.unwrap_or(row.field_type);
         field_types
             .entry(row.key.to_owned())
-            .or_insert_with(|| row.field_type.to_owned());
+            .or_insert_with(|| field_type.to_owned());
     }
     field_types
 }
@@ -227,6 +249,7 @@ fn projected_module_declarations(manifests: &[ParsedManifest]) -> Vec<ModuleDecl
                             key.clone(),
                             ConfigFieldEntry {
                                 field_type: field_type.clone(),
+                                values: manifest.field_values.get(key).cloned(),
                                 ..Default::default()
                             },
                         )
@@ -276,8 +299,9 @@ fn assembled_real_registry() -> slicer_config::ConfigSchemaRegistry {
 fn host_runtime_rows_are_exact() {
     // Base 50 (after deduplicating `support_type` into typed ResolvedConfig) +
     // five packet-57 sequential-print keys + two ADR-0075 rows + three ADR-0076
-    // holder rows + two packet-11 alignment rows + two ticket-05 lifecycle rows = 64.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 64);
+    // holder rows + two packet-11 alignment rows + two ticket-05 lifecycle rows
+    // + fifteen packet-70 bed-temperature/plate rows = 79.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 79);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -538,6 +562,23 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             // PnpModularFrontendMap ticket 05: generic lifecycle keys.
             "pnp_disabled_modules",
             "pnp_claim_holders",
+            // P38 + P78 (packet orca-feature-gaps_70): bed-temperature selection
+            // and plate-temperature vectors.
+            "curr_bed_type",
+            "bed_temperature_formula",
+            "support_multi_bed_types",
+            "cool_plate_temp",
+            "cool_plate_temp_initial_layer",
+            "eng_plate_temp",
+            "eng_plate_temp_initial_layer",
+            "hot_plate_temp",
+            "hot_plate_temp_initial_layer",
+            "textured_plate_temp",
+            "textured_plate_temp_initial_layer",
+            "textured_cool_plate_temp",
+            "textured_cool_plate_temp_initial_layer",
+            "supertack_plate_temp",
+            "supertack_plate_temp_initial_layer",
         ]
     );
 

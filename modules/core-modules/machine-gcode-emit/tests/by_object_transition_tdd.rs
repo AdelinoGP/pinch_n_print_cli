@@ -703,3 +703,68 @@ fn unresolved_by_object_placeholder_warns() {
         "the warning names the key and the registry label: {warnings:?}"
     );
 }
+
+/// AC-5 (packet `orca-feature-gaps_70`): with plate keys present and
+/// `hot_plate_temp_initial_layer = 70`, `hot_plate_temp = 60`, object 1's
+/// second layer syncs the module's writer state to the other-layers 60 (the
+/// emitter's layer-2 `M140 S60`), so the inter-object transition before
+/// `;OBJECT:b` emits `M140 S70` under both Marlin and Klipper, and updates
+/// writer state to 70 (`GCode::_do_export`'s `_print_first_layer_bed_temperature`
+/// at `wait = false`). Non-Klipper also synthesizes the start-time `M190 S70`
+/// (the start template is absent here); Klipper skips it.
+#[test]
+fn plate_selected_bed_temperature_transitions_per_object() {
+    for flavor in [None, Some("klipper")] {
+        let mut pairs = vec![
+            ("curr_bed_type", s("High Temp Plate")),
+            ("hot_plate_temp_initial_layer", ConfigValue::Int(70)),
+            ("hot_plate_temp", ConfigValue::Int(60)),
+        ];
+        if let Some(flavor) = flavor {
+            pairs.push(("gcode_flavor", s(flavor)));
+        }
+        let mut stream = instance("a", &["0.2", "0.4"]);
+        stream.extend(boundary(None));
+        stream.extend(instance("b", &["0.2", "0.4"]));
+        let output = run(&pairs, &stream);
+        let cmds = out_commands(&output);
+        let texts = raw_texts(&output);
+
+        let m190: Vec<&String> = texts
+            .iter()
+            .filter(|text| text.starts_with("M190"))
+            .collect();
+        if flavor.is_none() {
+            assert_eq!(
+                m190,
+                vec![&"M190 S70 ; set bed temperature and wait for it to be reached".to_string()],
+                "non-Klipper PrintStart synthesizes M190 from the initial-layer plate temp: {texts:?}"
+            );
+        } else {
+            assert!(
+                m190.is_empty(),
+                "Klipper skips the start-time bed sync: {texts:?}"
+            );
+        }
+
+        let b = marker_index(&cmds, "b");
+        assert_eq!(
+            &cmds[b - 3..=b],
+            &[
+                travel(),
+                raw("M140 S70 ; set bed temperature"),
+                raw(M104_215),
+                raw(";OBJECT:b")
+            ],
+            "flavor {flavor:?}: the transition must emit the initial-layer plate temp after object 1's layer-2 sync set 60: {cmds:?}"
+        );
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| *text == "M140 S70 ; set bed temperature")
+                .count(),
+            1,
+            "flavor {flavor:?}: exactly one transition M140: {texts:?}"
+        );
+    }
+}

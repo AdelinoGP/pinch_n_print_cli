@@ -15,6 +15,7 @@ mod anchored_parallel_determinism;
 mod anchored_z_span_validation;
 mod anchored_z_validation;
 mod automatic_value_expansion_tdd;
+mod bed_temperature_selection_tdd;
 mod by_object_tool_keys_tdd;
 mod internal_bridge_angle_alignment_tdd;
 mod sidecar_integer_config_spelling_tdd;

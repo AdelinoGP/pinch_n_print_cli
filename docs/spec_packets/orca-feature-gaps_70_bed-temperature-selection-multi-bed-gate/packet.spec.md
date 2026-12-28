@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_70_bed-temperature-selection-multi-bed-gate
-status: draft
+status: implemented
 ---
 
 # Bed-temperature selection, plate-temperature vectors, and multi-bed compatibility gate
@@ -243,3 +243,113 @@ Capture every `cargo test` run with `2>&1 | tee target/test-output.log` (AGENTS.
 - `docs/config/host-keys.toml`: add the 15 `[host_runtime]` rows for P38 + P78 + 12 plate vectors. Check: `rg -q 'curr_bed_type' docs/config/host-keys.toml && rg -q 'support_multi_bed_types' docs/config/host-keys.toml && rg -q 'textured_cool_plate_temp_initial_layer' docs/config/host-keys.toml`
 - `docs/15_config_keys_reference.md`: regenerate via `cargo xtask gen-config-docs`. Check: `cargo xtask gen-config-docs --check && rg -q 'bed_temperature_formula' docs/15_config_keys_reference.md`
 - `docs/specs/orca-feature-gap/map.md` (orchestrator commit, outside concurrent authoring): record ticket `138` resolved and link this packet directory.
+
+## Deviations
+
+- **Per-layer `first_extruder_id` for `by_first_filament` (Rule 8 differential catch).** Install
+  OrcaSlicer 2.5.1 emitted `M140 S75 ; set bed temperature` on layer 2 of the two-tool
+  differential (initial `[60, 80]`, other `[55, 75]`, tools 0 and 1 both used) because canonical
+  `GCode::process_layer` reads `first_extruder_id = layer_tools.extruders.front()` for the layer
+  being processed — in that model the first object on layer 2 is the tool-1 cube. The first cut
+  followed the plan's fixed `rows.first()` value and emitted `M140 S55`; `DefaultGCodeEmitter`'s
+  layer-2 transition now resolves `layer_first_extruder_id` from the second layer row's first
+  entity, matching both `GCode::process_layer` and the installed binary. `by_highest_temp` is
+  unaffected (max over all used tools). Pinned by
+  `second_layer_bed_temperature_first_filament_reads_layer_two_first_tool`
+  (`crates/slicer-gcode/tests/gcode_emit_tdd.rs`).
+- **Negative `hot_plate_temp_initial_layer` (`Design note 2` verification).** Installed
+  OrcaSlicer 2.5.1 accepts `--hot-plate-temp-initial-layer -1` (the config block prints `-1` and
+  the resolved start temperature becomes `M190 S0`), matching canonical `PrintConfig.cpp`
+  omitting `def->min` on this key. The port keeps the explicit `min: Some(0.0), max: Some(300.0)`
+  from the key disposition table and rejects `-1` with `ConfigResolutionError::OutOfRange`
+  (ticket 113 bounds-enforcement rule; negative bed temperatures are nonsensical). No ticket is
+  filed: the packet's Design note 2 called for this differential check specifically.
+- **Vendor-identity gate arm (`is_BBL_printer()`) deferred.** On the installed binary with the
+  Bambu Lab X1 Carbon 0.4 nozzle profile, `Print::validate`'s `is_BBL_printer()` arm rejects a
+  used `eng_plate_temp = 0` even with `support_multi_bed_types = false` (live case
+  `orca_gate_off_pass` returned `Plate 1: Engineering Plate does not support filament 1`). The
+  port's gate activates only on `support_multi_bed_types == true`, so the same config succeeds
+  with the gate off (`multi_bed_gate_rejects_zero_other_layer_temp_for_used_tool`). With
+  `support_multi_bed_types = 1` both reject/accept identically (used-tool reject names the
+  filament, unused-tool pass, initial-zero pass). Rule 9 draft below tracks the vendor predicate.
+- **Rule 9 deferral drafts (unnumbered; orchestrator to file against its ledger):**
+  1. `is_BBL_printer()` vendor-identity predicate for the multi-bed compatibility gate: the port
+     has no vendor-identity concept (only a comment in `crates/slicer-gcode/src/serialize.rs`
+     explaining `printer_model` synthesis), so its `Print::validate` gate intentionally rests on
+     `support_multi_bed_types` alone. Also covers `GCode::export_gcode`'s
+     `filament_printable_reuslt` advisory check over `m_initial_layer_extruders`, deferred in
+     Scope.
+  2. `GCodeProcessor::apply_config` `m_result.bed_type` preview metadata and
+     `ModelArrange.cpp::get_instance_arrange_poly` auto-arrange bed-temperature grouping: no
+     `GCodeProcessor`/multi-plate arranger equivalent in-tree (Scope deferral).
+  3. Retiring `bed_temperature_initial_layer_single` from `machine-gcode-emit.toml` and
+     `ORCA_CONFIG_REJECTED_KEYS` (`crates/slicer-gcode/src/serialize.rs`) once standalone
+     `ConfigView::from_map` unit fixtures and downstream fork/GUI callers migrate to
+     `curr_bed_type` + plate vectors (Scope deferral).
+  4. `GcodeFlavor::set_bed_temperature` formatting reconciliation in
+     `crates/slicer-gcode/src/flavor.rs`: still formats `M140 S{celsius}` / `M190 S{celsius}`
+     without canonical `; set bed temperature` comments (pinned by
+     `gcode_flavor_dialect_tdd::bed_temperature_uniform`), while packet 70 emits canonical
+     `GCodeCommand::Raw` lines; pairs with draft packet 66's `set_temperature` formatting
+     deferral (Scope deferral).
+- **Standalone fallback synthesis scope.** `machine-gcode-emit`'s synthesized PrintStart `M190`
+  runs only when plate keys are present (always true in real `run_slice` after
+  `seed_registry_defaults`); minimal `ConfigView::from_map` fixtures with only
+  `bed_temperature_initial_layer_single` keep the pre-plate no-synthesis behaviour so the existing
+  `machine_gcode_emit_tdd` / `by_object_transition_tdd` standalone suite stays green (AC-6
+  standalone fallback).
+
+## Closure record — Rule 8 live differential
+
+- **Port:** `pnp_cli 0.1.0` (`target/debug/pnp_cli.exe`), modules from `modules/core-modules`,
+  `--no-default-module-paths --no-progress-events`, config JSON snake_case keys.
+- **Oracle:** `C:\Program Files\OrcaSlicer\orca-slicer.exe`, artifact header
+  `; generated by OrcaSlicer 2.5.1`; presets from `target/orca-vendor` (installed `BBL.opc` stamp
+  `2.8.0.16` == vendor `BBL.json` version `02.08.00.16`), machine
+  `Bambu Lab X1 Carbon 0.4 nozzle.json`, process `0.20mm Standard @BBL X1C.json`, filament
+  `Bambu PLA Basic @BBL X1C.json`; CLI overrides use dash keys (`--curr-bed-type`,
+  `--hot-plate-temp-initial-layer`, booleans `--support-multi-bed-types=1`).
+- **Models:** single-tool `resources/20mm_cube.obj`; synthetic two-tool
+  `2tool_cube.3mf` (two cube objects, `Metadata/model_settings.config` extruders `1` and `2`,
+  unpainted; temp dir `C:\Users\agpen\AppData\Local\Temp\opencode\orca-70\2tool_cube.3mf`).
+  Orca overrides verified: `--curr-bed-type` routes `curr_bed_type`; plate temps are filament
+  vectors and accept comma-separated values for the two-tool model.
+
+| Case | OrcaSlicer 2.5.1 | Port `pnp_cli` | Verdict |
+|---|---|---|---|
+| Default Cool Plate, single tool | `M190 S35 ;wait for bed temp`, `M140 S35 ;set bed temp` from X1C template; **no layer-2 `M140`** (35 == 35) | `M190 S35`; **no layer-2 `M140`** | Match on bed selection / silent transition (start template text is profile-specific: pnp default template emits M190 only) |
+| Cool Plate, initial 61 / other 51 | `M190 S61`, layer-2 `M140 S51 ; set bed temperature` | `M190 S61`, `M140 S51 ; set bed temperature` | Match |
+| Engineering Plate, initial 62 / other 52 | `M190 S62`, layer-2 `M140 S52 ; set bed temperature` | `M190 S62`, `M140 S52 ; set bed temperature` | Match |
+| High Temp Plate, initial 63 / other 53 | `M190 S63`, layer-2 `M140 S53 ; set bed temperature` | `M190 S63`, `M140 S53 ; set bed temperature` | Match |
+| Textured PEI Plate, initial 64 / other 54 | `M190 S64`, layer-2 `M140 S54 ; set bed temperature` | `M190 S64`, `M140 S54 ; set bed temperature` | Match |
+| Textured Cool Plate, initial 65 / other 55 | `M190 S65`, layer-2 `M140 S55 ; set bed temperature` | `M190 S65`, `M140 S55 ; set bed temperature` | Match |
+| Supertack Plate, initial 66 / other 56 | `M190 S66`, layer-2 `M140 S56 ; set bed temperature` | `M190 S66`, `M140 S56 ; set bed temperature` | Match |
+| Two tools, `hot_plate_temp_initial_layer = [60,80]`, `hot_plate_temp = [55,75]`, `by_highest_temp` | `M190 S80`, layer-2 `M140 S75 ; set bed temperature` | `M190 S80`, layer-2 `M140 S75 ; set bed temperature` | Match |
+| Two tools, same vectors, `by_first_filament` | `M190 S60`, layer-2 `M140 S75 ; set bed temperature` (layer-2 first tool = tool 1) | `M190 S60`, layer-2 `M140 S75 ; set bed temperature` (after per-layer fix above) | Match |
+| Klipper, Cool Plate 35 / 35 | `M190 S35` (template), layer-2 `M140 S35 ; set bed temperature` (writer state starts 0) | `M190 S35`, layer-2 `M140 S35 ; set bed temperature` | Match |
+| `support_multi_bed_types = 1`, X1C profile, single tool, `eng_plate_temp = 0` | Rejected: `Plate 1: Engineering Plate does not support filament 1` | Rejected (`ConfigResolution`): `Plate does not support filament 1 on Engineering Plate (eng_plate_temp = 0)` | Match (both reject used filament 1) |
+| `support_multi_bed_types = 1`, two tools, `eng_plate_temp = [60,0]` | Rejected: `Plate 1: Engineering Plate does not support filament 2` | Rejected: `Plate does not support filament 2 on Engineering Plate (eng_plate_temp = 0)` | Match (used tool 1 rejects) |
+| `support_multi_bed_types = 1`, single tool, two filaments loaded, `eng_plate_temp = [60,0]`, tool 1 unused | Pass (`M190 S0`, layer-2 `M140 S60`) | Pass with same aligned initial `[0,0]` overrides (`M190 S0`, `M140 S60`) | Match (unused slot ignored) |
+| `support_multi_bed_types = 1`, `eng_plate_temp_initial_layer = 0`, `eng_plate_temp = 60` | Pass (`M190 S0`, layer-2 `M140 S60`) | Pass (`M190 S0`, `M140 S60`) | Match (other-layers key checked) |
+| `support_multi_bed_types` absent, X1C profile, `eng_plate_temp = 0` | Rejected via `is_BBL_printer()` arm | Pass (gate activates on `support_multi_bed_types` only) | Deliberate scope-out divergence (`is_BBL_printer()` Rule 9 draft above) |
+| `hot_plate_temp_initial_layer = -1` | Accepted in config (`-1` echoed); effective start `M190 S0`, layer-2 `M140 S60` | Rejected: `value -1 outside allowed range [0, 300]` | Deliberate bounds-enforcement divergence (`Design note 2`; port min 0) |
+
+Differential logs/artifacts: `C:\Users\agpen\AppData\Local\Temp\opencode\orca-70\matrix\` and
+`orca_matrix.txt` / `pnp_matrix.txt`.
+
+### Gate evidence
+
+Closure run on 2026-12-28 (all commands exited `0`):
+
+- `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check`: exit `0` (48 lockfiles synced, 27 root-workspace members skipped, 39 guests built, `--check` clean).
+- `cargo xtask gen-config-docs --check`: exit `0` (`482 module keys, 97 host keys, 34 Orca deviation(s)`).
+- `cargo build --workspace`: exit `0`.
+- `cargo check --workspace --all-targets`: exit `0`.
+- `cargo clippy --workspace --all-targets -- -D warnings`: exit `0`.
+- `cargo xtask check-literals`: exit `0` (`0 violation(s) in 0 file(s) (watchlist: 240 types)`).
+- `cargo xtask check-test-quality`: exit `0` (`0 finding(s) in 0 file(s) [enforce mode]`).
+- `cargo xtask check-fmt`: exit `0` (`80 package(s) clean`).
+- Packet tests: all AC suites green; closure re-runs after rebuilt guests:
+  - `cargo test -p slicer-runtime --test unit -- host_keys_doc_lock_tdd`: `5 passed; 0 failed` (includes `p38_p78_bed_temperature_keys_match_host_runtime_declarations`).
+  - `cargo test -p slicer-runtime --test integration -- machine_start_end_gcode_emission_tdd bed_temperature_selection_tdd gcode_header_thumbnail_config_blocks_tdd`: `51 passed; 0 failed`.
+  - Non-runtime targeted suites reported green by prior closure run (`slicer-ir` bed_temp, `slicer-config` registry assembly/census/scope/typed ingestion, `slicer-scheduler` config bounds, `slicer-gcode` emit/by-object/flavor, `machine-gcode-emit`, `slicer-runtime` e2e by-object).

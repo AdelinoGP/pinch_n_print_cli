@@ -428,6 +428,67 @@ impl DefaultGCodeEmitter {
         })
     }
 
+    /// Resolves an integer config key for `tool`: the per-tool overlay's
+    /// `extensions[key]`, else the global `resolved_config.extensions[key]`.
+    /// Only [`ConfigValue::Int`] is read in each bucket; a non-int entry falls
+    /// through to the next source.
+    fn tool_extension_i64(&self, tool: u32, key: &str) -> Option<i64> {
+        let per_tool =
+            self.tool_configs
+                .get(&tool)
+                .and_then(|config| match config.extensions.get(key) {
+                    Some(ConfigValue::Int(value)) => Some(*value),
+                    _ => None,
+                });
+        per_tool.or_else(|| match self.resolved_config.extensions.get(key) {
+            Some(ConfigValue::Int(value)) => Some(*value),
+            _ => None,
+        })
+    }
+
+    /// Canonical bed-temperature selector (`GCode::get_highest_bed_temperature`
+    /// and `GCode::get_bed_temperature`, `GCode.cpp`).
+    ///
+    /// Returns `None` when `curr_bed_type` is absent (or not a canonical plate),
+    /// keeping bare `DefaultGCodeEmitter::new(...)` tests silent. Reads the
+    /// active plate's initial-layer or other-layers vector key per `first_layer`
+    /// and delegates the formula to [`slicer_ir::bed_temp::select_bed_temperature`].
+    fn resolve_bed_temperature(
+        &self,
+        first_layer: bool,
+        used_tools: &std::collections::BTreeSet<u32>,
+        first_extruder_id: u32,
+    ) -> Option<i64> {
+        let bed_type = match self.resolved_config.extensions.get("curr_bed_type") {
+            Some(ConfigValue::String(name)) => {
+                slicer_ir::bed_temp::BedType::parse_config_str(name)?
+            }
+            _ => return None,
+        };
+        let formula = match self
+            .resolved_config
+            .extensions
+            .get("bed_temperature_formula")
+        {
+            Some(ConfigValue::String(name)) => {
+                slicer_ir::bed_temp::BedTempFormula::parse_config_str(name)
+                    .unwrap_or(slicer_ir::bed_temp::BedTempFormula::HighestTemp)
+            }
+            _ => slicer_ir::bed_temp::BedTempFormula::HighestTemp,
+        };
+        let key = if first_layer {
+            bed_type.initial_layer_temp_key()
+        } else {
+            bed_type.temp_key()
+        };
+        slicer_ir::bed_temp::select_bed_temperature(
+            formula,
+            used_tools.iter().copied(),
+            first_extruder_id,
+            |tool| self.tool_extension_i64(tool, key),
+        )
+    }
+
     /// `z_hop` for `tool`, in mm: the per-tool value, else the global value,
     /// else canonical's 0.4 mm default.
     ///
@@ -826,6 +887,13 @@ struct EmitState {
     emitted_layer_count: u32,
     /// Highest Z of any emitted row so far (drives the inter-object lift).
     max_printed_z: f32,
+    /// Bed-temperature writer state mirroring `GCodeWriter::m_last_bed_temperature`.
+    /// Zero until a start-time sync (non-Klipper) or a layer-2 / by-object
+    /// transition updates it.
+    last_bed_temperature: i64,
+    /// Number of non-empty instances emitted so far; the first instance seeds
+    /// the bed writer state from the start-time rule (Klipper skips it).
+    finished_instances: u32,
 }
 
 impl EmitState {
@@ -848,6 +916,8 @@ impl EmitState {
             filament_used_mm: Vec::new(),
             emitted_layer_count: 0,
             max_printed_z: 0.0,
+            last_bed_temperature: 0,
+            finished_instances: 0,
         }
     }
 
@@ -1494,6 +1564,48 @@ impl DefaultGCodeEmitter {
 
         let mut summary = InstanceSummary::default();
 
+        // Canonical bed-temperature selection inputs for this instance
+        // (`GCode::get_highest_bed_temperature` over the slice-used filaments):
+        // the first layer's tools come from the first row's entities; the
+        // other-layers tools span every row. The first printing extruder is the
+        // first row's first entity's tool.
+        let first_layer_used_tools = {
+            let mut tools = std::collections::BTreeSet::new();
+            if let Some(first_row) = rows.first() {
+                for entity in &first_row.ordered_entities {
+                    tools.insert(entity.tool_index);
+                }
+            }
+            if tools.is_empty() {
+                tools.insert(state.current_tool);
+            }
+            tools
+        };
+        let first_layer_extruder_id = rows
+            .first()
+            .and_then(|row| row.ordered_entities.first())
+            .map_or(state.current_tool, |entity| entity.tool_index);
+        let other_layer_used_tools: std::collections::BTreeSet<u32> = rows
+            .iter()
+            .flat_map(|row| row.ordered_entities.iter().map(|entity| entity.tool_index))
+            .collect();
+        let first_layer_bed_temp =
+            self.resolve_bed_temperature(true, &first_layer_used_tools, first_layer_extruder_id);
+        if state.finished_instances == 0 {
+            state.last_bed_temperature = if matches!(self.flavor, GcodeFlavor::Klipper) {
+                0
+            } else {
+                first_layer_bed_temp.unwrap_or(0)
+            };
+        } else if let Some(first_layer_bed_temp) = first_layer_bed_temp {
+            // `machine-gcode-emit`'s ByObjectTransition runs the canonical
+            // `_print_first_layer_bed_temperature(..., wait = false)` before
+            // `;OBJECT:<name>`, so the writer state carries that value into
+            // the next instance even under Klipper.
+            state.last_bed_temperature = first_layer_bed_temp;
+        }
+        let mut second_layer_things_done = false;
+
         // Walk layers in order (already Z-sorted by LayerFinalization)
         for layer in rows {
             let layer_z = layer.z;
@@ -1548,6 +1660,35 @@ impl DefaultGCodeEmitter {
                     format_xyz(height_delta, self.gcode_xy_decimals)
                 ),
             });
+
+            // Canonical `GCode::process_layer` / `GCodeWriter::set_bed_temperature`:
+            // on the second layer of an instance, transition from the initial-layer
+            // bed temperature to the other-layers one, emitting only when the
+            // writer state differs (de-dupe by equality).
+            if summary.emitted_rows == 2 && !second_layer_things_done {
+                // Canonical `GCode::process_layer` computes `first_extruder_id`
+                // as `layer_tools.extruders.front()` for the layer being
+                // processed, so `btfFirstFilament` reads the first tool of the
+                // second layer (which can differ from the first layer's first
+                // tool when multiple objects print on a layer).
+                let layer_first_extruder_id = layer
+                    .ordered_entities
+                    .first()
+                    .map_or(first_layer_extruder_id, |entity| entity.tool_index);
+                if let Some(bed_temp) = self.resolve_bed_temperature(
+                    false,
+                    &other_layer_used_tools,
+                    layer_first_extruder_id,
+                ) {
+                    if bed_temp != state.last_bed_temperature {
+                        commands.push(GCodeCommand::Raw {
+                            text: format!("M140 S{bed_temp} ; set bed temperature"),
+                        });
+                        state.last_bed_temperature = bed_temp;
+                    }
+                }
+                second_layer_things_done = true;
+            }
 
             // Cross-layer tool reset: path-optimization-default only records
             // intra-layer tool transitions, so layer N+1's first cluster
@@ -2039,6 +2180,9 @@ impl DefaultGCodeEmitter {
             }
         }
 
+        if summary.emitted_rows > 0 {
+            state.finished_instances += 1;
+        }
         Ok(summary)
     }
 }

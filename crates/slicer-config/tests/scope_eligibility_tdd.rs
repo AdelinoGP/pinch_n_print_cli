@@ -98,6 +98,10 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     // Ticket 05: disabled-module lifecycle is print-wide. Generic claim
     // holders intentionally allow every scope and have no denial roster.
     "pnp_disabled_modules",
+    // P38 + P78 (packet 70): printer-level bed selection and compatibility gate.
+    "curr_bed_type",
+    "bed_temperature_formula",
+    "support_multi_bed_types",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool
@@ -110,6 +114,19 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
     "filament_max_volumetric_speed",
     "nozzle_diameter",
     "retract_length",
+    // P38 + P78 (packet 70): the 12 per-filament plate-temperature vectors.
+    "cool_plate_temp",
+    "cool_plate_temp_initial_layer",
+    "eng_plate_temp",
+    "eng_plate_temp_initial_layer",
+    "hot_plate_temp",
+    "hot_plate_temp_initial_layer",
+    "textured_plate_temp",
+    "textured_plate_temp_initial_layer",
+    "textured_cool_plate_temp",
+    "textured_cool_plate_temp_initial_layer",
+    "supertack_plate_temp",
+    "supertack_plate_temp_initial_layer",
 ];
 
 /// Packet 11's host-published per-object key: canonical-model denied set

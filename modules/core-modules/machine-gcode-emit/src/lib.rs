@@ -223,12 +223,54 @@ impl PostpassModule for MachineGcodeEmit {
         output: &mut GcodeOutputBuilder,
         config: &ConfigView,
     ) -> Result<(), ModuleError> {
-        // Step 1: Read the temperature scalars. Both keys are declared `int`
-        // in this module's manifest, so an always-resolved view holds them;
-        // a missing or wrong-typed value is a config defect, not a
-        // 60 °C / 215 °C fallback.
-        let bed_temp: i64 = config.require_int("bed_temperature_initial_layer_single")?;
+        // Step 1: Read the nozzle temperature scalar. `nozzle_temperature_initial_layer`
+        // is declared `int` in this module's manifest, so an always-resolved view
+        // holds it; a missing or wrong-typed value is a config defect, not a
+        // 215 °C fallback.
         let nozzle_temp: i64 = config.require_int("nozzle_temperature_initial_layer")?;
+
+        // Canonical bed-plate selection (`GCode.cpp` `GCode::_print_first_layer_bed_temperature`
+        // / `GCode::process_layer`): derive the initial-layer and other-layers
+        // bed temperatures from `curr_bed_type`, `bed_temperature_formula`, and
+        // the active plate's `*_plate_temp[_initial_layer]` vectors over the tools
+        // the command stream actually uses. The legacy scalar
+        // `bed_temperature_initial_layer_single` is the fallback only for
+        // minimal standalone `ConfigView::from_map` fixtures without plate keys.
+        let plate_bed_type = match config.get("curr_bed_type") {
+            Some(ConfigValue::String(name)) => slicer_ir::bed_temp::BedType::parse_config_str(name),
+            _ => None,
+        };
+        let plate_bed_selection = plate_bed_type
+            .filter(|bed_type| config.get(bed_type.initial_layer_temp_key()).is_some());
+        let (bed_temp, other_layer_bed_temp, plate_present) =
+            if let Some(bed_type) = plate_bed_selection {
+                let formula = match config.get("bed_temperature_formula") {
+                    Some(ConfigValue::String(name)) => {
+                        slicer_ir::bed_temp::BedTempFormula::parse_config_str(name)
+                            .unwrap_or(slicer_ir::bed_temp::BedTempFormula::HighestTemp)
+                    }
+                    _ => slicer_ir::bed_temp::BedTempFormula::HighestTemp,
+                };
+                let stream_tools = collect_stream_tools(commands);
+                let initial = slicer_ir::bed_temp::select_bed_temperature(
+                    formula,
+                    stream_tools.first_layer_used_tools.iter().copied(),
+                    stream_tools.first_extruder_id,
+                    |tool| tool_config_int(config, tool, bed_type.initial_layer_temp_key()),
+                )
+                .unwrap_or(0);
+                let other = slicer_ir::bed_temp::select_bed_temperature(
+                    formula,
+                    stream_tools.other_layer_used_tools.iter().copied(),
+                    stream_tools.first_extruder_id,
+                    |tool| tool_config_int(config, tool, bed_type.temp_key()),
+                )
+                .unwrap_or(0);
+                (initial, other, true)
+            } else {
+                let legacy = config.require_int("bed_temperature_initial_layer_single")?;
+                (legacy, legacy, false)
+            };
 
         // Step 2: Build the base substitution lookup.
         let mut base_lookup: HashMap<String, String> = HashMap::new();
@@ -240,6 +282,26 @@ impl PostpassModule for MachineGcodeEmit {
             "nozzle_temperature_initial_layer".to_string(),
             nozzle_temp.to_string(),
         );
+        if plate_present {
+            if let Some(bed_type) = plate_bed_selection {
+                if let Some(initial) = tool_config_int(config, 0, bed_type.initial_layer_temp_key())
+                {
+                    base_lookup.insert(
+                        "bed_temperature_initial_layer".to_string(),
+                        initial.to_string(),
+                    );
+                    // Canonical `GCode::_do_export`: `first_layer_bed_temperature`
+                    // is the legacy alias of `bed_temperature_initial_layer`.
+                    base_lookup.insert(
+                        "first_layer_bed_temperature".to_string(),
+                        initial.to_string(),
+                    );
+                }
+                if let Some(other) = tool_config_int(config, 0, bed_type.temp_key()) {
+                    base_lookup.insert("bed_temperature".to_string(), other.to_string());
+                }
+            }
+        }
         // Also include all other string/int/float keys from config for completeness.
         for key in config.keys() {
             if base_lookup.contains_key(&key) {
@@ -416,15 +478,35 @@ impl PostpassModule for MachineGcodeEmit {
         // context, so layer variables stay verbatim here.
         for (idx, point) in INJECTION_POINTS.iter().enumerate() {
             if matches!(&point.site, &InjectionSite::PrintStart) {
-                if let Some(template) = &templates[idx] {
-                    let lookup = site_lookup(&base_lookup, &point.site, None, None, None, 0);
-                    let (resolved, unresolved) = substitute_placeholders(template, &lookup);
-                    unresolved_per_site[idx].extend(unresolved);
-                    if !resolved.trim().is_empty() {
-                        output
-                            .push_raw(resolved)
-                            .map_err(|e| ModuleError::fatal(1, format!("push_raw start: {e}")))?;
+                let resolved = match &templates[idx] {
+                    Some(template) => {
+                        let lookup = site_lookup(&base_lookup, &point.site, None, None, None, 0);
+                        let (resolved, unresolved) = substitute_placeholders(template, &lookup);
+                        unresolved_per_site[idx].extend(unresolved);
+                        resolved
                     }
+                    None => String::new(),
+                };
+                // Canonical `GCode::_do_export`: for non-Klipper flavors the
+                // start block calls `_print_first_layer_bed_temperature(...,
+                // wait = true)` ahead of `machine_start_gcode`, unless the
+                // resolved template itself sets a bed temperature
+                // (`custom_gcode_sets_temperature`, `GCode.cpp`). The legacy
+                // scalar fallback path keeps its pre-plate behaviour.
+                if plate_present
+                    && !matches!(flavor, FlavorClass::Klipper)
+                    && !custom_gcode_sets_temperature(&resolved, 140, 190, false)
+                {
+                    output
+                        .push_raw(format!(
+                            "M190 S{bed_temp} ; set bed temperature and wait for it to be reached"
+                        ))
+                        .map_err(|e| ModuleError::fatal(1, format!("push_raw start bed: {e}")))?;
+                }
+                if !resolved.trim().is_empty() {
+                    output
+                        .push_raw(resolved)
+                        .map_err(|e| ModuleError::fatal(1, format!("push_raw start: {e}")))?;
                 }
             }
         }
@@ -661,15 +743,15 @@ impl PostpassModule for MachineGcodeEmit {
 
             if matches!(&commands[i], GCodeCommand::Raw { text } if text == ";LAYER_CHANGE") {
                 ctx.layer_num += 1;
-                // Stand-in for canonical `GCode::process_layer`'s per-object
-                // second-layer temperature transition, which sets the
-                // other-layers bed temperature in writer state. Under the
-                // single-key model other-layers equals initial-layer (ticket
-                // 138).
+                // Canonical `GCode::process_layer`'s per-object second-layer
+                // temperature transition: the writer state becomes the
+                // other-layers bed temperature, so a later ByObjectTransition
+                // de-dupes against the layer-2 `M140` `DefaultGCodeEmitter`
+                // emitted for this instance.
                 if object_markers > 0 {
                     instance_layer_changes += 1;
                     if instance_layer_changes == 2 {
-                        last_bed_temperature = bed_temp;
+                        last_bed_temperature = other_layer_bed_temp;
                     }
                 }
                 // The emitter always writes `;Z:` and `;HEIGHT:` as the two
@@ -801,6 +883,78 @@ impl PostpassModule for MachineGcodeEmit {
         }
 
         Ok(())
+    }
+}
+
+/// Tool usage read from the command stream before `PrintStart`, mirroring
+/// canonical `GCode::get_highest_bed_temperature`'s `print.get_slice_used_filaments`
+/// inputs.
+struct StreamToolUsage {
+    /// Tools carrying a `Move` on the first layer of an instance (before the
+    /// second `;LAYER_CHANGE` since the latest `;OBJECT:`).
+    first_layer_used_tools: BTreeSet<u32>,
+    /// Every tool carrying a `Move` anywhere in the stream.
+    other_layer_used_tools: BTreeSet<u32>,
+    /// Tool of the first `Move` in the stream (`GCode::get_bed_temperature`
+    /// first printing extruder), defaulting to `0`.
+    first_extruder_id: u32,
+}
+
+/// Scan the command stream once to collect the tools the bed-temperature
+/// formula selects over. Tracks `ToolChange.to` as the live tool and resets the
+/// per-object layer counter on each `;OBJECT:` marker. With no `Move` commands
+/// at all (minimal unit-test fixtures), falls back to every configured tool
+/// and first extruder `0`.
+fn collect_stream_tools(commands: &[GCodeCommand]) -> StreamToolUsage {
+    let mut usage = StreamToolUsage {
+        first_layer_used_tools: BTreeSet::new(),
+        other_layer_used_tools: BTreeSet::new(),
+        first_extruder_id: 0,
+    };
+    let mut current_tool = 0u32;
+    let mut object_layers = 0u32;
+    let mut saw_move = false;
+    for command in commands {
+        match command {
+            GCodeCommand::ToolChange { to, .. } => current_tool = *to,
+            GCodeCommand::Raw { text } if text.starts_with(";OBJECT:") => object_layers = 0,
+            GCodeCommand::Raw { text } if text == ";LAYER_CHANGE" => object_layers += 1,
+            GCodeCommand::Move { .. } => {
+                if !saw_move {
+                    usage.first_extruder_id = current_tool;
+                    saw_move = true;
+                }
+                usage.other_layer_used_tools.insert(current_tool);
+                if object_layers <= 1 {
+                    usage.first_layer_used_tools.insert(current_tool);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !saw_move {
+        usage.first_layer_used_tools = (0..slicer_sdk::host::tool_count().max(1)).collect();
+        usage.other_layer_used_tools = usage.first_layer_used_tools.clone();
+        usage.first_extruder_id = 0;
+    }
+    usage
+}
+
+/// Read an `int` config value from `tool`'s child view, falling back to the
+/// root view (global element 0).
+fn tool_config_int(config: &ConfigView, tool: u32, key: &str) -> Option<i64> {
+    config
+        .for_tool(tool)
+        .and_then(|view| view.get(key))
+        .and_then(config_value_int)
+        .or_else(|| config.get(key).and_then(config_value_int))
+}
+
+/// Extract a `ConfigValue::Int`, ignoring other variants.
+fn config_value_int(value: &ConfigValue) -> Option<i64> {
+    match value {
+        ConfigValue::Int(value) => Some(*value),
+        _ => None,
     }
 }
 

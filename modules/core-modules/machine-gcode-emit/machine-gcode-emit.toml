@@ -129,6 +129,122 @@ max     = 120
 display = "Bed Temperature (Initial Layer)"
 group   = "Machine G-code"
 
+# P38 + P78 (packet orca-feature-gaps_70): co-declare the 14 HOST_RUNTIME_KEYS
+# rows this module reads, with identical type/values/bounds/vector_scope/denied
+# scopes and deliberately NO `default` — a module default for a host key raises
+# `RegistryWarning::ModuleDefaultForHostKey` and never wins (`gcode_flavor`
+# precedent above). `support_multi_bed_types` is host-only (the pre-slice gate
+# reads it) and is not declared here.
+[config.schema.curr_bed_type]
+type          = "enum"
+values        = ["Cool Plate", "Engineering Plate", "High Temp Plate", "Textured PEI Plate", "Textured Cool Plate", "Supertack Plate"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+display       = "Bed Type"
+group         = "Machine G-code"
+
+[config.schema.bed_temperature_formula]
+type          = "enum"
+values        = ["by_first_filament", "by_highest_temp"]
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+display       = "Bed Temperature Formula"
+group         = "Machine G-code"
+
+[config.schema.cool_plate_temp]
+type          = "int"
+min           = 0
+max           = 300
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
+[config.schema.cool_plate_temp_initial_layer]
+type          = "int"
+min           = 0
+max           = 120
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
+[config.schema.eng_plate_temp]
+type          = "int"
+min           = 0
+max           = 300
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
+[config.schema.eng_plate_temp_initial_layer]
+type          = "int"
+min           = 0
+max           = 300
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
+[config.schema.hot_plate_temp]
+type          = "int"
+min           = 0
+max           = 300
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
+[config.schema.hot_plate_temp_initial_layer]
+type          = "int"
+min           = 0
+max           = 300
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
+[config.schema.textured_plate_temp]
+type          = "int"
+min           = 0
+max           = 300
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
+[config.schema.textured_plate_temp_initial_layer]
+type          = "int"
+min           = 0
+max           = 300
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
+[config.schema.textured_cool_plate_temp]
+type          = "int"
+min           = 0
+max           = 300
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
+[config.schema.textured_cool_plate_temp_initial_layer]
+type          = "int"
+min           = 0
+max           = 120
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
+[config.schema.supertack_plate_temp]
+type          = "int"
+min           = 0
+max           = 120
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
+[config.schema.supertack_plate_temp_initial_layer]
+type          = "int"
+min           = 0
+max           = 120
+vector_scope  = "tool"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+group         = "Machine G-code"
+
 [config.schema.nozzle_temperature_initial_layer]
 type    = "int"
 default = 215

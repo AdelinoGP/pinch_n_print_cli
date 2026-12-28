@@ -71,7 +71,7 @@
 use slicer_gcode::emit::SharedEntities;
 use slicer_gcode::{
     partition_instance_rows, DefaultGCodeEmitter, DefaultGCodeSerializer, GCodeEmitError,
-    GCodeEmitter, GCodeSerializer,
+    GCodeEmitter, GCodeSerializer, GcodeFlavor,
 };
 use slicer_ir::{
     ConfigValue, EntitySpeedProfile, ExtrusionPath3D, ExtrusionRole, FeedrateConfig, GCodeCommand,
@@ -2755,4 +2755,103 @@ fn point_annotations_follow_entity_rows() {
         vec![201],
         "object B keeps exactly its own point annotation"
     );
+}
+
+/// AC-5 (packet `orca-feature-gaps_70`): in a two-object sequential print with
+/// `hot_plate_temp_initial_layer = 70` and `hot_plate_temp = 60`, each object
+/// emits its own layer-2 `M140 S60 ; set bed temperature`, because the
+/// inter-object transition re-syncs the writer state to the initial-layer
+/// temperature before each subsequent instance. That reset applies under
+/// Klipper too (canonical `GCode::_do_export` calls
+/// `_print_first_layer_bed_temperature(..., wait = false)` at every transition),
+/// even though Klipper skips the start-time sync for the first instance.
+#[test]
+fn second_layer_bed_temperature_resets_per_object() {
+    let rows = vec![
+        row(
+            0,
+            0.2,
+            vec![
+                entity(OBJECT_A, 101, 10.0, 0.2, 0),
+                entity(OBJECT_B, 201, 50.0, 0.2, 0),
+            ],
+        ),
+        row(
+            1,
+            0.4,
+            vec![
+                entity(OBJECT_A, 102, 10.0, 0.4, 0),
+                entity(OBJECT_B, 202, 50.0, 0.4, 0),
+            ],
+        ),
+    ];
+    let objects = vec![object(OBJECT_A), object(OBJECT_B)];
+    for flavor in [GcodeFlavor::Marlin, GcodeFlavor::Klipper] {
+        let mut config = ResolvedConfig::default();
+        config.extensions.insert(
+            "print_sequence".to_string(),
+            ConfigValue::String("by object".to_string()),
+        );
+        config.extensions.insert(
+            "curr_bed_type".to_string(),
+            ConfigValue::String("High Temp Plate".to_string()),
+        );
+        config.extensions.insert(
+            "hot_plate_temp_initial_layer".to_string(),
+            ConfigValue::Int(70),
+        );
+        config
+            .extensions
+            .insert("hot_plate_temp".to_string(), ConfigValue::Int(60));
+        let gcode = DefaultGCodeEmitter::new("bed-temp-reset-test".to_string())
+            .with_resolved_config(config)
+            .with_flavor(flavor)
+            .emit_gcode_for(&rows, &objects)
+            .expect("two-object two-layer emission must succeed");
+        let commands = &gcode.commands;
+        let m140_positions: Vec<usize> = commands
+            .iter()
+            .enumerate()
+            .filter_map(|(index, command)| match command {
+                GCodeCommand::Raw { text } if text == "M140 S60 ; set bed temperature" => {
+                    Some(index)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            m140_positions.len(),
+            2,
+            "{flavor:?}: each instance must emit its own layer-2 M140 S60; commands: {commands:?}"
+        );
+        let object_b_marker = commands
+            .iter()
+            .position(
+                |command| matches!(command, GCodeCommand::Raw { text } if text == ";OBJECT:obj-b"),
+            )
+            .expect("second instance marker must exist");
+        assert!(
+            m140_positions[0] < object_b_marker,
+            "{flavor:?}: first object's layer-2 M140 must precede the second object"
+        );
+        assert!(
+            m140_positions[1] > object_b_marker,
+            "{flavor:?}: second object's layer-2 M140 must follow the second object marker"
+        );
+        for &position in &m140_positions {
+            let height_before = commands[..position]
+                .iter()
+                .rposition(|command| {
+                    matches!(command, GCodeCommand::Raw { text } if text.starts_with(";HEIGHT:"))
+                })
+                .expect("a layer marker triple must precede the M140");
+            assert!(
+                matches!(
+                    &commands[height_before + 1],
+                    GCodeCommand::Raw { text } if text == "M140 S60 ; set bed temperature"
+                ),
+                "{flavor:?}: M140 must sit immediately after ;HEIGHT:"
+            );
+        }
+    }
 }
