@@ -518,7 +518,18 @@ Layer::Infill
                    at Layer::Perimeters commit)
   Output: InfillIR
   Purpose: Infill pattern generation (rectilinear, gyroid, TPMS, lightning,
-           lateral-lattice, lateral-honeycomb, locked-zag, etc.).
+           lateral-lattice, lateral-honeycomb, locked-zag, crosshatch,
+           monotonic, monotonicline, alignedrectilinear, concentric,
+           hilbert-curve, archimedean-chords, octagram-spiral, etc.).
+           Surface-filler holders: `monotonic-infill`, `monotonicline-infill`,
+           `alignedrectilinear-infill`, `concentric-infill`,
+           `hilbert-curve-infill`, `archimedean-chords-infill` and
+           `octagram-spiral-infill` hold the top, bottom and internal-solid
+           claims (packet 14); `concentric-infill`, `monotonicline-infill` and
+           the three plane-path fillers are order-locked surface fills whose
+           paths bypass the infill linker (locked surface fills pass through
+           unchanged; the linker carves their swept footprint from untagged
+           fill).
            Each fill claim holder reads exactly one of:
              claim:sparse-fill → SlicedRegion.sparse_infill_area → SparseInfill
              claim:top-fill    → SlicedRegion.top_solid_fill     → TopSolidInfill

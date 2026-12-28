@@ -46,6 +46,7 @@ mod integrated_parity_seam_planner_tdd;
 mod integrated_parity_skirt_brim_tdd;
 mod integrated_parity_support_planner_tdd;
 mod integrated_parity_support_surface_ironing_tdd;
+mod integrated_parity_surface_fillers_tdd;
 mod integrated_parity_top_surface_ironing_tdd;
 mod integrated_parity_traditional_support_tdd;
 mod integrated_parity_tree_support_tdd;

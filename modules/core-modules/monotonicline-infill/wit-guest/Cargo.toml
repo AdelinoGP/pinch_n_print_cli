@@ -1,0 +1,16 @@
+[package]
+name = "monotonicline-infill-guest"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+monotonicline-infill = { path = "..", default-features = false }
+
+[workspace]
+
+[features]
+default = []
+wasm-guest = ["monotonicline-infill/wasm-guest"]

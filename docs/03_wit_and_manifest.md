@@ -1343,11 +1343,11 @@ requires = []                     # claim slots that MUST be held by another mod
 | `slice-postprocessor`     | Recognized claim for a module that mutates `SliceIR` polygons after initial slicing; no current core manifest holds it. |
 | `gcode-postprocessor`     | Recognized claim for a PostPass module that processes the `GCodeCommand` stream; no current core manifest holds it. |
 | `text-postprocessor`      | Recognized claim for a PostPass module that mutates the final G-code text string; no current core manifest holds it. |
-| `claim:top-fill`          | Held by the module producing `TopSolidInfill` extrusions on this layer.  |
-| `claim:bottom-fill`       | Held by the module producing `BottomSolidInfill` extrusions.             |
+| `claim:top-fill`          | Held by the module producing `TopSolidInfill` extrusions on this layer (`rectilinear-infill`, `gyroid-infill`, `monotonic-infill`, `monotonicline-infill`, `alignedrectilinear-infill`, `concentric-infill`, `hilbert-curve-infill`, `archimedean-chords-infill`, `octagram-spiral-infill`). |
+| `claim:bottom-fill`       | Held by the module producing `BottomSolidInfill` extrusions (same holders as `claim:top-fill`). |
 | `claim:bridge-fill`       | Held by the module producing `BridgeInfill` extrusions.                  |
 | `claim:sparse-fill`       | Held by the module producing `SparseInfill` extrusions (`rectilinear-infill`, `gyroid-infill`, `crosshatch-infill`, `lightning-infill`, `lateral-lattice-infill`, `lateral-honeycomb-infill`, `locked-zag-infill`). |
-| `claim:internal-solid-fill` | Held by the module producing `InternalSolidInfill` extrusions (deep top/bottom shells and converted islands; selected by `internal_solid_fill_holder`, ADR-0076). |
+| `claim:internal-solid-fill` | Held by the module producing `InternalSolidInfill` extrusions (deep top/bottom shells and converted islands; selected by `internal_solid_fill_holder`, ADR-0076). Surface fillers holding it include `rectilinear-infill`, `gyroid-infill`, `monotonic-infill`, `monotonicline-infill`, `alignedrectilinear-infill`, `concentric-infill`, `hilbert-curve-infill`, `archimedean-chords-infill` and `octagram-spiral-infill`. |
 | `claim:raft-fill`         | Held by `com.core.raft-default` under the SDK's `RaftInfill` role mapping (packet 240b; ADR-0009). |
 | `claim:ironing`           | Held by the module producing `Ironing` extrusions (`top-surface-ironing`). |
 | `claim:authored-coloring` | Capability claim a module discloses to request per-path tool authorship (`ExtrusionPath3D.tool_index`; ADR-0058). Disclosure alone grants nothing: the grant is two-sided, and also requires the fill-role claim the module holds for the region to be listed in that region's `fill_authored_coloring` config key. Ungranted — or out of range against `tool-count` — the authored value is silently stripped to `None` at the infill commit boundary and the host resolves the region tool as before. |
@@ -1427,7 +1427,7 @@ interface-holder geometry: both `traditional-support` and
 (`n_contact_loops = 1`, the top-interface role), matching canonical's
 pattern-independent loop pass; neither tree engine runs them.
 
-The five fill-role claims (`claim:top-fill`, `claim:bottom-fill`, `claim:bridge-fill`, `claim:sparse-fill`, `claim:internal-solid-fill`) were added in packet 37 and the internal-solid packet. A single module may hold multiple fill-role claims (e.g. `rectilinear-infill` holds all five by default). Claim-conflict validation runs in DAG validation pass 2; per-region overrides may transfer a fill-role claim to a different module.
+The five fill-role claims (`claim:top-fill`, `claim:bottom-fill`, `claim:bridge-fill`, `claim:sparse-fill`, `claim:internal-solid-fill`) were added in packet 37 and the internal-solid packet. A single module may hold multiple fill-role claims (e.g. `rectilinear-infill` holds all five by default; the packet-14 surface fillers `monotonicline-infill`, `alignedrectilinear-infill`, `concentric-infill`, `hilbert-curve-infill`, `archimedean-chords-infill` and `octagram-spiral-infill` each hold `claim:top-fill`, `claim:bottom-fill` and `claim:internal-solid-fill`). Claim-conflict validation runs in DAG validation pass 2; per-region overrides may transfer a fill-role claim to a different module.
 
 ### Holder identifier matching
 

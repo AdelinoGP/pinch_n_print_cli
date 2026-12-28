@@ -44,6 +44,12 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "lightning-infill",
     "machine-gcode-emit",
     "monotonic-infill",
+    "monotonicline-infill",
+    "alignedrectilinear-infill",
+    "concentric-infill",
+    "hilbert-curve-infill",
+    "archimedean-chords-infill",
+    "octagram-spiral-infill",
     "lateral-lattice-infill",
     "lateral-honeycomb-infill",
     "locked-zag-infill",
@@ -143,6 +149,25 @@ path = "../../modules/core-modules/crosshatch-infill"
 
 [dev-dependencies.monotonic-infill]
 path = "../../modules/core-modules/monotonic-infill"
+
+[dev-dependencies.monotonicline-infill]
+path = "../../modules/core-modules/monotonicline-infill"
+
+[dev-dependencies.alignedrectilinear-infill]
+path = "../../modules/core-modules/alignedrectilinear-infill"
+
+[dev-dependencies.concentric-infill]
+path = "../../modules/core-modules/concentric-infill"
+
+[dev-dependencies.hilbert-curve-infill]
+path = "../../modules/core-modules/hilbert-curve-infill"
+
+[dev-dependencies.archimedean-chords-infill]
+path = "../../modules/core-modules/archimedean-chords-infill"
+
+[dev-dependencies.octagram-spiral-infill]
+path = "../../modules/core-modules/octagram-spiral-infill"
+
 
 [dev-dependencies.lateral-lattice-infill]
 path = "../../modules/core-modules/lateral-lattice-infill"

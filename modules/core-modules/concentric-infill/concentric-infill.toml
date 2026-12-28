@@ -1,0 +1,93 @@
+[module]
+id           = "com.core.concentric-infill"
+version      = "0.1.0"
+display-name = "Concentric Infill"
+description  = "Concentric solid infill holder (canonical FillConcentric, Arachne branch)"
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "Layer::Infill"
+
+[ir-access]
+reads  = ["SliceIR"]
+writes = ["InfillIR"]
+
+[claims]
+# ADR-0076: this canonical pattern is a legal value for the top, bottom and
+# internal-solid pattern axes, so this holder declares all three.
+holds = [
+    "claim:top-fill",
+    "claim:bottom-fill",
+    "claim:internal-solid-fill",
+]
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema]
+
+[config.schema.line_width]
+type    = "float"
+min     = 0.0
+max     = 2.0
+display = "Line Width"
+group   = "Infill"
+
+[config.schema.nozzle_diameter]
+type    = "float"
+vector_scope = "extruder"
+default = 0.4
+min     = 0.1
+max     = 2.0
+unit    = "mm"
+display = "Nozzle diameter"
+group   = "Infill"
+# ADR-0069: tool-capable — statable at tool scope, denied at every narrower scope.
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.initial_layer_line_width]
+# Host key: omit `default` (the host channel owns it; S9).
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+min     = 0.0
+max     = 2.0
+display = "Initial Layer Line Width"
+group   = "Infill"
+
+[config.schema.internal_solid_infill_line_width]
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+default = 0.0
+min     = 0.0
+max     = 2.0
+display = "Internal Solid Infill Line Width"
+group   = "Infill"
+
+[config.schema.top_surface_line_width]
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+default = 0.0
+min     = 0.0
+max     = 2.0
+display = "Top Surface Line Width"
+group   = "Infill"
+
+[config.schema.seam_gap]
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+default = "10%"
+min     = 0.0
+display = "Seam gap"
+group   = "Infill"
+denied_scopes = ["tool"]
+description = "Length clipped from the end of every concentric path (canonical Layer::make_fills loop_clipping; FillConcentric::_fill_surface_single clip_end)."
+
+[hints]
+estimated-ms-per-layer = 10
+layer-parallel-safe    = true

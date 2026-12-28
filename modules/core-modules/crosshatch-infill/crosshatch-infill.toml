@@ -86,6 +86,24 @@ display     = "Fill Multiline"
 group       = "Infill"
 description = "Number of sparse infill lines emitted per canonical pattern line (canonical FillBase.cpp multiline_fill); values above 1 also apply connect_infill's short-arc skip of N * spacing."
 
+[config.schema.sparse_infill_smooth_factor]
+type        = "percent"
+default     = "0%"
+min         = 0.0
+max         = 100.0
+display     = "Sparse Infill Smooth Factor"
+group       = "Infill"
+description = "Corner rounding of the crosshatch pattern before the clip (canonical group_fills assigns smooth_factor only for smoothable sparse patterns; FillCrossHatch::_fill_surface_single calls smooth_polylines_corners)."
+
+[config.schema.resolution]
+type    = "float"
+default = 0.01
+min     = 0.0
+unit    = "mm"
+display = "Resolution"
+description = "Slicing-time contour simplification — Douglas-Peucker tolerance applied to the region contour and to each hole before wall generation (mm). OrcaSlicer `ExPolygon::simplify_p` at `surface_simplify_resolution`, called immediately before the wall pass. Canonical clamps values below 0.001 mm to 0.001 mm (`DynamicPrintConfig::normalize_fdm`), so zero means the 1 um floor, not \"off\"."
+group   = "Quality"
+
 [config.schema.align_infill_direction_to_model]
 type        = "bool"
 display     = "Align directions to model"
