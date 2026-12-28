@@ -19,6 +19,9 @@ fuzzy-skin = { path = "../../modules/core-modules/fuzzy-skin", optional = true }
 gyroid-infill = { path = "../../modules/core-modules/gyroid-infill", optional = true }
 monotonic-infill = { path = "../../modules/core-modules/monotonic-infill", optional = true }
 crosshatch-infill = { path = "../../modules/core-modules/crosshatch-infill", optional = true }
+lateral-lattice-infill = { path = "../../modules/core-modules/lateral-lattice-infill", optional = true }
+lateral-honeycomb-infill = { path = "../../modules/core-modules/lateral-honeycomb-infill", optional = true }
+locked-zag-infill = { path = "../../modules/core-modules/locked-zag-infill", optional = true }
 infill-linker = { path = "../../modules/core-modules/infill-linker", optional = true }
 layer-planner-default = { path = "../../modules/core-modules/layer-planner-default", optional = true }
 lightning-infill = { path = "../../modules/core-modules/lightning-infill", optional = true }
@@ -48,7 +51,7 @@ default = []
 wasm-guest = ["slicer-sdk/wasm-guest"]
 # Every core module enabled at once. Transport adapters that ship the complete
 # integrated tier (pnp-wasm, slicer-runtime's `integrated-all`) select this
-# instead of repeating the 31-module list.
+# instead of repeating the 34-module list.
 integrated-all = [
     "arachne-perimeters",
     "classic-perimeters",
@@ -57,8 +60,11 @@ integrated-all = [
     "fuzzy-skin",
     "gyroid-infill",
     "infill-linker",
+    "lateral-honeycomb-infill",
+    "lateral-lattice-infill",
     "layer-planner-default",
     "lightning-infill",
+    "locked-zag-infill",
     "machine-gcode-emit",
     "monotonic-infill",
     "overhang-classifier-default",
@@ -90,6 +96,9 @@ fuzzy-skin = ["dep:fuzzy-skin"]
 gyroid-infill = ["dep:gyroid-infill"]
 monotonic-infill = ["dep:monotonic-infill"]
 crosshatch-infill = ["dep:crosshatch-infill"]
+lateral-lattice-infill = ["dep:lateral-lattice-infill"]
+lateral-honeycomb-infill = ["dep:lateral-honeycomb-infill"]
+locked-zag-infill = ["dep:locked-zag-infill"]
 infill-linker = ["dep:infill-linker"]
 layer-planner-default = ["dep:layer-planner-default"]
 lightning-infill = ["dep:lightning-infill"]

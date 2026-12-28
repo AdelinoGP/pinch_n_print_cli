@@ -91,7 +91,6 @@ fn min_density_config() -> ConfigView {
     );
     map.insert("top_surface_speed".into(), ConfigValue::Float(60.0));
     map.insert("internal_bridge_angle".into(), ConfigValue::Float(0.0));
-    map.insert("infill_shift_step".into(), ConfigValue::Float(0.0));
     map.insert("bridge_speed".into(), ConfigValue::Float(25.0));
     map.insert("line_width".into(), ConfigValue::Float(0.4));
     map.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));

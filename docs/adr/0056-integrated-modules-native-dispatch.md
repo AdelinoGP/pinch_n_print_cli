@@ -176,4 +176,7 @@ from `MeshIR` identically on the native and WASM legs and the previous
 thread-local state is restored on every return and unwind. The Decision 4
 parity tests for `monotonic-infill` and `crosshatch-infill` carry an
 off-origin object `MeshIR` through both legs so the object-bbox anchor is
-checked identically on both.
+checked identically on both. The Decision 4 parity tests for
+`lateral-lattice-infill`, `lateral-honeycomb-infill` and `locked-zag-infill`
+(packet `orca-feature-gaps_13_infill-pattern-specific-keys`) do the same;
+`locked-zag-infill` runs with `symmetric_infill_y_axis` both off and on.

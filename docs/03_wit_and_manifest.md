@@ -1346,7 +1346,7 @@ requires = []                     # claim slots that MUST be held by another mod
 | `claim:top-fill`          | Held by the module producing `TopSolidInfill` extrusions on this layer.  |
 | `claim:bottom-fill`       | Held by the module producing `BottomSolidInfill` extrusions.             |
 | `claim:bridge-fill`       | Held by the module producing `BridgeInfill` extrusions.                  |
-| `claim:sparse-fill`       | Held by the module producing `SparseInfill` extrusions.                  |
+| `claim:sparse-fill`       | Held by the module producing `SparseInfill` extrusions (`rectilinear-infill`, `gyroid-infill`, `crosshatch-infill`, `lightning-infill`, `lateral-lattice-infill`, `lateral-honeycomb-infill`, `locked-zag-infill`). |
 | `claim:internal-solid-fill` | Held by the module producing `InternalSolidInfill` extrusions (deep top/bottom shells and converted islands; selected by `internal_solid_fill_holder`, ADR-0076). |
 | `claim:raft-fill`         | Held by `com.core.raft-default` under the SDK's `RaftInfill` role mapping (packet 240b; ADR-0009). |
 | `claim:ironing`           | Held by the module producing `Ironing` extrusions (`top-surface-ironing`). |

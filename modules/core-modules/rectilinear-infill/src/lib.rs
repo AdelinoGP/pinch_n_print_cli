@@ -81,9 +81,6 @@ pub struct RectilinearInfill {
     dont_filter_internal_bridges: bool,
     enable_extra_bridge_layer: bool,
     internal_bridge_angle: f32,
-    /// Per-layer scan-line shift step (mm). Alternates sign each layer
-    /// to interleave, not stack. Default 0.0 (no shift).
-    infill_shift_step: f32,
     /// Sparse multiline count (`fill_multiline`, canonical `FillParams.multiline`).
     fill_multiline: i64,
     /// Canonical `align_infill_direction_to_model` (host key, default false).
@@ -180,7 +177,6 @@ impl LayerModule for RectilinearInfill {
         let dont_filter_internal_bridges = config.require_bool("dont_filter_internal_bridges")?;
         let enable_extra_bridge_layer = config.require_bool("enable_extra_bridge_layer")?;
         let internal_bridge_angle = required_speed("internal_bridge_angle")?;
-        let infill_shift_step = config.require_float("infill_shift_step")? as f32;
 
         Ok(Self {
             density,
@@ -201,7 +197,6 @@ impl LayerModule for RectilinearInfill {
             dont_filter_internal_bridges,
             enable_extra_bridge_layer,
             internal_bridge_angle,
-            infill_shift_step,
             fill_multiline: config.require_int("fill_multiline")?,
             align_infill_direction_to_model: config
                 .get_bool("align_infill_direction_to_model")
@@ -251,13 +246,6 @@ impl LayerModule for RectilinearInfill {
             self.enable_extra_bridge_layer,
             self.internal_bridge_angle,
         );
-
-        // Per-layer pattern shift: alternates sign each layer so scan lines
-        // interleave rather than stack. OrcaSlicer's raw `pattern_shift` is
-        // always 0 for plain rectilinear; the user-facing per-layer shift is
-        // `infill_shift_step` applied here.
-        let x_shift_units = slicer_ir::mm_to_units(self.infill_shift_step)
-            * if layer_index.is_multiple_of(2) { 1 } else { -1 };
 
         // Per-role per-polygon emit (Q3 + Q5 partition contract): the host
         // pre-partitions every region's wall-inset into five pairwise-disjoint
@@ -430,7 +418,7 @@ impl LayerModule for RectilinearInfill {
                             &ExtrusionRole::SparseInfill,
                             region_line_width,
                             false,
-                            x_shift_units,
+                            0,
                         );
                         for path in paths {
                             let _ = output.push_sparse_path(path);
@@ -465,7 +453,7 @@ impl LayerModule for RectilinearInfill {
                         &role,
                         solid_line_width,
                         true,
-                        x_shift_units,
+                        0,
                     );
                     for path in paths {
                         let _ = output.push_solid_path(path);
@@ -501,7 +489,7 @@ impl LayerModule for RectilinearInfill {
                         &role,
                         solid_line_width,
                         true,
-                        x_shift_units,
+                        0,
                     );
                     for path in paths {
                         let _ = output.push_solid_path(path);
@@ -539,7 +527,7 @@ impl LayerModule for RectilinearInfill {
                         &role,
                         solid_line_width,
                         true,
-                        x_shift_units,
+                        0,
                     );
                     for path in paths {
                         let _ = output.push_solid_path(path);
@@ -723,7 +711,7 @@ impl LayerModule for RectilinearInfill {
                         &bridge_role,
                         bridge_width,
                         false,
-                        x_shift_units,
+                        0,
                     );
                     for path in paths {
                         let _ = output.push_solid_path(path);
@@ -1060,7 +1048,6 @@ mod tests {
             ConfigValue::Bool(false),
         );
         fields.insert("internal_bridge_angle".to_string(), ConfigValue::Float(0.0));
-        fields.insert("infill_shift_step".to_string(), ConfigValue::Float(0.0));
         fields.insert("fill_multiline".to_string(), ConfigValue::Int(1));
         let config = ConfigView::from_map(fields);
         let module = RectilinearInfill::from_config(&config).unwrap();

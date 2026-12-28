@@ -107,7 +107,6 @@ fn resolved(width: f64) -> ResolvedConfig {
         ("internal_solid_infill_speed", 60.0),
         ("sparse_infill_speed", 60.0),
         ("internal_bridge_angle", 0.0),
-        ("infill_shift_step", 0.0),
         ("infill_direction", 45.0),
     ] {
         extensions.insert(key.into(), ConfigValue::Float(value));
@@ -182,7 +181,6 @@ fn historical_invocation_config() -> Arc<ConfigView> {
         ("internal_solid_infill_speed", 60.0),
         ("sparse_infill_speed", 60.0),
         ("internal_bridge_angle", 0.0),
-        ("infill_shift_step", 0.0),
         ("infill_direction", 45.0),
     ] {
         values.insert(key.into(), ConfigValue::Float(value));

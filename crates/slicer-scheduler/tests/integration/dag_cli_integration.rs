@@ -253,8 +253,9 @@ fn dag_claims_returns_interchangeable_for_multi_holder_claims() {
     assert_eq!(exit, 0);
     let claims = json["claims"].as_array().expect("claims array");
     assert!(!claims.is_empty(), "core-modules has declared claims");
-    // claim:sparse-fill is held by crosshatch, gyroid, lightning, and
-    // rectilinear infill modules — must be reported interchangeable.
+    // claim:sparse-fill is held by crosshatch, gyroid, lateral-lattice,
+    // lateral-honeycomb, lightning, locked-zag, and rectilinear infill
+    // modules — must be reported interchangeable.
     let sparse = claims
         .iter()
         .find(|c| c["id"].as_str() == Some("claim:sparse-fill"))
@@ -274,10 +275,13 @@ fn dag_claims_returns_interchangeable_for_multi_holder_claims() {
         vec![
             "com.core.crosshatch-infill",
             "com.core.gyroid-infill",
+            "com.core.lateral-honeycomb-infill",
+            "com.core.lateral-lattice-infill",
             "com.core.lightning-infill",
+            "com.core.locked-zag-infill",
             "com.core.rectilinear-infill",
         ],
-        "claim:sparse-fill holders must be exactly the measured four modules"
+        "claim:sparse-fill holders must be exactly the measured seven modules"
     );
 }
 

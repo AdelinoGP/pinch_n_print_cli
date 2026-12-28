@@ -11,10 +11,16 @@ use fuzzy_skin::FuzzySkinModule;
 use gyroid_infill::GyroidInfill;
 #[cfg(feature = "infill-linker")]
 use infill_linker::InfillLinker;
+#[cfg(feature = "lateral-honeycomb-infill")]
+use lateral_honeycomb_infill::LateralHoneycombInfill;
+#[cfg(feature = "lateral-lattice-infill")]
+use lateral_lattice_infill::LateralLatticeInfill;
 #[cfg(feature = "layer-planner-default")]
 use layer_planner_default::DefaultLayerPlanner;
 #[cfg(feature = "lightning-infill")]
 use lightning_infill::LightningInfill;
+#[cfg(feature = "locked-zag-infill")]
+use locked_zag_infill::LockedZagInfill;
 #[cfg(feature = "machine-gcode-emit")]
 use machine_gcode_emit::MachineGcodeEmit;
 #[cfg(feature = "monotonic-infill")]
@@ -104,6 +110,21 @@ manifest_const!(
     MONOTONIC_INFILL_MANIFEST,
     "monotonic-infill",
     "../../../modules/core-modules/monotonic-infill/monotonic-infill.toml"
+);
+manifest_const!(
+    LATERAL_LATTICE_INFILL_MANIFEST,
+    "lateral-lattice-infill",
+    "../../../modules/core-modules/lateral-lattice-infill/lateral-lattice-infill.toml"
+);
+manifest_const!(
+    LATERAL_HONEYCOMB_INFILL_MANIFEST,
+    "lateral-honeycomb-infill",
+    "../../../modules/core-modules/lateral-honeycomb-infill/lateral-honeycomb-infill.toml"
+);
+manifest_const!(
+    LOCKED_ZAG_INFILL_MANIFEST,
+    "locked-zag-infill",
+    "../../../modules/core-modules/locked-zag-infill/locked-zag-infill.toml"
 );
 manifest_const!(
     INFILL_LINKER_MANIFEST,
@@ -322,6 +343,27 @@ integrated_registry!(
         MonotonicInfill,
         "com.core.monotonic-infill",
         "integrated://monotonic-infill"
+    ),
+    (
+        "lateral-lattice-infill",
+        LATERAL_LATTICE_INFILL_MANIFEST,
+        LateralLatticeInfill,
+        "com.core.lateral-lattice-infill",
+        "integrated://lateral-lattice-infill"
+    ),
+    (
+        "lateral-honeycomb-infill",
+        LATERAL_HONEYCOMB_INFILL_MANIFEST,
+        LateralHoneycombInfill,
+        "com.core.lateral-honeycomb-infill",
+        "integrated://lateral-honeycomb-infill"
+    ),
+    (
+        "locked-zag-infill",
+        LOCKED_ZAG_INFILL_MANIFEST,
+        LockedZagInfill,
+        "com.core.locked-zag-infill",
+        "integrated://locked-zag-infill"
     ),
     (
         "infill-linker",
@@ -573,6 +615,9 @@ mod classic_perimeters_tests {
     not(feature = "gyroid-infill"),
     not(feature = "crosshatch-infill"),
     not(feature = "monotonic-infill"),
+    not(feature = "lateral-lattice-infill"),
+    not(feature = "lateral-honeycomb-infill"),
+    not(feature = "locked-zag-infill"),
     not(feature = "infill-linker"),
     not(feature = "layer-planner-default"),
     not(feature = "lightning-infill"),
@@ -612,6 +657,9 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "gyroid-infill"),
     not(feature = "crosshatch-infill"),
     not(feature = "monotonic-infill"),
+    not(feature = "lateral-lattice-infill"),
+    not(feature = "lateral-honeycomb-infill"),
+    not(feature = "locked-zag-infill"),
     not(feature = "infill-linker"),
     not(feature = "layer-planner-default"),
     not(feature = "lightning-infill"),
@@ -702,6 +750,9 @@ mod hybrid_pilot_tests {
     feature = "gyroid-infill",
     feature = "crosshatch-infill",
     feature = "monotonic-infill",
+    feature = "lateral-lattice-infill",
+    feature = "lateral-honeycomb-infill",
+    feature = "locked-zag-infill",
     feature = "infill-linker",
     feature = "layer-planner-default",
     feature = "lightning-infill",
@@ -886,8 +937,9 @@ mod full_coverage_tests {
 
         let unique: BTreeSet<_> = dependency_features.iter().collect();
         assert_eq!(unique.len(), dependency_features.len());
-        // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1) = 31.
-        assert_eq!(dependency_features.len(), 31);
+        // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
+        // + Packet 13 (3) = 34.
+        assert_eq!(dependency_features.len(), 34);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

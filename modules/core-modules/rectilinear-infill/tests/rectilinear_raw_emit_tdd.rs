@@ -146,7 +146,6 @@ fn baseline_config() -> ConfigViewBuilder {
         .bool("dont_filter_internal_bridges", false)
         .bool("enable_extra_bridge_layer", false)
         .float("internal_bridge_angle", 0.0)
-        .float("infill_shift_step", 0.0)
 }
 
 fn make_config(density: f64, angle: f64, speed: f64, line_width: f64) -> ConfigView {
@@ -864,13 +863,9 @@ fn solid_surfaces_use_full_density_and_role_width() {
 // ---------------------------------------------------------------------------
 // Test 6 — AC-7
 // ---------------------------------------------------------------------------
-/// AC-7: Two consecutive layers interleave, not stack. The module's
-/// per-layer x-shift alternates sign, so layer N+1's scan lines are
-/// offset from layer N's. Layer N+1's set of endpoints is not a
-/// subset of layer N's. Also: with `infill_shift_step` nonzero, the
-/// scan-line start x is offset by ±shift — verified by comparing a
-/// layer 0 run with shift=0 to a layer 0 run with shift=1.0mm; the
-/// endpoint x-coordinates must differ by exactly 1mm.
+/// AC-7: Two consecutive layers interleave, not stack: the scan angle
+/// alternates by 90 degrees per layer (`FillBase::_layer_angle`), so the
+/// layer N+1 endpoint set is not a subset of layer N's.
 #[test]
 fn pattern_shift_interleaves_layers() {
     let config = make_config(0.2, 0.0, 50.0, 0.4);
@@ -964,76 +959,76 @@ fn pattern_shift_interleaves_layers() {
         "AC-7: layer 1 (angle=0) should remain horizontal, avg dy={}",
         avg_dy_1
     );
+}
 
-    // AC-7 second part: with `infill_shift_step` nonzero, the scan-line
-    // start x is offset by ±shift. To pin the x-shift path
-    // (FillRectilinear.cpp:3023-3024) directly, compare layer 0 with
-    // shift=A to layer 0 with shift=0: their endpoints should differ in
-    // x by exactly the shift amount.
-    let shift_mm = 1.0_f64;
-    let config_shift = make_config_with_shift(0.2, 0.0, 50.0, 0.4, shift_mm);
-    let module_shift = RectilinearInfill::from_config(&config_shift).unwrap();
-    let region_shift = make_sparse_region(square_polygon(5.0, 5.0, 10.0), 0.3);
-    let mut output_shift = InfillOutputBuilder::new();
-    module_shift
-        .run_infill(
-            0,
-            &[region_shift],
-            &empty_paint_view(),
-            &mut output_shift,
-            &config_shift,
-        )
-        .unwrap();
-    let paths_shift = output_shift.sparse_paths();
-    assert!(
-        !paths_shift.is_empty(),
-        "AC-7: layer 0 with shift should have paths"
-    );
-
-    let config_no_shift = make_config(0.2, 0.0, 50.0, 0.4);
-    let module_no_shift = RectilinearInfill::from_config(&config_no_shift).unwrap();
-    let region_no_shift = make_sparse_region(square_polygon(5.0, 5.0, 10.0), 0.3);
-    let mut output_no_shift = InfillOutputBuilder::new();
-    module_no_shift
-        .run_infill(
-            0,
-            &[region_no_shift],
-            &empty_paint_view(),
-            &mut output_no_shift,
-            &config_no_shift,
-        )
-        .unwrap();
-    let paths_no_shift = output_no_shift.sparse_paths();
-
-    // For each scan-line row (matching y within 100 units), the
-    // leftmost x endpoint should differ by exactly the shift amount.
-    let expected_x_shift_units = slicer_ir::mm_to_units(shift_mm as f32);
-    let mut x_diffs: Vec<i64> = Vec::new();
-    for p_shift in paths_shift.iter() {
-        for p_no_shift in paths_no_shift.iter() {
-            let y_shift = slicer_ir::mm_to_units(p_shift.points[0].y);
-            let y_no_shift = slicer_ir::mm_to_units(p_no_shift.points[0].y);
-            if (y_shift - y_no_shift).abs() < 100 {
-                let x_shift = slicer_ir::mm_to_units(p_shift.points[0].x);
-                let x_no_shift = slicer_ir::mm_to_units(p_no_shift.points[0].x);
-                x_diffs.push(x_shift - x_no_shift);
-            }
+/// AC-9 (X2 / ticket 236): canonical `Layer::make_fills` (`Fill.cpp`) applies
+/// `infill_shift_step` only to `ipCrossZag` and `ipLockedZag`; plain
+/// rectilinear sparse and solid fills are never shifted. Authoring the key
+/// must leave `SparseInfill` and `TopSolidInfill` endpoints identical.
+#[test]
+fn infill_shift_step_does_not_shift_rectilinear() {
+    let build_region = |sq: ExPolygon, z: f32| {
+        let mut region = SliceRegionViewBuilder::new()
+            .object_id("obj1")
+            .region_id(1)
+            .add_polygon(sq.clone())
+            .add_infill_area(sq.clone())
+            .sparse_infill_area(vec![sq.clone()])
+            .top_shell_index(Some(0))
+            .top_solid_fill(vec![sq])
+            .effective_layer_height(0.2)
+            .z(z)
+            .has_nonplanar(false)
+            .build();
+        region.set_held_claims(vec!["claim:top-fill".into(), "claim:sparse-fill".into()]);
+        region
+    };
+    let run =
+        |shift_mm: Option<f64>, layer_index: u32| -> Vec<(Vec<Vec<Point2>>, Vec<Vec<Point2>>)> {
+            let config = match shift_mm {
+                Some(shift) => make_config_with_shift(0.2, 0.0, 50.0, 0.4, shift),
+                None => make_config(0.2, 0.0, 50.0, 0.4),
+            };
+            let module = RectilinearInfill::from_config(&config).unwrap();
+            let region = build_region(
+                square_polygon(5.0, 5.0, 10.0),
+                0.3 + layer_index as f32 * 0.2,
+            );
+            let mut output = InfillOutputBuilder::new();
+            module
+                .run_infill(
+                    layer_index,
+                    &[region],
+                    &empty_paint_view(),
+                    &mut output,
+                    &config,
+                )
+                .unwrap();
+            let sparse: Vec<Vec<Point2>> = output
+                .sparse_paths()
+                .iter()
+                .map(|p| p.points.iter().map(|q| Point2::from_mm(q.x, q.y)).collect())
+                .collect();
+            let top: Vec<Vec<Point2>> = output
+                .solid_paths()
+                .iter()
+                .filter(|p| p.role == slicer_ir::ExtrusionRole::TopSolidInfill)
+                .map(|p| p.points.iter().map(|q| Point2::from_mm(q.x, q.y)).collect())
+                .collect();
+            assert!(!sparse.is_empty(), "population guard: sparse paths exist");
+            assert!(!top.is_empty(), "population guard: top solid paths exist");
+            vec![(sparse, top)]
+        };
+    for layer_index in [4_u32, 5] {
+        let baseline = run(None, layer_index);
+        for shift in [0.4_f64, 1.0_f64] {
+            let shifted = run(Some(shift), layer_index);
+            assert_eq!(
+                shifted, baseline,
+                "infill_shift_step={shift} must not move rectilinear sparse or solid lines (layer {layer_index})"
+            );
         }
     }
-    assert!(
-        !x_diffs.is_empty(),
-        "AC-7: no comparable endpoints found between shift and no-shift layer 0 outputs"
-    );
-    let all_match_shift = x_diffs
-        .iter()
-        .all(|&d| (d - expected_x_shift_units).abs() <= 10);
-    assert!(
-        all_match_shift,
-        "AC-7: with infill_shift_step={}mm, x-offset of layer 0 endpoints should be ~{} units; got diffs {:?}",
-        shift_mm,
-        expected_x_shift_units,
-        x_diffs
-    );
 }
 
 // ---------------------------------------------------------------------------

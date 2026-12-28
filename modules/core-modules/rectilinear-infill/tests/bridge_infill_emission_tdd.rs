@@ -60,7 +60,6 @@ fn baseline_config_unseeded() -> ConfigViewBuilder {
         .bool("dont_filter_internal_bridges", false)
         .bool("enable_extra_bridge_layer", false)
         .float("internal_bridge_angle", 0.0)
-        .float("infill_shift_step", 0.0)
 }
 
 /// Seed the newly declared required nozzle for every existing bound-view
