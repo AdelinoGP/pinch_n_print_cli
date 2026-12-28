@@ -3033,11 +3033,67 @@ pub fn fill_surface_by_lines(expoly: &ExPolygon, params: &LinesParams) -> LinesO
         pinch_contours_insert_phony_outer_intersections(&mut segs);
         let mut regions = generate_montonous_regions(&mut segs);
         connect_monotonic_regions(&mut regions, &poly_with_offset, &segs);
+        let first_region_vline = regions
+            .iter()
+            .map(|region| region.left.vline.min(region.right.vline))
+            .min();
+        let last_region_vline = regions
+            .iter()
+            .map(|region| region.left.vline.max(region.right.vline))
+            .max();
         if !regions.is_empty() {
             let mut rng = Mt19937_64::new(5489);
             let path = chain_monotonic_regions(&regions, &poly_with_offset, &segs, &mut rng);
             polylines_from_paths(&path, &regions, &poly_with_offset, &segs, &mut polylines);
         }
+        // A vertical line whose chord lies entirely between the outer and inner
+        // offset contours crosses the outer contour only: near 45-degree corners
+        // its intersections are exactly [OUTER_LOW, OUTER_HIGH]. The monotonic
+        // regions are seeded only from INNER_LOW lines, so those extreme corner
+        // scan lines are not represented in any region and would be dropped,
+        // leaving an unprinted triangle at the two perpendicular corners.
+        // Emit each outer-only span as its own two-point scan line, keeping the
+        // left-of-regions lines before the monotonic path and right-of-regions
+        // lines after it so scan-line precedence holds.
+        let mut leading_outer_lines: Vec<Vec<Point2>> = Vec::new();
+        let mut trailing_outer_lines: Vec<Vec<Point2>> = Vec::new();
+        let mut middle_outer_lines: Vec<Vec<Point2>> = Vec::new();
+        for (vline_idx, vline) in segs.iter().enumerate() {
+            let mut i = 0usize;
+            while i + 1 < vline.intersections.len() {
+                if vline.intersections[i].ty == InterType::OuterLow
+                    && vline.intersections[i + 1].ty == InterType::OuterHigh
+                {
+                    let span = vec![
+                        Point2 {
+                            x: vline.pos,
+                            y: vline.intersections[i].pos(),
+                        },
+                        Point2 {
+                            x: vline.pos,
+                            y: vline.intersections[i + 1].pos(),
+                        },
+                    ];
+                    let vline_i32 = vline_idx as i32;
+                    if first_region_vline.is_none_or(|first| vline_i32 < first) {
+                        leading_outer_lines.push(span);
+                    } else if last_region_vline.is_none_or(|last| vline_i32 > last) {
+                        trailing_outer_lines.push(span);
+                    } else {
+                        middle_outer_lines.push(span);
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        if !leading_outer_lines.is_empty() {
+            leading_outer_lines.extend(polylines);
+            polylines = leading_outer_lines;
+        }
+        polylines.extend(middle_outer_lines);
+        polylines.extend(trailing_outer_lines);
     } else {
         for vline in &segs {
             let mut i = 0usize;
@@ -3541,6 +3597,57 @@ mod tests {
             assert_eq!(pl[0].y, pl[1].y);
             assert_ne!(pl[0].x, pl[1].x);
         }
+    }
+
+    /// At a 45-degree scan direction on an axis-aligned square, the extreme
+    /// first and last scan lines cross only the outer offset contour (their
+    /// chord fits entirely inside the 0.45*spacing rim between the outer and
+    /// inner offsets). The monotonic branch must emit those corner lines too,
+    /// matching the non-monotonic raw spans; otherwise the two perpendicular
+    /// corners are left as unprinted triangles.
+    #[test]
+    fn monotonic_includes_outer_only_corner_scan_lines_at_45_degrees() {
+        let expoly = square(0.0, 0.0, 18.1426);
+        let spacing = spacing_units_045_02();
+        let mut line_sets: Vec<Vec<Vec<(i64, i64)>>> = Vec::new();
+        for monotonic in [false, true] {
+            let params = LinesParams {
+                spacing_units: spacing,
+                density: 1.0,
+                angle_rad: std::f64::consts::FRAC_PI_4,
+                reference: Point2::from_mm(0.0, 0.0),
+                monotonic,
+                dont_connect: true,
+                dont_adjust: false,
+                ..LinesParams::default()
+            };
+            let out = fill_surface_by_lines(&expoly, &params);
+            assert!(
+                !out.polylines.is_empty(),
+                "population guard: monotonic={monotonic} emits scan lines"
+            );
+            let mut lines: Vec<Vec<(i64, i64)>> = out
+                .polylines
+                .iter()
+                .map(|polyline| {
+                    let mut points: Vec<(i64, i64)> =
+                        polyline.iter().map(|point| (point.x, point.y)).collect();
+                    points.sort_unstable();
+                    points
+                })
+                .collect();
+            lines.sort();
+            line_sets.push(lines);
+        }
+        assert_eq!(
+            line_sets[0], line_sets[1],
+            "monotonic and non-monotonic scan-line sets must agree at 45 degrees"
+        );
+        assert_eq!(
+            line_sets[0].len(),
+            63,
+            "expected 61 inner scan lines plus the 2 outer-only corner lines"
+        );
     }
 
     fn point_to_segment_distance_mm(p: Point2, a: Point2, b: Point2) -> f64 {

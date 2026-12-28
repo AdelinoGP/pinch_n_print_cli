@@ -29,7 +29,6 @@ use slicer_core::flow::{
     flow_to_width, line_width_to_spacing, resolve_role_width, RoleWidthContext,
 };
 use slicer_core::plane_path::{fill_plane_path, CenterOfSurface, PlanePathKind, PlanePathParams};
-use slicer_core::polygon_ops::{offset_with_miter_limit, OffsetJoinType};
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Point3WithWidth,
     Polygon,
@@ -272,15 +271,14 @@ impl LayerModule for OctagramSpiralInfill {
                 } else {
                     CenterOfSurface::EachSurface
                 };
-                let inset = offset_with_miter_limit(
-                    polys,
-                    -0.5 * spacing_mm,
-                    OffsetJoinType::Miter,
-                    3.0,
-                    0.0,
-                );
+                // `polys` is already the host-partitioned fill polygon (the
+                // wall inset that region_partition derives from the perimeter
+                // stage). Clipping the generated path directly to it gives the
+                // same centreline extent as rectilinear/monotonic fills and
+                // avoids double-applying `Fill::fill_surface`'s half-spacing
+                // inset, which would leave an unprinted ring at the inner wall.
                 let out_width = flow_to_width(spacing_mm, layer_height);
-                for expoly in &inset {
+                for expoly in polys {
                     let local = translate_expolygon(expoly, center.x, center.y);
                     let params = PlanePathParams {
                         spacing_mm: f64::from(spacing_mm),
