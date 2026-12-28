@@ -19,6 +19,11 @@ fn config() -> slicer_ir::ConfigView {
         .float("top_surface_line_width", 0.0)
         .float("internal_solid_infill_line_width", 0.0)
         .float("sparse_infill_line_width", 0.0)
+        // Packet 64 manifest defaults (required reads); narrow split off so
+        // these baseline fill tests keep their pre-packet geometry (narrow
+        // coverage is proved in narrow_internal_solid_tdd.rs).
+        .bool("detect_narrow_internal_solid_infill", false)
+        .float("seam_gap", 0.04)
         .build()
 }
 

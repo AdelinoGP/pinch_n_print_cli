@@ -131,6 +131,13 @@ fn resolved(width: f64) -> ResolvedConfig {
     extensions.insert("wall_loops".into(), ConfigValue::Int(2));
     extensions.insert("extra_perimeters".into(), ConfigValue::Int(0));
     extensions.insert("support_raft_layers".into(), ConfigValue::Int(0));
+    // Packet 12 / packet 64 required reads (manifest defaults).
+    extensions.insert("fill_multiline".into(), ConfigValue::Int(1));
+    extensions.insert(
+        "detect_narrow_internal_solid_infill".into(),
+        ConfigValue::Bool(true),
+    );
+    extensions.insert("seam_gap".into(), ConfigValue::Float(0.04));
     extensions.insert(
         "wall_sequence".into(),
         ConfigValue::String("InnerOuter".into()),
@@ -190,9 +197,14 @@ fn historical_invocation_config() -> Arc<ConfigView> {
         ("thick_internal_bridges", true),
         ("dont_filter_internal_bridges", false),
         ("enable_extra_bridge_layer", false),
+        // Packet 64 required read (manifest default).
+        ("detect_narrow_internal_solid_infill", true),
     ] {
         values.insert(key.into(), ConfigValue::Bool(value));
     }
+    // Packet 12 / packet 64 required reads (manifest defaults).
+    values.insert("fill_multiline".into(), ConfigValue::Int(1));
+    values.insert("seam_gap".into(), ConfigValue::Float(0.04));
     Arc::new(ConfigView::from_map(values))
 }
 

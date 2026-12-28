@@ -36,6 +36,11 @@ pub struct InfillOutputCollected {
     pub raft_fill: Vec<Vec<ExPolygon>>,
     /// Origin tags parallel to `raft_fill`.
     pub raft_fill_origins: Vec<Option<OriginId>>,
+    /// Narrow internal-solid polygon groups emitted by the guest, one entry per
+    /// `push_narrow_internal_solid_fill` push (packet 64).
+    pub narrow_internal_solid_fill: Vec<Vec<ExPolygon>>,
+    /// Origin tags parallel to `narrow_internal_solid_fill`.
+    pub narrow_internal_solid_fill_origins: Vec<Option<OriginId>>,
 }
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@ package slicer:prepass-support-geometry@2.1.0;
 
 interface support-geometry-types {
     use slicer:types/geometry.{ex-polygon, point3};
-    use slicer:ir-handles/ir-handles@1.0.0.{paint-value};
+    use slicer:ir-handles/ir-handles@2.0.0.{paint-value};
 
     type object-id = string;
     type region-id = string;
@@ -164,7 +164,7 @@ interface support-geometry {
 
 interface exact-z-support-query {
     use slicer:types/geometry.{ex-polygon};
-    use slicer:ir-handles/ir-handles@1.0.0.{paint-value};
+    use slicer:ir-handles/ir-handles@2.0.0.{paint-value};
     record query-result {
         z-units: s64,
         occupancy: list<ex-polygon>,
@@ -179,7 +179,7 @@ world support-geometry-module {
     import slicer:common/host-services;
     import slicer:common/profiling;
     import slicer:config/config-types;
-    import slicer:ir-handles/ir-handles@1.0.0;
+    import slicer:ir-handles/ir-handles@2.0.0;
     import slicer:prepass-types/prepass-types;
     import support-geometry-types;
     import exact-z-support-query;

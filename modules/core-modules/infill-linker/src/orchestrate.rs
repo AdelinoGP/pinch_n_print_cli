@@ -288,6 +288,14 @@ pub fn orchestrate_infill(
         for path in buckets[index].solid.drain(..) {
             output.push_solid_path(path)?;
         }
+        // ADR-0028 full re-emit contract: the narrow internal-solid polygon
+        // bucket belongs to this region and must be re-emitted verbatim, even
+        // when the region's paths moved to a `majority_owner` (packet 64 D6).
+        // Canonical never links or clips concentric-internal loops, and the
+        // bucket is the exact area `infill-gap-fill` must exclude.
+        if !region.narrow_internal_solid_fill.is_empty() {
+            output.push_narrow_internal_solid_fill(region.narrow_internal_solid_fill.clone())?;
+        }
     }
 
     Ok(())

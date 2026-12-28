@@ -961,7 +961,7 @@ fn emit_world_preamble(world_name: &str, _world_namespace: &str, inline_wit: &st
 
     // Extract the package name for brace-wrapping, keeping any declared
     // version suffix: e.g. "package slicer:types;" → "slicer:types", and
-    // "package slicer:ir-handles@1.0.0;" → "slicer:ir-handles@1.0.0".
+    // "package slicer:ir-handles@2.0.0;" → "slicer:ir-handles@2.0.0".
     fn extract_dep_pkg_name(dep_wit: &str) -> &str {
         for (i, c) in dep_wit.char_indices() {
             if c == '\n' {
@@ -4603,6 +4603,16 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                     polygons.iter().map(__slicer_ir_expolygon_to_wit).collect();
                 let _ = wit.push_raft_fill(&areas);
             }
+            let narrow_origins = sdk.narrow_internal_solid_fill_origins();
+            for (i, polygons) in sdk.narrow_internal_solid_fill().iter().enumerate() {
+                if let Some(origin) = &narrow_origins[i] {
+                    let chain = __slicer_ir_variant_chain_to_wit(&origin.variant_chain)?;
+                    let _ = wit.set_current_origin(&origin.object_id, &origin.region_id.to_string(), &chain);
+                }
+                let areas: ::std::vec::Vec<WitExPolygon> =
+                    polygons.iter().map(__slicer_ir_expolygon_to_wit).collect();
+                let _ = wit.push_narrow_internal_solid_fill(&areas);
+            }
             Ok(())
         }
     };
@@ -5130,6 +5140,11 @@ fn build_layer_infill_postprocess_glue(self_ty: &syn::Type, preparation: bool) -
                 solid_infill: r.solid_infill.iter().map(__slicer_wit_path_to_ir).collect(),
                 ironing: r.ironing.iter().map(__slicer_wit_path_to_ir).collect(),
                 internal_bridge_infill: ::std::vec::Vec::new(),
+                narrow_internal_solid_fill: r
+                    .narrow_internal_solid_fill
+                    .iter()
+                    .map(__slicer_wit_expolygon_to_ir)
+                    .collect(),
             })
         }).collect::<::std::result::Result<
             ::std::vec::Vec<_>,

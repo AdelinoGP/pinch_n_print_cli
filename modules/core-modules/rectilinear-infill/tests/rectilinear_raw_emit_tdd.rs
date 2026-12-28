@@ -146,6 +146,11 @@ fn baseline_config() -> ConfigViewBuilder {
         .bool("dont_filter_internal_bridges", false)
         .bool("enable_extra_bridge_layer", false)
         .float("internal_bridge_angle", 0.0)
+        // Packet 64 manifest defaults; the narrow split is off here so these
+        // baseline fill tests keep their pre-packet geometry (narrow coverage
+        // is proved in narrow_internal_solid_tdd.rs).
+        .bool("detect_narrow_internal_solid_infill", false)
+        .float("seam_gap", 0.04)
 }
 
 fn make_config(density: f64, angle: f64, speed: f64, line_width: f64) -> ConfigView {

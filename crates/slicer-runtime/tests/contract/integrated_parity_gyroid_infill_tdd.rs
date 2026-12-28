@@ -63,10 +63,15 @@ fn integrated_parity_gyroid_infill() {
             ),
         ],
     ] {
-        let mut config_entries = std::collections::HashMap::from([(
-            "fill_multiline".to_string(),
-            slicer_ir::ConfigValue::Int(1),
-        )]);
+        let mut config_entries = std::collections::HashMap::from([
+            ("fill_multiline".to_string(), slicer_ir::ConfigValue::Int(1)),
+            // Packet 64 manifest defaults (required reads).
+            (
+                "detect_narrow_internal_solid_infill".to_string(),
+                slicer_ir::ConfigValue::Bool(true),
+            ),
+            ("seam_gap".to_string(), slicer_ir::ConfigValue::Float(0.04)),
+        ]);
         for (key, value) in extra {
             config_entries.insert(key, value);
         }

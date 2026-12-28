@@ -2,7 +2,7 @@ package slicer:prepass-slice-postprocess@1.0.0;
 
 interface slice-postprocess-types {
     use slicer:config/config-types.{config-view};
-    use slicer:ir-handles/ir-handles@1.0.0.{paint-value};
+    use slicer:ir-handles/ir-handles@2.0.0.{paint-value};
     use slicer:types/geometry.{ex-polygon};
 
     type object-id = string;
@@ -71,7 +71,7 @@ world slice-postprocess-module {
     import slicer:common/host-services;
     import slicer:common/profiling;
     import slicer:config/config-types;
-    import slicer:ir-handles/ir-handles@1.0.0;
+    import slicer:ir-handles/ir-handles@2.0.0;
     import slicer:prepass-types/prepass-types;
     import slice-postprocess-types;
     export slice-postprocess;

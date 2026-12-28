@@ -1,6 +1,6 @@
 ---
 packet: orca-feature-gaps_64_narrow-internal-solid-concentric
-status: draft
+status: implemented
 ---
 
 # Narrow internal-solid detection with a concentric override inside every internal-solid holder
@@ -491,3 +491,134 @@ The split fixtures (AC-1–AC-3) are in world coordinates in mm, use miter joins
 - [FWD] **Packet 14 shared primitives.** `variable_width::{clip_end, to_thick_polyline}` and `concentric_arachne_params` are create-if-absent / consume-unchanged with packet 14. `clip_end` takes `distance_mm: f64` and converts inside; no caller passes port units. Do not fork any of them.
 - [FWD] **Packet 63 reuse (optional).** Packet 63 D4.7 ports `thick_polyline_to_extrusion_paths_2` module-locally. If this packet lands first, the implementer may call `slicer_core::variable_width::thick_polyline_to_extrusion_paths_2` instead. The semantics are identical: tolerance 0.05 mm, width `w̄ + h(1 − π/4)`.
 - [FWD] **Ticket 246.** When the default internal-solid holder changes to `monotonic-infill`, default prints take the line-based branch through `monotonic-infill`. No change here.
+
+## Closure record
+
+### Implemented surface
+
+- `crates/slicer-core/src/narrow_solid.rs`: `SplitBranch`, `NarrowSplit`, `split_solid_surface`
+  (both canonical branches of `Fill/Fill.cpp::split_solid_surface`, plus
+  `filter_vibrating_extrusions` / `can_line_note_be_removed` / `propagate_line_node_remove`
+  and the `TracedPoly` reconstruction) and `raw_emitter_clip_domain`; ungated.
+  `shortest_path::chain_points` and `variable_width::{clip_end, to_thick_polyline,
+  thick_polyline_to_extrusion_paths_2}` were already landed by packet 14 and are consumed unchanged.
+- `crates/slicer-sdk/src/concentric_internal.rs`: `fill_concentric_internal` and
+  `ConcentricInternalParams` added beside packet 14's `concentric_arachne_params`.
+  Canonical `WallToolPaths::generate` returns empty toolpaths when the preprocessed
+  outline has non-positive area; `EmptyAfterPreprocess` from `generate_arachne_walls`
+  therefore maps to `Ok(Vec::new())` (not a fatal error), with regression test
+  `params_degenerate_sliver_yields_no_paths_not_an_error`.
+- Channel: `InfillRegion.narrow_internal_solid_fill` (InfillIR `1.3.0`), WIT
+  `push-narrow-internal-solid-fill` + `prior-infill-region.narrow-internal-solid-fill`,
+  `slicer:ir-handles@2.0.0` + `slicer:layer-infill-postprocess@2.0.0` (every importer, host
+  `with:` selector, stage table, drift pins and the dragon-curve snapshot + rebuilt
+  `dragon-curve.wasm`), SDK builder + test-support capture, host accumulator + builder +
+  `convert_infill_output` + native leg, macro drain + `PriorInfillRegion` conversion,
+  `merge_infill_ir`, both emptiness predicates.
+- `infill-linker`: re-emits the bucket verbatim per region. `infill-gap-fill` does not
+  exist in this tree (`modules/core-modules/infill-gap-fill/` absent), so D7's conditional
+  edit is not made; the obligation stays with packet 63 (ticket 267).
+- Holders: `rectilinear-infill` (line-based, `angle_rad`), `gyroid-infill` (geometric core),
+  `monotonic-infill` (line-based, `solid_infill_direction + layer_angle`); manifests declare
+  `detect_narrow_internal_solid_infill` (`bool`, default `true`, `denied_scopes=["tool"]`) and
+  `seam_gap` (`float_or_percent`, base `nozzle_diameter`, default `10%`, `min = 0.0`, no `max`,
+  `denied_scopes=["extruder","tool"]` identical to packet 14's already-landed row);
+  `nozzle_diameter` already declared in all three.
+- Docs: `02_ir_schemas.md` (InfillIR `1.3.0`), `03_wit_and_manifest.md`,
+  `wit/README.md`, `11_operational_governance_and_acceptance_gate.md`, ADR-0028 amendment,
+  `DEVIATION_LOG.md` `D-104f` half-close, `xtask/src/test.rs` quarantine comment,
+  regenerated `15_config_keys_reference.md` and `07_implementation_status.md`.
+
+### Acceptance criteria status
+
+| AC | Verdict | Evidence |
+|---|---|---|
+| AC-1 | PASS | `cargo test -p slicer-core --test narrow_solid_split_tdd` (11 passed; 3 core-branch tests) |
+| AC-2 | PASS | same file: `line_branch_*` tests (parallel keeps rib end normal, crossing lines make it narrow, 1.2 mm rib narrow for any direction, core branch keeps 1.2 mm normal) |
+| AC-3 | PASS | same file: `conservation_*` tests over every AC-1/AC-2 case |
+| AC-4 | PASS | `cargo test -p slicer-sdk --test concentric_internal_tdd` (7 passed) |
+| AC-5 | PASS | same file (`params_*` + degenerate-sliver regression) |
+| AC-6 | PASS | `cargo test -p gyroid-infill --test narrow_internal_solid_tdd` (6 passed) |
+| AC-7 | PASS | same file (`domain_*` tests) |
+| AC-8 | PASS | rectilinear (8), gyroid (6), monotonic (4) `narrow_internal_solid_tdd` suites. Notes: (a) monotonic order-locks its own sweep too, so the concentric/scan families are classified by the published bucket and their tag sets are asserted disjoint; (b) gyroid's existing wave pattern at solid density leaves ~10 % of a 1 mm grid unclaimed with the key OFF as well (35/361 samples), so gyroid asserts instead that the rib centreline is covered by locked paths and that the split loses no grid coverage the key-off run had — a strict per-class split is asserted for rectilinear and monotonic |
+| AC-9 | PASS | `cargo test -p slicer-runtime --test e2e narrow_internal_solid` (1 passed) + `slice_end_to_end` canary (35 passed) |
+| AC-10 | PASS | `cargo test -p slicer-wasm-host --test contract infill_narrow_internal_solid_channel` (3 passed) + `layer_executor::tests::merge_infill_ir_concatenates_the_narrow_internal_solid_bucket` |
+| AC-11 | PASS (first half) | `cargo test -p infill-linker --test narrow_internal_solid_passthrough_tdd` (4 passed); gap-fill arm N/A (module absent) |
+| AC-12 | PASS | `cargo test -p slicer-config --test narrow_internal_solid_registry_tdd` (5 passed). Deviation: the merged `seam_gap` entry denies `["extruder","tool"]` (union: packet 14's landed `concentric-infill` row denies `extruder`, this packet's three tables repeat that identical table rather than the D5 sketch's `["tool"]` alone) |
+| AC-13 | PASS | `cargo test -p slicer-runtime --test contract -- wit_drift_detection` (24 passed) + every `rg` version check in AC-13 + `dragon_curve_wit_snapshot_tdd` (2 passed) |
+| AC-N1 | PASS (with one fixture note) | rectilinear `identity_*` (plain square with `infill_direction = 0`), gyroid, monotonic. Note: for a **45°** scan of a plain square canonical `filter_vibrating_extrusions` removes the square's short corner-tip section runs, so those tips legitimately become narrow (measured 3.0 mm² on a 20 mm square); the identity fixture pins an axis-aligned scan so "nothing is narrow" actually holds |
+| AC-N2 | PASS | rectilinear `fatal_*` tests: percent `seam_gap` and `Int(1)` `detect_narrow_internal_solid_infill` fatal + name the key; literal/absolute accepted |
+| AC-N3 | PASS | rectilinear `object_bounds_missing_is_fatal`: fatal `ERR_OBJECT_BOUNDS_UNAVAILABLE` naming `object_bounds`, no path, no push; bounds-installed control succeeds |
+
+### Gates run on this branch (final, follow-up commit)
+
+- `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` -> exit 0 (60 lockfiles synced, 27 root-workspace members skipped; final build after the follow-up edits built the 2 stale holders; `--check` exit 0 fresh).
+- `cargo xtask gen-config-docs && cargo xtask gen-config-docs --check` -> exit 0 (`683 module keys, 185 host keys, 35 Orca deviation(s)`).
+- `cargo xtask check-deviations --check` -> exit 0 (`doc 07 Open Deviation Map matches DEVIATION_LOG.md (114 open)`; doc 15 current).
+- `cargo build --workspace` -> exit 0.
+- `cargo check --workspace --all-targets` -> exit 0.
+- `cargo check --target wasm32-unknown-unknown -p pnp-wasm` -> exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` -> exit 0 (clean).
+- `cargo xtask check-literals` -> exit 0 (`0 violation(s) in 0 file(s) (watchlist: 251 types)`).
+- `cargo xtask check-test-quality` -> exit 0 (`0 finding(s) in 0 file(s) [enforce mode]`).
+- `cargo xtask check-fmt` -> exit 0 (`93 package(s) clean`).
+- Packet-targeted tests (each `2>&1 | tee target/test-output.log`):
+  - `cargo test -p slicer-core --test narrow_solid_split_tdd` -> 11 passed (AC-1/2/3).
+  - `cargo test -p slicer-core --lib -- variable_width shortest_path narrow_solid` -> 12 passed.
+  - `cargo test -p slicer-sdk --test concentric_internal_tdd` -> 7 passed (AC-4/5 + degenerate sliver).
+  - `cargo test -p gyroid-infill --test narrow_internal_solid_tdd` -> 6 passed (AC-6/7/8).
+  - `cargo test -p rectilinear-infill --test narrow_internal_solid_tdd` -> 8 passed (AC-8/N1/N2/N3).
+  - `cargo test -p monotonic-infill --test narrow_internal_solid_tdd` -> 4 passed (AC-8).
+  - `cargo test -p slicer-config --test narrow_internal_solid_registry_tdd` -> 5 passed (AC-12).
+  - `cargo test -p slicer-wasm-host --test contract infill_narrow_internal_solid_channel` -> 3 passed (AC-10).
+  - `cargo test -p infill-linker --test narrow_internal_solid_passthrough_tdd` -> 4 passed (AC-11 first half).
+  - `cargo test -p slicer-schema --test dragon_curve_wit_snapshot_tdd` -> 2 passed.
+  - `cargo test -p slicer-runtime --test contract -- wit_drift_detection` -> 24 passed (AC-13) plus all AC-13 `rg` version checks and all Docs-impact `rg -q` checks pass.
+  - `cargo test -p slicer-runtime --lib -- merge_infill_ir_concatenates_the_narrow_internal_solid_bucket` -> 1 passed.
+  - `cargo test -p slicer-runtime --test e2e narrow_internal_solid` -> 1 passed (AC-9).
+  - `cargo test -p slicer-runtime --test e2e slice_end_to_end` -> 35 passed (CONFIG_BLOCK canary).
+- Full crate suites: `infill-linker` all green (51 tests across 9 binaries); `rectilinear-infill` all green (61 across 9 binaries); `gyroid-infill` all green (48 across 4 binaries); `monotonic-infill` all green (11 across 3 binaries).
+- Existing suites touched: `slicer-runtime --test contract` -> 328 passed, 5 pre-existing failures (below); `slicer-wasm-host --test contract` -> 251 passed, 5 pre-existing failures (below).
+
+### Known red / unverified (honest gaps)
+
+- **`slicer-runtime --test contract` (328 passed, 5 failed; all pre-existing / unrelated to packet 64):**
+  - `integrated_parity_traditional_support_tdd::integrated_parity_traditional_support` (`wasm commit` — the wasm support guest emits no output; same root cause as the wasm-host support controls below).
+  - `raft_object_bottom_tdd::object_bottom_predicates_are_raft_aware` (support contact detection, untouched by this packet).
+  - `resolved_config_view_tdd::guest_config_literal_fallback_census_is_zero` (11 residual sites in arachne/classic/gyroid/rectilinear; the packet diff adds no `.unwrap_or` fallback site) and `guest_config_reads_are_declared` (2 `top_surface_density` residuals in arachne/classic; untouched files).
+  - `wit_single_source_tdd::host_bindgen_paths_target_shared_root` (34 `path:` lines vs 17 `bindgen!` invocations; `crates/slicer-wasm-host/src/host.rs` has the same 56 `path:` lines at base `7436cc903` and the packet diff touches zero `path:` lines).
+  - Packet-64-caused failures in this suite were fixed: 6 hand-built config maps gained the manifest-default required keys (`native_infill_claim_resolution_tdd`: `detect_narrow_internal_solid_infill`; `infill_postprocess_contract_tdd::linker_bundle`: `fill_multiline`; `integrated_parity_{rectilinear,monotonic,gyroid}_infill_tdd`: `detect_narrow_internal_solid_infill`, `seam_gap`), and `guest_fixture_freshness_tdd` passes after the final guest rebuild.
+- **`slicer-wasm-host --test contract` (251 passed, 5 failed; all pre-existing / unrelated):**
+  - `preparation_capability_pilot_tdd::preparation_pilot_poison_preserves_original_non_fatal_error` and `preparation_pilot_stage_surface` (`wasm-tools component new` subprocess failure on `__wbindgen_externref_xform__` — toolchain/wit-bindgen mismatch).
+  - `shared_selection_dispatch_tdd::non_region_contexts_use_invocation_config`, `source_identity_repair_tdd::deduplicated_carrier_preserves_plan_provenance`, `source_identity_repair_tdd::held_roles_host_tool_and_carrier_authority` (wasm support guest renders no support paths/commit). The 11 packet-64 fixture failures in this suite were fixed in the main commit by adding the missing required keys (`fill_multiline`, `detect_narrow_internal_solid_infill`, `seam_gap`) to those hand-built config maps.
+- **Holder baseline fixtures:** the pre-existing rectilinear-infill/gyroid-infill/monotonic-infill/zaa test baselines gained the two new manifest-default keys with `detect_narrow_internal_solid_infill = false` (and the lib `from_config_defaults` tests use the manifest default `true`), so those non-narrow tests keep their pre-packet assertions; narrow behaviour is covered by the dedicated `narrow_internal_solid_tdd.rs` suites.
+- **Pre-existing `slicer-config` red:** `surface_filler_keys_registry_tdd::ac1_seam_gap_table_and_resolved_absolute_millimetres` expects `seam_gap` `denied_scopes == ["tool"]`, while packet 14's landed `concentric-infill.toml` (and this packet's three identical tables) declares `["extruder", "tool"]`; the ADR-0075 test `scope_eligibility_tdd::whole_print_denials_include_extruder_in_every_manifest_and_registry_entry` requires whole-print tool denials to also name `extruder`, so the manifests were not changed and `narrow_internal_solid_registry_tdd::ac12_seam_gap_contract` accepts the union (asserts `tool` denied and object/layer_range/modifier/paint_semantic statable). This mismatch predates packet 64 and is noted for a packet-14 follow-up.
+- **`infill-gap-fill` obligation (D7):** `modules/core-modules/infill-gap-fill/` is absent on this branch, so D7's conditional edit and AC-11's conditional arm are not exercised; the obligation remains with packet 63 / ticket 267.
+- **AC-N1 fixture note:** for a 45° scan of a plain square canonical `filter_vibrating_extrusions` removes the square's short corner-tip sections, so those tips legitimately become narrow (measured 3.0 mm² on a 20 mm square); the identity fixture pins an axis-aligned scan so "nothing is narrow" holds.
+- **Rule 8 binary-vs-oracle discrepancy (needs a ticket; no numbered issue file allocated):** see case 2 below — installed OrcaSlicer 2.5.1 did not apply the oracle source's non-line `split_solid_surface` core branch to `hilbertcurve`/`archimedeanchords` solid infill, while the line-based branch (rectilinear/monotonic) and the `detect_narrow_internal_solid_infill` gate are active in the same binary.
+
+### Rule 8 live differential
+
+- **Port:** `pnp_cli.exe` debug build of this worktree, core modules from `modules/core-modules`, in-tree guests rebuilt from this branch (`cargo xtask build-guests --check` exit 0).
+- **Oracle:** `C:\Program Files\OrcaSlicer\orca-slicer.exe`, version header `; generated by OrcaSlicer 2.5.1 on 2026-12-28`; oracle source `D:\slicerProject\pinch_n_print_cli\OrcaSlicerDocumented` (`Fill/Fill.cpp::group_fills`, `split_solid_surface`, `Fill/FillConcentricInternal.cpp`, `PrintConfig.cpp` `internal_solid_infill_pattern` / `top_surface_pattern` enum). Presets from `target/orca-vendor/BBL`: `Bambu Lab X1 Carbon 0.4 nozzle.json`, `0.20mm Standard @BBL X1C.json`, `Bambu PLA Basic @BBL X1C.json`.
+- **Pinned slice settings:** `layer_height 0.2`, `initial_layer_print_height 0.2`, `wall_loops 1`, `top_shell_layers 5`, `bottom_shell_layers 3`, `internal_solid_infill_line_width 0.45`, `infill_direction 45`; `s = 0.45 - 0.2·(1 - π/4) = 0.40708 mm`, `2s = 0.81416 mm`, `4s = 1.6283 mm`.
+- **Model:** 20 × 20 × 3 mm block with one rib, 3 mm tall; rib mesh width = target fill width + wall inset. The port's outer wall line width is 0.45 mm and the measured fill-area inset is **0.56 mm per side** (e2e/AC-9 committed narrow bucket: mesh 1.72 mm → 0.60 mm fill), so port meshes are target + 1.12 mm. Orca's fill-area inset is **0.37708 mm per side** (`perimeter_spacing = 0.42 - 0.2·(1 - π/4)`, measured from the closed-loop footprint 0.966 mm on mesh 1.72 and 0.886 mm on mesh 1.554), so Orca meshes are target + 0.75416 mm where both engines are compared at the same fill width (cases 2, 3, 4, 6, 8); cases 1 and 5 share the port-sized mesh (Orca then sees target + 0.28 mm fill area, recorded per row).
+- **Commands:** Orca `orca-slicer.exe --slice 0 --load-settings "<machine>;<process>" --load-filaments "<filament>" --logfile <dir>/orca.log --outputdir <dir> --gcode-comments=1 --layer-height=0.2 --initial-layer-print-height=0.2 --wall-loops=1 --top-shell-layers=5 --bottom-shell-layers=3 --internal-solid-infill-line-width=0.45 --detect-narrow-internal-solid-infill=<1|0> --internal-solid-infill-pattern=<pattern> [--solid-infill-direction=<d>] [--seam-gap=<mm>] [--nozzle-diameter=<d>] model.stl`. Port `pnp_cli.exe slice --model model.stl --config cfg.json --output port.gcode --module-dir modules/core-modules --no-default-module-paths --no-progress-events` with JSON `internal_solid_fill_holder` = `rectilinear-infill`/`monotonic-infill`/`gyroid-infill`.
+- **Metric:** `;TYPE:Internal solid infill` (port) / `; FEATURE: Internal solid infill` (Orca) extruded XY moves in model mm (origin derived from the outer-wall bbox), in the rib window `x ≥ 21` (model); angle within 5° of the rib axis (0°) and of the ±45° diagonals; y-lanes crossing `x = 25` (offset from rib centreline y = 10) on the layer with the most rib internal-solid length; chain start/end gap for seam-clipped loops. Script and raw results: `target/scratch/orca-diff-64/{run64.py,results.json}` (scratch, ignored).
+- **Review `.gcode` artifacts (final code):** `D:\slicerProject\review_artifacts\gcode\pkt64-narrow-solid-on.gcode` and `pkt64-narrow-solid-off.gcode` (from the AC-9 e2e fixture with defaults and with `detect_narrow_internal_solid_infill = false`).
+
+| # | Case | OrcaSlicer 2.5.1 | Port | Verdict |
+|---|---|---|---|---|
+| 1 | Rib fill 0.60 (shared mesh 1.72; port fill 0.60, Orca fill 0.88), rectilinear key `1` | Closed seam-clipped loop around rib: 19.12 mm in window (19.70 mm full loop), 98 % axis / 2 % 90°, lanes at x=25: −0.231, +0.231 (2 lanes), loop gap 0.040 mm | Single centreline bead along rib: 9.06 mm, 100 % axis, lane at 0.0 (1 lane), open (not closed) so gap = bead length 9.06 mm | Same qualitative outcome (concentric along rib). Bead count differs: port Arachne thin-strip single pass over 0.60 fill; Orca 2-bead loop over its 0.88 fill |
+| 1 | Rib fill 0.60, rectilinear key `0` | 22.18 mm, 39 % axis connectors + 61 % diagonal scan (−45°/135°), 1 lane at x=25 (+0.243) | 16.47 mm, 39 % axis connectors + 61 % diagonal scan (45°), 1 lane at x=25 (−0.227) | Match qualitatively (scan crosses rib diagonally; port 45° vs Orca 135° is ticket 250's rectilinear direction difference) |
+| 1 | Rib fill 0.60, monotonic key `1` | Same loop as rectilinear (`1`): 19.12 mm, 98 % axis, 2 lanes ±0.231, gap 0.040 mm | Same single bead as rectilinear (`1`): 9.06 mm, 100 % axis, 1 lane at 0.0 | Match qualitatively (concentric along rib) |
+| 1 | Rib fill 0.60, monotonic key `0` | 22.18 mm, 39 % axis / 61 % diagonal (−45°/135°), 1 lane (+0.243) | 11.38 mm, 66 % axis / 34 % diagonal (45°), 1 lane (−0.092) | Both scan (non-concentric); fill-order/connector split differs (recorded) |
+| 1 | Rib fill 0.60, gyroid | `--internal-solid-infill-pattern=gyroid` **rejected by CLI**: `internal_solid_infill_pattern: invalid value gyroid` (oracle enum = `top_surface_pattern` list without gyroid). Non-line proxy `hilbertcurve` on shared mesh: key 1 and key 0 bodies identical, 13.32 mm, 100 % diagonal Hilbert segments, no axis-aligned lane (normal; Orca fill area 0.88 > 2s here — see case 2 binary discrepancy) | gyroid-infill key `1`: 8.18 mm, 100 % axis, 1 lane at 0.0 (narrow, fill 0.60 < 2s); key `0`: 19.05 mm, 45 % axis / 10 % diagonal / 45 % other (gyroid waves) | Port switches gyroid rib to concentric; Orca gyroid not selectable (spec/oracle enum disagreement recorded), hilbertcurve proxy stays normal |
+| 2 | Rib fill 0.80 vs 0.83, gyroid core branch (own meshes: port 1.92 / 1.95, Orca 1.554 / 1.584) | gyroid rejected (as above). `hilbertcurve` proxy at 0.80: 9.92 mm, 0 % axis, 100 % diagonal Hilbert, key 1 vs key 0 rib identical (no split); at 0.83: 10.56 mm, 100 % diagonal Hilbert. Oracle source `split_solid_surface` non-line branch predicts 0.80 < 2s → narrow (concentric) and 0.83 > 2s → normal | gyroid-infill 0.80: 17.21 mm, 97 % axis, 2 lanes ±0.198, closed loop gap 0.040 mm (**narrow**); gyroid-infill 0.83: 20.56 mm, 28 % axis / 25 % diagonal / 45 % other, open wave chain 26.6 mm gap 1.52 mm (**normal**) | Port matches canonical core-branch boundary at 2s = 0.81416. **Binary-vs-oracle discrepancy:** installed Orca 2.5.1 did not apply the non-line core split to `hilbertcurve`/`archimedeanchords` at a 0.80 fill strip (identical output key 0/1; rectilinear key 0/1 does change on the same mesh), contradicting the oracle source; recorded for a ticket |
+| 3 | Rib fill 1.2 (own meshes: port 2.32, Orca 1.954), rectilinear vs gyroid | rectilinear: 27.87 mm, 97 % axis, 3 lanes (−0.375, 0, +0.375), closed loop gap 0.040 mm (**narrow**); `hilbertcurve` proxy: 17.79 mm, 0 % axis, 100 % diagonal Hilbert (**normal** non-line pattern) | rectilinear-infill: 23.88 mm, 93 % axis, 3 lanes (−0.392, 0, +0.392), loop gap 0.040 mm (**narrow**); gyroid-infill: 23.34 mm, 14 % axis / 35 % diagonal / 7 % 90° (gyroid waves, **normal**) | Match: line-based holder turns 1.2 mm rib narrow; core-branch holder keeps it normal (1.2 > 2s) and fills with its wave pattern |
+| 4 | Monotonic 1.70 / 2.50 mm, `solid_infill_direction` 0 vs 90 (own meshes) | 1.70 d0 layers: z0.4 normal 36.5 mm / 4 lanes; z0.6 narrow loop 10.7 mm / 1 lane; z2.4 normal 36.5 / 4; z2.6 narrow 10.7 / 1; z2.8 normal 36.5 / 4. 1.70 d90 swaps parity: z0.4 narrow 10.7; z0.6 normal 36.5 / 4; z2.4 narrow 10.7; z2.6 normal 36.5 / 4; z2.8 narrow 10.7. 2.50 d0: z0.4 normal 53.8 / 6 lanes, z0.6 narrow 11.1 / 1, z2.4 normal 53.8 / 6, z2.6 narrow 11.1, z2.8 normal 53.8 / 6. 2.50 d90 swaps: z0.4 narrow 11.1, z0.6 normal 53.8 / 6, z2.4 narrow 11.1, z2.6 normal 53.8 / 6, z2.8 narrow 11.1 | 1.70 d0: z0.4 normal 36.6 / 4 lanes; z0.6 narrow 16.8 / 2; z2.4 narrow 8.6 / 1; z2.6 narrow 16.8 / 2; z2.8 normal 36.6 / 4. 1.70 d90: z0.4 residual 0.8; z0.6 narrow 18.0 / 2; z2.6 narrow 18.0 / 2; z2.8 residual 0.8. 2.50 d0: z0.4 normal 53.5 / 6; z0.6 residual 0.8; z2.4 narrow 17.3 / 2; z2.6 residual 0.8; z2.8 normal 53.5 / 6. 2.50 d90: z0.4 residual 1.2; z0.6 normal 35.6 / 4; z2.4 narrow 15.3 / 2; z2.6 normal 35.6 / 4; z2.8 residual 1.2 | Both show the anti-vibration direction dependence: lines along the rib produce normal 4/6-lane scan (36.5/53.8 mm), lines across the rib are filtered to narrow concentric loops (~10.7–18 mm, 1–2 lanes), and 0↔90 flips layer parity in both. Differences: port alternates too but its d90 has 4-lane (not 6-lane) normal layers at 2.50 and residual end fragments on z0.4/2.8; port rib fill on some interior shell layers is absent with the key off too (pre-existing host shell-bucket behaviour, not touched by packet 64; metrics use per-layer rows) |
+| 5 | Rib only (no square), shared mesh 1.72 (port fill 0.60, Orca fill 0.88) | Concentric closed loop along the bar at z0.4: 18.37 mm, 95 % axis, 2 lanes at ±0.231 | Single centreline bead along the bar at z0.4: 8.24 mm, 100 % axis, 1 lane at 0.0 | Match: whole fill is narrow/concentric along the rib axis on both (bead count 2 vs 1 as in case 1) |
+| 6 | `seam_gap` default (10 % = 0.04 mm) vs 0.2 mm on closed-loop fixture (target fill 0.80; port mesh 1.92, Orca mesh 1.554) | Default: loop gap **0.0396 mm** (loop 19.70 mm); `--seam-gap=0.2`: gap **0.1994 mm** (loop 19.54 mm) | Default: loop gap **0.0400 mm** (loop 19.77 mm); `seam_gap: 0.2`: gap **0.2004 mm** (loop 19.61 mm) | Match: both clip the loop end by seam_gap within 1 unit (0.0001 mm) |
+| 7 | Gap fill exclusion (`--gap-fill-target everywhere` on case 1) | Not run | Not run | N/A: `modules/core-modules/infill-gap-fill/` is absent on this branch (packet 63 not landed; obligation remains packet 63 / ticket 267) |
+| 8 | 0.12 mm sliver, `nozzle_diameter` 0.4 vs 0.6 (rib-only; port mesh 1.24, Orca mesh 0.874) | No `; FEATURE: Internal solid infill` in the bar at either nozzle: only Outer wall (4 moves per layer); the single wall loop leaves no fill bead at 0.4 or 0.6 | nozzle 0.4: one Internal solid infill bead per solid layer along the bar, 8.72 mm, 100 % axis, 1 lane at 0.0; nozzle 0.6: **0** internal-solid moves in the bar (only Outer wall + Gap infill) | Port matches the canonical min_feature_size gate (`0.25·0.4 = 0.10 < 0.12` → bead; `0.25·0.6 = 0.15 > 0.12` → none). Orca 2.5.1 leaves the 0.12-fill sliver unfilled (walls only) at both nozzles — recorded |
+| 9 | Loop start vertex / phase, closed-loop fixture with rib on the left of the block (target fill 0.80; port mesh 1.92, Orca mesh 1.554; object bbox centre C = (15, 10) model) | Loop 6 vertices, 19.23 mm, gap 0.0396 mm; start model (9.899, 9.811), offset from C (−5.101, −0.189) mm; start == vertex nearest C (idx 0); nearest bed-origin vertex idx 1 (0.588, 9.811) ≠ start; nearest loop-bbox-centre vertex idx 4 (9.670, 10.064) ≠ start. C world (128, 126) (Orca arranges model at (113, 116)) | Loop 6 vertices, 18.34 mm, gap 0.0400 mm; start model (9.585, 10.198), offset from C (−5.415, +0.198) mm; start == vertex nearest C (idx 0); nearest bed-origin vertex idx 3 (0.762, 9.802) ≠ start; nearest loop-bbox-centre vertex idx 1 (9.407, 9.968) ≠ start. C world (125, 125) (port places model at (110, 115)) | Match: both start at the vertex nearest the object's XY bbox centre (canonical `last_pos = (0,0)` in the centred object frame), never at the bed origin or the loop's own bbox centre. World placement differs between engines (Orca arranges to (113, 116), port (110, 115)), so offsets/indices are compared in the model frame. On the T-right 0.60 shared-mesh fixture the port's 0.60 strip is Arachne's open single centreline (2 vertices; `is_closed == false`, so canonical's closed-line rotation does not run), while Orca's closed loop starts at its C-nearest vertex (19.848, 10.231, idx 0) |

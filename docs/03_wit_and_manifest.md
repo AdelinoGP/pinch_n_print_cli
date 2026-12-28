@@ -45,14 +45,14 @@ crates/slicer-schema/wit/
   deps/
     types.wit          # package slicer:types       — interface geometry
     config.wit         # package slicer:config      — interface config-types
-    ir-types.wit       # package slicer:ir-handles@1.0.0 — interface ir-handles (core handles, versioned)
+    ir-types.wit       # package slicer:ir-handles@2.0.0 — interface ir-handles (core handles, versioned)
     common.wit         # package slicer:common      — interfaces module-errors, host-services, profiling
     prepass-types.wit                     # package slicer:prepass-types (unversioned)
     support-queries/support-queries.wit                      # package slicer:support-queries@1.0.0 (specialist)
     layer-perimeters/layer-perimeters.wit                                  # package slicer:layer-perimeters@1.0.0
     layer-perimeters-postprocess/layer-perimeters-postprocess.wit           # package slicer:layer-perimeters-postprocess@1.0.0
     layer-infill/layer-infill.wit                                            # package slicer:layer-infill@2.0.0
-    layer-infill-postprocess/layer-infill-postprocess.wit                    # package slicer:layer-infill-postprocess@1.0.0
+    layer-infill-postprocess/layer-infill-postprocess.wit                    # package slicer:layer-infill-postprocess@2.0.0
     layer-support/layer-support.wit                                          # package slicer:layer-support@2.0.0
     layer-support-postprocess/layer-support-postprocess.wit                  # package slicer:layer-support-postprocess@2.0.0
     layer-path-optimization/layer-path-optimization.wit                      # package slicer:layer-path-optimization@1.0.0
@@ -105,7 +105,7 @@ Three rules govern all WIT design decisions:
 Following the lightning retirement, the handle surface splits between core
 and the support specialist (building on ADR-0073):
 
-- **Core** — versioned `slicer:ir-handles@1.0.0`
+- **Core** — versioned `slicer:ir-handles@2.0.0`
   (`crates/slicer-schema/wit/deps/ir-types.wit`). The core package RETAINS the
   builders and core views: the read-view resources (`slice-region-view`,
   `perimeter-region-view`) together with the anchored-cluster records, the
@@ -137,7 +137,7 @@ and the support specialist (building on ADR-0073):
   already imports the core — importing back would risk a world-satisfaction
   cycle — so the specialist mirrors those record shapes instead.
 Import discipline is one-way. The support specialist imports version-qualified core
-identity types (`use slicer:ir-handles/ir-handles@1.0.0.{object-id, region-id,
+identity types (`use slicer:ir-handles/ir-handles@2.0.0.{object-id, region-id,
 paint-value}`) plus the unversioned `slicer:types/geometry` shapes; consuming
 stage worlds import the specialist behind their core import —
 `slicer:layer-support@2.0.0` imports `support-queries`, and
@@ -157,10 +157,10 @@ host, guest macro and SDK — never two type-compatible copies.
 
 The WIT dialect requires a reference to a versioned package to be
 version-qualified: `use slicer:ir-handles.{...}` against the now-versioned
-`slicer:ir-handles@1.0.0` declaration is rejected when the WIT resolves, so
+`slicer:ir-handles@2.0.0` declaration is rejected when the WIT resolves, so
 every shared-package reference — each stage world import, the specialists'
 `use` lines, and `slicer:common`'s `use` of `ir-handles` — spells the full
-`@1.0.0`. Host projections allocate the query resources per layer keyed by
+`@2.0.0`. Host projections allocate the query resources per layer keyed by
 full origin: the `SupportQueryViewData` maps
 (`crates/slicer-wasm-host/src/host.rs`) are keyed
 `(object_id, region_id, ordered variant_chain)` with chains taken from the IR
@@ -480,7 +480,7 @@ resource prepared-plan-output {
 ```
 
 `point2` is the canonical `slicer:types/geometry.point2`; `ex-polygon` is the
-single `slicer:ir-handles/ir-handles@1.0.0` re-export already in scope in
+single `slicer:ir-handles/ir-handles@2.0.0` re-export already in scope in
 `preparation-types`. All projection coordinates are exact integer units
 (1 unit = 100 nm); no float millimetre value crosses this boundary.
 
@@ -653,7 +653,7 @@ Two items:
 ## `deps/ir-types.wit`
 
 **Source of truth:** `crates/slicer-schema/wit/deps/ir-types.wit` (package
-`slicer:ir-handles@1.0.0`, interface `ir-handles` — the versioned shared core
+`slicer:ir-handles@2.0.0`, interface `ir-handles` — the versioned shared core
 per `### Shared core and specialist query ownership` above). This is the largest interface in
 the contract — the read-view resources (`slice-region-view`,
 `perimeter-region-view`, `paint-region-layer-view`), the output-builder
@@ -695,7 +695,7 @@ Notable records/methods worth surfacing (not obvious from the resource names):
    the paint variant chain — so buffered per-region pushes are
    attributed correctly (packet 127, ADR-0022; see the `begin_region` SDK
    method). Widened from the original two-field form by the seam-identity
-   change; the builders live in the versioned shared `slicer:ir-handles@1.0.0`
+   change; the builders live in the versioned shared `slicer:ir-handles@2.0.0`
    package (versioned as part of the full-source-variant-chain migration). The
    builder methods above were landed when the package was still unversioned and
    broke the unversioned world in place, a migration now expressed as the
@@ -767,6 +767,24 @@ polygons into the per-region `SlicedRegion.raft_fill` carrier without a
 
 Two contract points that the file alone does not state are the ID
 canonicalization rule and the wall-loop flag invariant below.
+
+### Infill output builder narrow internal-solid fill (Normative — packet 64)
+
+`infill-output-builder` exposes the additive
+`push-narrow-internal-solid-fill(polygons: list<ex-polygon>) -> result<_, string>`
+method, and `prior-infill-region` carries
+`narrow-internal-solid-fill: list<ex-polygon>`. The `Layer::Infill`
+internal-solid holder publishes canonical `split_solid_surface`'s narrow part
+here (the area it filled with `FillConcentricInternal`), so `infill-gap-fill` can
+exclude that exact area; every `Layer::InfillPostProcess` module re-emits the
+bucket verbatim under ADR-0028's full re-emit contract. Both producer-boundary
+emptiness predicates count it, so a polygon-only output is not the empty case.
+
+The record field is a breaking shared-type change, so `slicer:ir-handles` majors
+to `2.0.0` and `slicer:layer-infill-postprocess` majors to `2.0.0` (ADR-0045:
+only the packages that changed). `layer-preparation` keeps `1.0.0` while its
+`include` moves to `infill-postprocess-module@2.0.0`, and `layer-infill` keeps
+`2.0.0`. Every guest is rebuilt.
 
 ### ID canonicalization
 
@@ -882,7 +900,7 @@ The eight layer stages each have one versioned package, one world, and one expor
 | `Layer::Perimeters` | `deps/layer-perimeters/layer-perimeters.wit` | `slicer:layer-perimeters@1.0.0` |
 | `Layer::PerimetersPostProcess` | `deps/layer-perimeters-postprocess/layer-perimeters-postprocess.wit` | `slicer:layer-perimeters-postprocess@1.0.0` |
 | `Layer::Infill` | `deps/layer-infill/layer-infill.wit` | `slicer:layer-infill@2.0.0` |
-| `Layer::InfillPostProcess` | `deps/layer-infill-postprocess/layer-infill-postprocess.wit` | `slicer:layer-infill-postprocess@1.0.0` |
+| `Layer::InfillPostProcess` | `deps/layer-infill-postprocess/layer-infill-postprocess.wit` | `slicer:layer-infill-postprocess@2.0.0` |
 | `Layer::Support` | `deps/layer-support/layer-support.wit` | `slicer:layer-support@2.0.0` |
 | `Layer::SupportPostProcess` | `deps/layer-support-postprocess/layer-support-postprocess.wit` | `slicer:layer-support-postprocess@2.0.0` |
 | `Layer::PathOptimization` | `deps/layer-path-optimization/layer-path-optimization.wit` | `slicer:layer-path-optimization@1.0.0` |
@@ -903,7 +921,7 @@ the paint view and the `infill-output-builder`. `slicer:layer-support@2.0.0` als
 `own<support-query-view>` and the handle sits
 between its paint view and the `support-output-builder`.
 Only these two stage packages import specialist
-packages; all other stages import the core `slicer:ir-handles@1.0.0` alone.
+packages; all other stages import the core `slicer:ir-handles@2.0.0` alone.
 The `layer-infill-postprocess` package retains the read-only `prior-infill`
 view of the committed `InfillIR`, and its commit is REPLACE — the module must re-emit
 every path it wants kept.

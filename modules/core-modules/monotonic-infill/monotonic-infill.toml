@@ -138,6 +138,24 @@ display     = "Don't alternate fill direction"
 group       = "Quality"
 description = "Disable alternating fill direction when using Z contouring."
 
+[config.schema.detect_narrow_internal_solid_infill]
+type    = "bool"
+default = true
+display = "Detect Narrow Internal Solid Infill"
+group   = "Strength"
+denied_scopes = ["extruder", "tool"]
+description = "Split every internal-solid area into a normal part and a narrow part filled with the concentric-internal override (canonical group_fills + split_solid_surface, Fill/Fill.cpp)."
+
+[config.schema.seam_gap]
+type    = "float_or_percent"
+base_key = "nozzle_diameter"
+default = "10%"
+min     = 0.0
+display = "Seam gap"
+group   = "Strength"
+denied_scopes = ["extruder", "tool"]
+description = "Length clipped from the end of every concentric path (canonical Layer::make_fills loop_clipping; FillConcentricInternal::fill_surface_extrusion clip_end)."
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = true

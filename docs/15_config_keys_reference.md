@@ -210,6 +210,7 @@ is the authoritative catalog of their defaults and ranges.
 | `bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `gyroid-infill` |
 | `bridge_flow` | float | `1.0` | >= 0.0 | — | `gyroid-infill` |
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
+| `detect_narrow_internal_solid_infill` | bool | `true` | — | — | `gyroid-infill` |
 | `fill_multiline` | int | `1` | [1.0, 10.0] | — | `gyroid-infill` |
 | `infill_direction` | float | `45.0` | [0.0, 360.0] | — | `gyroid-infill` |
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
@@ -219,6 +220,7 @@ is the authoritative catalog of their defaults and ranges.
 | `line_width` | float | `0` | [0.0, 2.0] | — | `gyroid-infill` |
 | `model_rotation_deg` | float | `—` | — | — | `gyroid-infill` |
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `gyroid-infill` |
+| `seam_gap` | float_or_percent | `"10%"` | >= 0.0 | base `nozzle_diameter` | `gyroid-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `gyroid-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `gyroid-infill` |
 | `sparse_infill_speed` | float | `100.0` | >= 1.0 | — | `gyroid-infill` |
@@ -378,12 +380,14 @@ is the authoritative catalog of their defaults and ranges.
 | `wait_for_temp_on_wipe_tower` | bool | `false` | — | — | `machine-gcode-emit` |
 | `wipe_tower_x` | float | `10.0` | [0.0, 300.0] | — | `machine-gcode-emit` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `monotonic-infill` |
+| `detect_narrow_internal_solid_infill` | bool | `true` | — | — | `monotonic-infill` |
 | `infill_direction` | float | `—` | [0.0, 360.0] | — | `monotonic-infill` |
 | `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
 | `internal_solid_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
 | `line_width` | float | `—` | [0.0, 2.0] | — | `monotonic-infill` |
 | `model_rotation_deg` | float | `—` | — | — | `monotonic-infill` |
 | `nozzle_diameter` | float | `—` | [0.1, 2.0] | — | `monotonic-infill` |
+| `seam_gap` | float_or_percent | `"10%"` | >= 0.0 | base `nozzle_diameter` | `monotonic-infill` |
 | `solid_infill_direction` | float | `45.0` | [0.0, 360.0] | — | `monotonic-infill` |
 | `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `monotonic-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `monotonic-infill` |
@@ -486,6 +490,7 @@ is the authoritative catalog of their defaults and ranges.
 | `bridge_flow` | float | `1.0` | >= 0.0 | — | `rectilinear-infill` |
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `bridge_speed` | float | `25.0` | >= 1.0 | — | `rectilinear-infill` |
+| `detect_narrow_internal_solid_infill` | bool | `true` | — | — | `rectilinear-infill` |
 | `dont_filter_internal_bridges` | bool | `false` | — | — | `rectilinear-infill` |
 | `enable_extra_bridge_layer` | bool | `false` | — | — | `rectilinear-infill` |
 | `fill_multiline` | int | `1` | [1.0, 10.0] | — | `rectilinear-infill` |
@@ -500,6 +505,7 @@ is the authoritative catalog of their defaults and ranges.
 | `line_width` | float | `0` | [0.0, 2.0] | — | `rectilinear-infill` |
 | `model_rotation_deg` | float | `—` | — | — | `rectilinear-infill` |
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `rectilinear-infill` |
+| `seam_gap` | float_or_percent | `"10%"` | >= 0.0 | base `nozzle_diameter` | `rectilinear-infill` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `rectilinear-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `sparse_infill_speed` | float | `100.0` | >= 1.0 | — | `rectilinear-infill` |

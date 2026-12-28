@@ -319,6 +319,7 @@ fn infill_postprocess_prior_ir_multi_region_buckets() {
                 solid_infill: mk(1, ExtrusionRole::TopSolidInfill),
                 ironing: mk(3, ExtrusionRole::Ironing),
                 internal_bridge_infill: Vec::new(),
+                narrow_internal_solid_fill: Vec::new(),
             },
             InfillRegion {
                 object_id: "obj-b".into(),

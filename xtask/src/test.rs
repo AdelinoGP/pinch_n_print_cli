@@ -306,8 +306,14 @@ pub fn test_command(ws_root: &Path, passthrough: &[String]) -> i32 {
 /// arachne_parity_round2.rs) carry a checked-in policy forbidding `#[ignore]`
 /// on this test family, and the roster stays diffable here.
 const QUARANTINED_TESTS: &[&str] = &[
-    // Concentric-infill-through-Arachne — out of scope (D-104f; user decision
-    // 2026-07-15: not on the roadmap, may never be Arachne).
+    // Concentric-infill-through-Arachne — D-104f. Half-closed by
+    // `orca-feature-gaps_64`: `FillConcentricInternal` now routes through
+    // `slicer_sdk::concentric_internal` -> `generate_arachne_walls`
+    // (`crates/slicer-sdk/src/concentric_internal.rs`), proved by that packet's
+    // AC-4/AC-6/AC-8. This entry stays because it is a source-grep proxy that
+    // requires `run.rs` or a holder source to contain the Arachne call, which
+    // the SDK seam does not satisfy; the `FillConcentric` surface half remains
+    // open under packet 14. Do not un-ignore it and do not count it as coverage.
     "arachne_parity_pipeline_concentric_infill_uses_arachne",
 ];
 

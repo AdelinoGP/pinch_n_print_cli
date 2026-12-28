@@ -503,6 +503,16 @@ fn perimeter_output_builder_has_seam_write_methods() {
 fn canonical_ir_types_has_prior_infill_region_record() {
     let path = workspace_root().join("crates/slicer-schema/wit/deps/ir-types.wit");
     let content = fs::read_to_string(&path).expect("read canonical ir-types.wit");
+    // Packet 64 (ADR-0045): adding a field to an existing shared record is a
+    // breaking shared-type change, so `slicer:ir-handles` majors to 2.0.0.
+    assert!(
+        content.contains("package slicer:ir-handles@2.0.0;"),
+        "ir-types.wit must declare package slicer:ir-handles@2.0.0"
+    );
+    assert!(
+        content.contains("push-narrow-internal-solid-fill: func(polygons: list<ex-polygon>) -> result<_, string>;"),
+        "infill-output-builder must expose push-narrow-internal-solid-fill"
+    );
     assert!(
         content.contains("record prior-infill-region"),
         "canonical ir-types.wit must declare 'record prior-infill-region'"
@@ -513,6 +523,7 @@ fn canonical_ir_types_has_prior_infill_region_record() {
         "sparse-infill: list<extrusion-path3d>",
         "solid-infill: list<extrusion-path3d>",
         "ironing: list<extrusion-path3d>",
+        "narrow-internal-solid-fill: list<ex-polygon>",
     ] {
         assert!(
             content.contains(member),
@@ -563,7 +574,7 @@ fn canonical_infill_postprocess_takes_prior_infill() {
     );
     let content = fs::read_to_string(&path).expect("read canonical layer-infill-postprocess.wit");
     assert!(
-        content.contains("package slicer:layer-infill-postprocess@1.0.0;"),
+        content.contains("package slicer:layer-infill-postprocess@2.0.0;"),
         "layer-infill-postprocess must use the canonical package version"
     );
     assert!(

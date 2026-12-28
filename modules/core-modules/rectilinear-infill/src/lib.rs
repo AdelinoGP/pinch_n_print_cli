@@ -27,14 +27,20 @@ use slicer_core::flow::{
     bridge_flow_factor, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
     BridgeFlowRequest, RoleWidthContext,
 };
+use slicer_core::narrow_solid::{
+    raw_emitter_clip_domain, split_solid_surface, NarrowSplit, SplitBranch,
+};
+use slicer_core::polygon_ops::union_ex;
 use slicer_ir::{
-    ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth,
+    ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point2, Point3WithWidth,
 };
 use slicer_sdk::builders::InfillOutputBuilder;
+use slicer_sdk::concentric_internal::{fill_concentric_internal, ConcentricInternalParams};
 use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
+use slicer_sdk::OrderLockAllocator;
 
 /// Solid shell polygons are emitted at full density, independently of sparse
 /// infill density.
@@ -42,6 +48,15 @@ const SOLID_DENSITY: f32 = 1.0;
 
 /// Module-local fatal error code: `object_bounds` returned `HostUnavailable`.
 const ERR_OBJECT_BOUNDS_UNAVAILABLE: u32 = 1;
+/// Module-local fatal error code: the resolved width produced non-positive
+/// spacing (canonical `FlowErrorNegativeSpacing`).
+const ERR_NEGATIVE_SPACING: u32 = 2;
+/// Module-local fatal error code: the order-lock allocator is exhausted.
+const ERR_ORDER_LOCK_EXHAUSTED: u32 = 3;
+/// Module-local fatal error code: a percent `seam_gap` reached the module.
+const ERR_SEAM_GAP_PERCENT: u32 = 4;
+/// Module-local fatal error code: the Arachne wall generator failed.
+const ERR_ARACHNE_FAILED: u32 = 5;
 
 /// Rectilinear infill generator.
 ///
@@ -87,6 +102,117 @@ pub struct RectilinearInfill {
     align_infill_direction_to_model: bool,
     /// Host-published per-object model rotation in degrees.
     model_rotation_deg: f32,
+    /// Canonical `detect_narrow_internal_solid_infill`: split every
+    /// internal-solid area into a normal part and a narrow part filled with
+    /// `FillConcentricInternal`.
+    detect_narrow_internal_solid_infill: bool,
+    /// Canonical `seam_gap` in millimetres (canonical `Layer::make_fills`
+    /// `loop_clipping`), applied to every concentric loop end.
+    seam_gap: f64,
+}
+
+/// Read `detect_narrow_internal_solid_infill` per region (canonical reads
+/// `layerm->region().config().detect_narrow_internal_solid_infill`), falling
+/// back to the module-level value when the region carries no view. A non-bool
+/// value is fatal and names the key (`ConfigView::require_bool`).
+fn read_detect_narrow(region: &SliceRegionView, fallback: bool) -> Result<bool, ModuleError> {
+    match region.config() {
+        Some(view) if view.get("detect_narrow_internal_solid_infill").is_some() => {
+            Ok(view.require_bool("detect_narrow_internal_solid_infill")?)
+        }
+        _ => Ok(fallback),
+    }
+}
+
+/// Read `seam_gap` in millimetres, rejecting every percent spelling that
+/// reaches a module: canonical `Layer::make_fills` passes the resolved absolute
+/// millimetres, so a percent value here means host expansion was bypassed.
+fn read_seam_gap(config: &ConfigView) -> Result<f64, ModuleError> {
+    if let Some(raw) = config.get("seam_gap") {
+        let percent_error = || {
+            ModuleError::fatal(
+                ERR_SEAM_GAP_PERCENT,
+                "rectilinear-infill: seam_gap percent value reached the module; expected absolute millimetres after expansion",
+            )
+        };
+        match raw {
+            ConfigValue::FloatOrPercent {
+                is_percent: true, ..
+            } => return Err(percent_error()),
+            ConfigValue::Percent(_) => return Err(percent_error()),
+            ConfigValue::String(text) if text.trim().ends_with('%') => return Err(percent_error()),
+            _ => {}
+        }
+    }
+    config.require_float("seam_gap").map_err(|err| {
+        ModuleError::fatal(
+            ERR_SEAM_GAP_PERCENT,
+            format!("rectilinear-infill: invalid seam_gap: {err}"),
+        )
+    })
+}
+
+/// Per-region `seam_gap`, falling back to the module value.
+fn read_region_seam_gap(region: &SliceRegionView, fallback: f64) -> Result<f64, ModuleError> {
+    match region.config() {
+        Some(view) if view.get("seam_gap").is_some() => read_seam_gap(view),
+        _ => Ok(fallback),
+    }
+}
+
+/// Fill the narrow part of one region with canonical `FillConcentricInternal`
+/// (spec D4) and publish the bucket.
+///
+/// One order-lock tag per narrow ExPolygon: canonical
+/// `FillConcentricInternal::no_sort()` is an atomic authored sequence
+/// (ADR-0062). `seam_origin` is the object's XY bbox centre — canonical
+/// `last_pos = (0, 0)` in the centred object frame — which the caller resolves
+/// through `slicer_sdk::host::object_bounds` (a missing read is fatal; spec D4,
+/// AC-N3). This fill performs no host read.
+#[allow(clippy::too_many_arguments)]
+fn emit_concentric_narrow(
+    seam_origin: Point2,
+    narrow: &[ExPolygon],
+    spacing_mm: f64,
+    layer_height_mm: f64,
+    nozzle_mm: f64,
+    seam_gap_mm: f64,
+    z: f32,
+    locks: &mut OrderLockAllocator,
+    output: &mut InfillOutputBuilder,
+) -> Result<(), ModuleError> {
+    if narrow.is_empty() {
+        return Ok(());
+    }
+    for expolygon in narrow {
+        let tag = locks.allocate().ok_or_else(|| {
+            ModuleError::fatal(
+                ERR_ORDER_LOCK_EXHAUSTED,
+                "rectilinear-infill: order-lock tag space exhausted",
+            )
+        })?;
+        let params = ConcentricInternalParams {
+            spacing_mm,
+            layer_height_mm,
+            nozzle_diameter_mm: nozzle_mm,
+            loop_clipping_mm: seam_gap_mm,
+            seam_origin,
+            z,
+        };
+        let paths = fill_concentric_internal(expolygon, &params).map_err(|message| {
+            ModuleError::fatal(
+                ERR_ARACHNE_FAILED,
+                format!("rectilinear-infill: concentric internal fill failed: {message}"),
+            )
+        })?;
+        for path in paths {
+            let mut path = path;
+            path.order_lock = Some(tag);
+            let _ = output.push_solid_path(path);
+        }
+    }
+    let _ = output.push_narrow_internal_solid_fill(narrow.to_vec());
+    Ok(())
 }
 
 #[slicer_module]
@@ -205,6 +331,9 @@ impl LayerModule for RectilinearInfill {
                 .get_float("model_rotation_deg")
                 .map(|value| value as f32)
                 .unwrap_or(0.0),
+            detect_narrow_internal_solid_infill: config
+                .require_bool("detect_narrow_internal_solid_infill")?,
+            seam_gap: read_seam_gap(config)?,
         })
     }
 
@@ -219,6 +348,10 @@ impl LayerModule for RectilinearInfill {
         // Rectilinear direction is constant across layers; only the optional
         // scan-line shift alternates. The per-region angle is composed inside
         // the region loop (alignment adds the model rotation).
+        //
+        // Packet 64: one invocation-wide order-lock allocator, so every narrow
+        // ExPolygon's concentric loops get a distinct ADR-0062 tag.
+        let mut locks = OrderLockAllocator::new();
 
         // Feedrate is resolved by the host from each emitted role, so these
         // speed fields are not read here: `crates/slicer-ir/src/feedrate.rs`'s
@@ -329,6 +462,90 @@ impl LayerModule for RectilinearInfill {
                 0
             };
 
+            // ── Packet 64: narrow internal-solid split (canonical
+            // `group_fills` → `split_solid_surface`, `Fill/Fill.cpp`) ────────
+            //
+            // The split domain is `union_ex` of every polygon this holder emits
+            // as `InternalSolidInfill`: the top and bottom buckets when their
+            // shell index ≥ 1, plus the whole internal-solid bucket. Canonical
+            // unions same-parameter `stInternalSolid` surfaces into one
+            // `SurfaceFill` before splitting (spec D2). Exposed depth-0 top and
+            // bottom surfaces are never split.
+            let layer_height = region.effective_layer_height();
+            let internal_role = ExtrusionRole::InternalSolidInfill;
+            let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
+            let bottom_role = solid_fill_role(
+                region.bottom_shell_index(),
+                ExtrusionRole::BottomSolidInfill,
+            );
+            let detect_narrow =
+                read_detect_narrow(region, self.detect_narrow_internal_solid_infill)?;
+            let narrow_split: Option<(NarrowSplit, f64, Point2)> = if detect_narrow
+                && region.should_emit(internal_role.clone())
+            {
+                let mut domain: Vec<ExPolygon> = Vec::new();
+                if top_role == internal_role {
+                    domain.extend(region.top_solid_fill().iter().cloned());
+                }
+                if bottom_role == internal_role {
+                    domain.extend(region.bottom_solid_fill().iter().cloned());
+                }
+                domain.extend(region.internal_solid_fill().iter().cloned());
+                if domain.is_empty() {
+                    None
+                } else {
+                    let width = resolve_role_width(
+                        internal_role.clone(),
+                        layer_index == 0,
+                        false,
+                        &region_width_context,
+                    );
+                    let spacing_mm = line_width_to_spacing(width, layer_height).map_err(|err| {
+                        ModuleError::fatal(
+                            ERR_NEGATIVE_SPACING,
+                            format!("rectilinear-infill: {err}"),
+                        )
+                    })?;
+                    // The scan lines this holder emits on this layer run
+                    // along `angle_rad` (ticket 250 records the missing
+                    // canonical alternation).
+                    let split = split_solid_surface(
+                        &union_ex(&domain),
+                        f64::from(spacing_mm),
+                        SplitBranch::LineBased {
+                            line_direction_rad: angle_rad,
+                        },
+                    );
+                    if split.narrow.is_empty() {
+                        None
+                    } else {
+                        // Resolve the seam origin before emitting anything:
+                        // canonical `last_pos = (0, 0)` in the centred
+                        // object frame is the object's XY bbox centre in
+                        // world millimetres, and a missing bounds read must
+                        // abort with no paths and no bucket (AC-N3).
+                        let bounds = slicer_sdk::host::object_bounds(region.object_id())
+                                .map_err(|err| {
+                                    ModuleError::fatal(
+                                        ERR_OBJECT_BOUNDS_UNAVAILABLE,
+                                        format!(
+                                            "rectilinear-infill: object_bounds unavailable for {}: {err}",
+                                            region.object_id()
+                                        ),
+                                    )
+                                })?;
+                        let seam_origin = Point2::from_mm(
+                            (bounds.min.x + bounds.max.x) * 0.5,
+                            (bounds.min.y + bounds.max.y) * 0.5,
+                        );
+                        Some((split, f64::from(spacing_mm), seam_origin))
+                    }
+                }
+            } else {
+                None
+            };
+            let internal_replaced = narrow_split.is_some();
+
             // SparseInfill over the host-partitioned sparse-only polygon.
             let sparse = region.sparse_infill_area();
             if !sparse.is_empty() && region.should_emit(ExtrusionRole::SparseInfill) {
@@ -431,8 +648,10 @@ impl LayerModule for RectilinearInfill {
             // layers (index ≥ 1) are Internal solid infill, gated on the role
             // actually emitted (the top claim vs the internal-solid claim).
             let top = region.top_solid_fill();
-            let top_role = solid_fill_role(region.top_shell_index(), ExtrusionRole::TopSolidInfill);
-            if !top.is_empty() && region.should_emit(top_role.clone()) {
+            if !top.is_empty()
+                && region.should_emit(top_role.clone())
+                && !(internal_replaced && top_role == internal_role)
+            {
                 let role = top_role;
                 let solid_line_width = resolve_role_width(
                     role.clone(),
@@ -464,11 +683,10 @@ impl LayerModule for RectilinearInfill {
             // Bottom solid fill. Depth-0 (exposed) is the Bottom surface; deeper
             // shell layers are Internal solid infill, gated on the role emitted.
             let bottom = region.bottom_solid_fill();
-            let bottom_role = solid_fill_role(
-                region.bottom_shell_index(),
-                ExtrusionRole::BottomSolidInfill,
-            );
-            if !bottom.is_empty() && region.should_emit(bottom_role.clone()) {
+            if !bottom.is_empty()
+                && region.should_emit(bottom_role.clone())
+                && !(internal_replaced && bottom_role == internal_role)
+            {
                 let role = bottom_role;
                 let solid_line_width = resolve_role_width(
                     role.clone(),
@@ -505,8 +723,13 @@ impl LayerModule for RectilinearInfill {
             // `ExtrusionRole::InternalSolidInfill` — canonical's per-surface
             // role, at the internal-solid width/speed — gated on the
             // internal-solid claim it emits.
-            let internal = region.internal_solid_fill();
-            if !internal.is_empty() && region.should_emit(ExtrusionRole::InternalSolidInfill) {
+            if let Some((split, spacing_mm, seam_origin)) = narrow_split.as_ref() {
+                // Packet 64 D3: all three sources share one role, so the
+                // normal part is emitted once over the union-derived `normal`.
+                // The pattern-specific module-side boundary packet 12's
+                // ADR-0025 amendment permits (`raw_emitter_clip_domain`) keeps
+                // the scan lines out of the narrow part; wall-side boundaries
+                // keep their pre-packet linker semantics.
                 let role = ExtrusionRole::InternalSolidInfill;
                 let solid_line_width = resolve_role_width(
                     role.clone(),
@@ -515,22 +738,67 @@ impl LayerModule for RectilinearInfill {
                     &region_width_context,
                 );
                 let solid_spacing = slicer_ir::mm_to_units(solid_line_width / SOLID_DENSITY);
-                for expoly in internal {
-                    let paths = scan_expolygon(
-                        expoly,
-                        solid_spacing,
-                        std_cos_a,
-                        std_sin_a,
-                        z,
-                        speed_factor,
-                        1.0,
-                        &role,
-                        solid_line_width,
-                        true,
-                        0,
+                if solid_spacing > 0 {
+                    let clip = raw_emitter_clip_domain(split, *spacing_mm);
+                    for expoly in &clip {
+                        let paths = scan_expolygon(
+                            expoly,
+                            solid_spacing,
+                            std_cos_a,
+                            std_sin_a,
+                            z,
+                            speed_factor,
+                            1.0,
+                            &role,
+                            solid_line_width,
+                            true,
+                            0,
+                        );
+                        for path in paths {
+                            let _ = output.push_solid_path(path);
+                        }
+                    }
+                }
+                let seam_gap = read_region_seam_gap(region, self.seam_gap)?;
+                emit_concentric_narrow(
+                    *seam_origin,
+                    &split.narrow,
+                    *spacing_mm,
+                    f64::from(layer_height),
+                    f64::from(region_width_context.nozzle_diameter),
+                    seam_gap,
+                    z,
+                    &mut locks,
+                    output,
+                )?;
+            } else {
+                let internal = region.internal_solid_fill();
+                if !internal.is_empty() && region.should_emit(ExtrusionRole::InternalSolidInfill) {
+                    let role = ExtrusionRole::InternalSolidInfill;
+                    let solid_line_width = resolve_role_width(
+                        role.clone(),
+                        layer_index == 0,
+                        false,
+                        &region_width_context,
                     );
-                    for path in paths {
-                        let _ = output.push_solid_path(path);
+                    let solid_spacing = slicer_ir::mm_to_units(solid_line_width / SOLID_DENSITY);
+                    for expoly in internal {
+                        let paths = scan_expolygon(
+                            expoly,
+                            solid_spacing,
+                            std_cos_a,
+                            std_sin_a,
+                            z,
+                            speed_factor,
+                            1.0,
+                            &role,
+                            solid_line_width,
+                            true,
+                            0,
+                        );
+                        for path in paths {
+                            let _ = output.push_solid_path(path);
+                        }
                     }
                 }
             }
@@ -1049,6 +1317,12 @@ mod tests {
         );
         fields.insert("internal_bridge_angle".to_string(), ConfigValue::Float(0.0));
         fields.insert("fill_multiline".to_string(), ConfigValue::Int(1));
+        // Packet 64 manifest defaults (required reads).
+        fields.insert(
+            "detect_narrow_internal_solid_infill".to_string(),
+            ConfigValue::Bool(true),
+        );
+        fields.insert("seam_gap".to_string(), ConfigValue::Float(0.04));
         let config = ConfigView::from_map(fields);
         let module = RectilinearInfill::from_config(&config).unwrap();
         assert!((module.density - 0.2).abs() < 0.001);

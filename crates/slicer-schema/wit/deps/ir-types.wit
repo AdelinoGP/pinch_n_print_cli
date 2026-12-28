@@ -1,4 +1,4 @@
-package slicer:ir-handles@1.0.0;
+package slicer:ir-handles@2.0.0;
 
 interface ir-handles {
     use slicer:types/geometry.{ex-polygon, extrusion-path3d, point3, point3-with-width, extrusion-role, point2-with-width, thick-polyline};
@@ -243,6 +243,10 @@ interface ir-handles {
         sparse-infill: list<extrusion-path3d>,
         solid-infill: list<extrusion-path3d>,
         ironing: list<extrusion-path3d>,
+        // Narrow internal-solid polygons the `Layer::Infill` internal-solid
+        // holder filled concentrically (canonical `split_solid_surface` narrow
+        // part). Post-process modules re-emit it verbatim (ADR-0028).
+        narrow-internal-solid-fill: list<ex-polygon>,
     }
 
     /// Printable role of a support entry, mirroring
@@ -279,6 +283,9 @@ interface ir-handles {
         push-solid-path:   func(path: extrusion-path3d) -> result<_, string>;
         push-ironing-path: func(path: extrusion-path3d) -> result<_, string>;
         push-raft-fill:    func(polygons: list<ex-polygon>) -> result<_, string>;
+        // Rust binding: push_narrow_internal_solid_fill. Narrow internal-solid
+        // polygons the holder filled with `FillConcentricInternal` (packet 64).
+        push-narrow-internal-solid-fill: func(polygons: list<ex-polygon>) -> result<_, string>;
         // Tags subsequent pushes with the FULL region identity: object, region
         // id, and the exact ordered variant chain. The chain is part of the
         // routing key, so two regions sharing (object-id, region-id) but

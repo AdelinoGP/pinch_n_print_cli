@@ -29,6 +29,7 @@ mod model_rotation_alignment_e2e_tdd;
 mod modifier_infill_tdd;
 mod modifier_support_territory_e2e_tdd;
 mod modifier_support_type_family_e2e_tdd;
+mod narrow_internal_solid_e2e_tdd;
 mod painted_fixture_parity_tdd;
 mod preparation_runtime_lifecycle_tdd;
 mod preparation_visual_capture_tdd;

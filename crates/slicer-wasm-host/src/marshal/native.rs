@@ -2429,6 +2429,16 @@ fn collect_infill(builder: &InfillOutputBuilder) -> InfillOutputCollected {
             .map(|polygons| ir_to_wit_expolygons(polygons))
             .collect(),
         raft_fill_origins: builder.raft_fill_origins().iter().map(origin).collect(),
+        narrow_internal_solid_fill: builder
+            .narrow_internal_solid_fill()
+            .iter()
+            .map(|polygons| ir_to_wit_expolygons(polygons))
+            .collect(),
+        narrow_internal_solid_fill_origins: builder
+            .narrow_internal_solid_fill_origins()
+            .iter()
+            .map(origin)
+            .collect(),
     }
 }
 
@@ -2569,14 +2579,17 @@ pub fn commit_native_layer_response_with_authored(
             };
             let mut collected = collect_infill(builder);
             resolve_infill_origins(&mut collected, untagged_fallback);
-            // Keep this predicate identical to the wasm leg's (`raft_fill`
-            // included): a raft-only output is NOT the empty case, so it must
-            // fall through and commit its raft regions rather than be collapsed
-            // into the empty replacement set.
+            // Keep this predicate identical to the wasm leg's (`raft_fill` and
+            // `narrow_internal_solid_fill` included): a raft-only or
+            // narrow-polygon-only output is NOT the empty case, so it must fall
+            // through and commit its buckets rather than be collapsed into the
+            // empty replacement set (ADR-0028 Amendment 2026-09-29's
+            // raft-fill lesson; packet 64 adds the polygon bucket).
             if collected.sparse_paths.is_empty()
                 && collected.solid_paths.is_empty()
                 && collected.ironing_paths.is_empty()
                 && collected.raft_fill.is_empty()
+                && collected.narrow_internal_solid_fill.is_empty()
             {
                 if stage_export.ends_with("PostProcess") {
                     // Native mirror of the wasm leg's empty-replacement rule:

@@ -1,7 +1,7 @@
 package slicer:support-queries@1.0.0;
 
 interface support-queries {
-    use slicer:ir-handles/ir-handles@1.0.0.{object-id, region-id, paint-value};
+    use slicer:ir-handles/ir-handles@2.0.0.{object-id, region-id, paint-value};
     use slicer:types/geometry.{ex-polygon, point3, point3-with-width};
 
     // One-way host projection of structural support plans into the paint

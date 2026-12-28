@@ -288,6 +288,11 @@ impl LayerModule for InfillGapFill {
                     .push_ironing_path(path.clone())
                     .map_err(|error| ModuleError::fatal(1, error))?;
             }
+            if !prior.narrow_internal_solid_fill.is_empty() {
+                output
+                    .push_narrow_internal_solid_fill(prior.narrow_internal_solid_fill.clone())
+                    .map_err(|error| ModuleError::fatal(1, error))?;
+            }
         }
         Ok(())
     }

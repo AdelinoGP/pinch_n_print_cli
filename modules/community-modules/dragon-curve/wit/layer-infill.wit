@@ -1,7 +1,7 @@
 package slicer:layer-infill@2.0.0;
 
 interface infill {
-    use slicer:ir-handles/ir-handles@1.0.0.{layer-idx, slice-region-view,
+    use slicer:ir-handles/ir-handles@2.0.0.{layer-idx, slice-region-view,
         paint-region-layer-view, infill-output-builder};
     use slicer:support-queries/support-queries@1.0.0.{support-query-view};
     use slicer:config/config-types.{config-view};
@@ -16,7 +16,7 @@ world infill-module {
     import slicer:common/host-services;
     import slicer:common/profiling;
     import slicer:config/config-types;
-    import slicer:ir-handles/ir-handles@1.0.0;
+    import slicer:ir-handles/ir-handles@2.0.0;
     import slicer:support-queries/support-queries@1.0.0;
     export infill;
 }

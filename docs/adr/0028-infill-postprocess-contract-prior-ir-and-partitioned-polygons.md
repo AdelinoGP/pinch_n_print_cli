@@ -232,6 +232,32 @@ Packet [`orca-feature-gaps_63_infill-gap-fill`](../spec_packets/orca-feature-gap
 4. **`perimeter-region-view` gains four additive accessors.** `z`, `effective-layer-height`, `top-shell-index` and `bottom-shell-index` mirror the matching `slice-region-view` accessors, with `infill-gap-fill` as the concrete consumer: `z` stamps the appended paths (a wall-less sub-region has no walls to read it from), `effective-layer-height` is canonical `Flow::height()` for the spacing and width conversions, and the shell indices decide whether a solid bucket is canonical `stTop` / `stBottom` or `stInternalSolid`. The change stays inside `slicer:ir-handles@1.0.0`, following the `raft-fill` precedent (commit `c49f3410`).
 5. **The re-emit obligation applies to every occupant.** Under Change 3 each `Layer::InfillPostProcess` module emits the complete replacement `InfillIR`: for every `prior_infill` region it calls `begin_region`, re-pushes every sparse, solid and ironing path verbatim and in order, then appends its own paths. Under `gap_fill_target = nowhere` (the canonical default) the output equals `prior_infill` exactly, which is what keeps a default-config slice byte-identical.
 
+## Amendment 2026-12-28 — the narrow internal-solid polygon bucket
+
+The full re-emit contract now covers a polygon bucket, not only paths.
+`InfillRegion` gains `narrow_internal_solid_fill: Vec<ExPolygon>` (InfillIR
+schema `1.3.0`, additive and `#[serde(default)]`), published by the
+`Layer::Infill` internal-solid holder: it is the narrow part of canonical
+`split_solid_surface` (`Fill/Fill.cpp`), the exact area the holder filled with
+`FillConcentricInternal`.
+
+- **Producer.** The holder (`rectilinear-infill`, `gyroid-infill`,
+  `monotonic-infill`) publishes it at `Layer::Infill` through
+  `infill-output-builder::push-narrow-internal-solid-fill`, correlated with the
+  current origin like every other per-region push.
+- **Mirror.** `prior-infill-region` carries
+  `narrow-internal-solid-fill: list<ex-polygon>` so a `Layer::InfillPostProcess`
+  module reads exactly what the holder claimed. The record field is a breaking
+  shared-type change, so `slicer:ir-handles` and
+  `slicer:layer-infill-postprocess` major to `2.0.0` (ADR-0045).
+- **Re-emit duty.** Every post-process module re-emits the bucket verbatim for
+  every region it re-emits, including when the region's paths moved to a
+  `majority_owner`. `infill-linker` does so; `infill-gap-fill` uses it to exclude
+  the narrow area from gap fill.
+- **Emptiness.** Both producer-boundary predicates
+  (`deconstruct_layer_ctx`, `commit_native_layer_response`) count the bucket, so
+  a polygon-only output is not the "ran and re-emitted nothing" case — the same
+  lesson the raft-fill bucket taught in Amendment 2026-09-29.
 
 ## Future-Reviewer Notes
 

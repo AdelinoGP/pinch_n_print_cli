@@ -44,6 +44,11 @@ fn config_builder(density: f64, angle: f64, speed: f64, line_width: f64) -> Conf
         .float_or_percent("internal_bridge_density", 100.0, true)
         .float("internal_bridge_flow", 1.0)
         .bool("thick_internal_bridges", true)
+        // Packet 64 manifest defaults; the narrow split is off here so these
+        // baseline gyroid tests keep their pre-packet geometry (narrow
+        // coverage is proved in narrow_internal_solid_tdd.rs).
+        .bool("detect_narrow_internal_solid_infill", false)
+        .float("seam_gap", 0.04)
 }
 
 fn with_nozzle(builder: ConfigViewBuilder, nozzle: ConfigValue) -> ConfigViewBuilder {
@@ -203,6 +208,12 @@ fn from_config_defaults() {
         "thick_internal_bridges".into(),
         slicer_ir::ConfigValue::Bool(true),
     );
+    // Packet 64 manifest defaults.
+    values.insert(
+        "detect_narrow_internal_solid_infill".into(),
+        slicer_ir::ConfigValue::Bool(true),
+    );
+    values.insert("seam_gap".into(), slicer_ir::ConfigValue::Float(0.04));
     let config = ConfigView::from_map(values);
     let module = GyroidInfill::from_config(&config).unwrap();
     assert!((module.density() - 0.2).abs() < 0.001);
@@ -1168,6 +1179,8 @@ fn bridge_density_scales_waves_and_region_override_wins() {
         .float_or_percent("internal_bridge_density", 100.0, true)
         .float("internal_bridge_flow", 1.0)
         .bool("thick_internal_bridges", true)
+        .bool("detect_narrow_internal_solid_infill", false)
+        .float("seam_gap", 0.04)
         .build();
     let half = GyroidInfill::from_config(&half_config).unwrap();
 
@@ -1237,6 +1250,8 @@ fn internal_bridge_uses_internal_density_and_role() {
             .float_or_percent("internal_bridge_density", density_percent, true)
             .float("internal_bridge_flow", 1.0)
             .bool("thick_internal_bridges", true)
+            .bool("detect_narrow_internal_solid_infill", false)
+            .float("seam_gap", 0.04)
             .build();
         let module = GyroidInfill::from_config(&config).unwrap();
         let mut output = InfillOutputBuilder::new();
@@ -1303,6 +1318,8 @@ fn role_line_widths_are_live() {
         .float_or_percent("internal_bridge_density", 100.0, true)
         .float("internal_bridge_flow", 1.0)
         .bool("thick_internal_bridges", true)
+        .bool("detect_narrow_internal_solid_infill", false)
+        .float("seam_gap", 0.04)
         .build();
     let module = GyroidInfill::from_config(&config).unwrap();
     let mut output = InfillOutputBuilder::new();
@@ -1358,6 +1375,8 @@ fn first_layer_uses_initial_layer_line_width() {
         .float_or_percent("internal_bridge_density", 100.0, true)
         .float("internal_bridge_flow", 1.0)
         .bool("thick_internal_bridges", true)
+        .bool("detect_narrow_internal_solid_infill", false)
+        .float("seam_gap", 0.04)
         .build();
     let module = GyroidInfill::from_config(&config).unwrap();
 
@@ -1419,6 +1438,8 @@ fn thick_internal_bridge_uses_round_thread_flow() {
             .float_or_percent("internal_bridge_density", 100.0, true)
             .float("internal_bridge_flow", flow_ratio)
             .bool("thick_internal_bridges", thick)
+            .bool("detect_narrow_internal_solid_infill", false)
+            .float("seam_gap", 0.04)
             .build();
         let module = GyroidInfill::from_config(&config).unwrap();
         let mut output = InfillOutputBuilder::new();
@@ -1496,6 +1517,8 @@ fn external_bridge_flow_is_read() {
         .float_or_percent("internal_bridge_density", 100.0, true)
         .float("internal_bridge_flow", 1.0)
         .bool("thick_internal_bridges", true)
+        .bool("detect_narrow_internal_solid_infill", false)
+        .float("seam_gap", 0.04)
         .build();
     let module = GyroidInfill::from_config(&config).unwrap();
     let mut output = InfillOutputBuilder::new();
@@ -1567,6 +1590,8 @@ fn thick_bridge_thread_base_is_the_resolved_bridge_width() {
             .float_or_percent("internal_bridge_density", 100.0, true)
             .float("internal_bridge_flow", flow_ratio)
             .bool("thick_internal_bridges", thick)
+            .bool("detect_narrow_internal_solid_infill", false)
+            .float("seam_gap", 0.04)
             .build();
         let module = GyroidInfill::from_config(&config).unwrap();
         let mut output = InfillOutputBuilder::new();
@@ -1658,6 +1683,8 @@ fn flat_and_unset_bridge_width_paths_are_unchanged() {
             .float_or_percent("internal_bridge_density", 100.0, true)
             .float("internal_bridge_flow", flow_ratio)
             .bool("thick_internal_bridges", thick)
+            .bool("detect_narrow_internal_solid_infill", false)
+            .float("seam_gap", 0.04)
             .build();
         let module = GyroidInfill::from_config(&config).unwrap();
         let mut output = InfillOutputBuilder::new();

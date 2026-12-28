@@ -118,6 +118,11 @@ fn config() -> Arc<ConfigView> {
             ),
             ("resolution".into(), ConfigValue::Float(0.01)),
             ("seam_gap".into(), ConfigValue::Float(0.04)),
+            // Packet 64 manifest default required read.
+            (
+                "detect_narrow_internal_solid_infill".into(),
+                ConfigValue::Bool(true),
+            ),
         ]
         .into_iter()
         .collect(),

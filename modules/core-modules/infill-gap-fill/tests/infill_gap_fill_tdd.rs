@@ -695,6 +695,7 @@ fn reemits_prior_verbatim() {
             0.4,
         )],
         internal_bridge_infill: Vec::new(),
+        narrow_internal_solid_fill: Vec::new(),
     }];
     let view = || {
         PerimeterRegionViewBuilder::new()

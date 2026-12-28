@@ -32,6 +32,7 @@ pub mod flow;
 pub mod geometry;
 #[cfg(feature = "host-algos")]
 pub mod medial_axis;
+pub mod narrow_solid;
 pub mod paint_policy;
 pub mod perimeter_spatial;
 pub mod perimeter_utils;

@@ -233,6 +233,7 @@ fn sparse_region(region_id: u64, paths: Vec<ExtrusionPath3D>) -> InfillRegion {
         solid_infill: vec![],
         ironing: vec![],
         internal_bridge_infill: Vec::new(),
+        narrow_internal_solid_fill: Vec::new(),
     }
 }
 
@@ -252,6 +253,7 @@ fn bridge_region(region_id: u64, bridge: Vec<ExtrusionPath3D>) -> InfillRegion {
         solid_infill: bridge,
         ironing: vec![],
         internal_bridge_infill: Vec::new(),
+        narrow_internal_solid_fill: Vec::new(),
     }
 }
 
@@ -643,6 +645,7 @@ fn solid_bucket_forces_unlimited_anchor_while_sparse_obeys_the_key() {
             solid_infill: vec![solid_a, solid_b],
             ironing: vec![],
             internal_bridge_infill: Vec::new(),
+            narrow_internal_solid_fill: Vec::new(),
         },
     ];
     let views = vec![solid_view_with_anchor(
@@ -903,6 +906,7 @@ fn internal_bridge_paths_stay_in_bridge_partition() {
         solid_infill: lines,
         ironing: vec![],
         internal_bridge_infill: vec![],
+        narrow_internal_solid_fill: Vec::new(),
     }];
     let mut out = InfillOutputBuilder::new();
     infill_linker::orchestrate::orchestrate_infill(&prior, &[view], 0.45, 0.4, &mut out)
@@ -989,6 +993,7 @@ fn orchestrate_bottom_pair(x1_mm: f32, x2_mm: f32, fill_multiline: i64, solid: b
             solid_infill: paths,
             ironing: vec![],
             internal_bridge_infill: Vec::new(),
+            narrow_internal_solid_fill: Vec::new(),
         }
     } else {
         sparse_region(1, paths)
