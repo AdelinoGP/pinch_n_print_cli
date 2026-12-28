@@ -1965,3 +1965,216 @@ fn packet67_shared_mmu_declarations_reconcile_without_host_default_warnings() {
         "extruder-scoped keys remain statable per extruder"
     );
 }
+
+/// Parse the listed `[config.schema.<key>]` entries with every field
+/// `assemble_registry` reads (type, default, bounds, enum domain, vector scope,
+/// denied scopes, `omit_from_config_block`).
+fn parse_full_manifest_entry_table(
+    document: &toml::Value,
+    keys: &[&str],
+    path: &Path,
+) -> ConfigSchema {
+    let schema_table = document
+        .get("config")
+        .and_then(toml::Value::as_table)
+        .and_then(|config| config.get("schema"))
+        .and_then(toml::Value::as_table)
+        .unwrap_or_else(|| panic!("manifest {} has no config.schema", path.display()));
+    let entries = keys
+        .iter()
+        .map(|key| {
+            let entry = schema_table
+                .get(*key)
+                .and_then(toml::Value::as_table)
+                .unwrap_or_else(|| panic!("manifest {} has no {key}", path.display()));
+            let field_type = entry
+                .get("type")
+                .and_then(toml::Value::as_str)
+                .unwrap_or_else(|| panic!("{key}: missing type"))
+                .to_owned();
+            let default = entry.get("default").map(|value| match value {
+                toml::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            });
+            let min = entry.get("min").and_then(|value| {
+                value
+                    .as_float()
+                    .or_else(|| value.as_integer().map(|i| i as f64))
+            });
+            let max = entry.get("max").and_then(|value| {
+                value
+                    .as_float()
+                    .or_else(|| value.as_integer().map(|i| i as f64))
+            });
+            let vector_scope = match entry
+                .get("vector_scope")
+                .and_then(toml::Value::as_str)
+                .unwrap_or("none")
+            {
+                "none" => VectorScope::None,
+                "tool" => VectorScope::Tool,
+                "extruder" => VectorScope::Extruder,
+                other => panic!("{key}: unknown vector_scope {other:?}"),
+            };
+            let denied_scopes = entry
+                .get("denied_scopes")
+                .and_then(toml::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| {
+                            item.as_str()
+                                .unwrap_or_else(|| panic!("{key}: denied scope must be string"))
+                                .to_owned()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let omit_from_config_block = entry
+                .get("config_block")
+                .and_then(toml::Value::as_bool)
+                .map(|enabled| !enabled)
+                .unwrap_or(false);
+            let values = entry.get("values").map(|values| {
+                values
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{key}: values must be array"))
+                    .iter()
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .unwrap_or_else(|| panic!("{key}: enum value must be string"))
+                            .to_owned()
+                    })
+                    .collect()
+            });
+            (
+                (*key).to_owned(),
+                ConfigFieldEntry {
+                    field_type,
+                    default,
+                    min,
+                    max,
+                    values,
+                    denied_scopes,
+                    vector_scope,
+                    omit_from_config_block,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    ConfigSchema { entries }
+}
+
+fn parse_full_real_declaration(name: &str, keys: &[&str]) -> ModuleDeclaration {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("modules/core-modules")
+        .join(name)
+        .join(format!("{name}.toml"));
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    let document: toml::Value = toml::from_str(&text)
+        .unwrap_or_else(|error| panic!("cannot parse {}: {error}", path.display()));
+    let module_id = document
+        .get("module")
+        .and_then(toml::Value::as_table)
+        .and_then(|module| module.get("id"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or_else(|| panic!("manifest {} has no module.id", path.display()))
+        .to_owned();
+    ModuleDeclaration {
+        module_id,
+        schema: parse_full_manifest_entry_table(&document, keys, &path),
+        claim_exclusive_group: None,
+    }
+}
+
+/// Packet 72 AC-1: co-declared `prime_volume_mode` reconciles across
+/// `wipe-tower.toml` and `machine-gcode-emit.toml` with zero warnings, all
+/// three fast-purge keys are omitted from `CONFIG_BLOCK`, and the vector axes
+/// are canonical (`flush_multiplier_fast` = extruder, `filament_flush_temp_fast`
+/// = tool).
+#[test]
+fn fast_purge_keys_reconcile() {
+    let wipe = parse_full_real_declaration(
+        "wipe-tower",
+        &["prime_volume_mode", "flush_multiplier_fast"],
+    );
+    let emit = parse_full_real_declaration(
+        "machine-gcode-emit",
+        &["prime_volume_mode", "filament_flush_temp_fast"],
+    );
+    let outcome = assemble_registry(&[wipe, emit], &empty_host())
+        .expect("fast-purge declarations must reconcile");
+    assert!(
+        outcome.warnings.is_empty(),
+        "fast-purge co-declarations must reconcile with zero warnings: {:?}",
+        outcome.warnings
+    );
+
+    let mode = outcome
+        .registry
+        .entry("prime_volume_mode")
+        .expect("prime_volume_mode registered");
+    assert_eq!(mode.field_type, "enum");
+    assert_eq!(mode.default.as_deref(), Some("Default"));
+    assert_eq!(
+        mode.values,
+        Some(vec![
+            "Default".to_owned(),
+            "Saving".to_owned(),
+            "Fast".to_owned(),
+        ])
+    );
+    assert_eq!(mode.vector_scope, VectorScope::None);
+    assert!(mode.omit_from_config_block);
+    assert_eq!(
+        mode.denied_scopes,
+        [
+            "object",
+            "layer_range",
+            "modifier",
+            "paint_semantic",
+            "extruder",
+            "tool"
+        ]
+    );
+
+    let fast = outcome
+        .registry
+        .entry("flush_multiplier_fast")
+        .expect("flush_multiplier_fast registered");
+    assert_eq!(fast.field_type, "float");
+    assert_eq!(fast.default.as_deref(), Some("1.2"));
+    assert_eq!(fast.min, Some(0.0));
+    assert_eq!(fast.max, None);
+    assert_eq!(fast.vector_scope, VectorScope::Extruder);
+    assert!(fast.omit_from_config_block);
+    assert_eq!(
+        fast.denied_scopes,
+        [
+            "object",
+            "layer_range",
+            "modifier",
+            "paint_semantic",
+            "tool"
+        ]
+    );
+
+    let flush_fast = outcome
+        .registry
+        .entry("filament_flush_temp_fast")
+        .expect("filament_flush_temp_fast registered");
+    assert_eq!(flush_fast.field_type, "int");
+    assert_eq!(flush_fast.default.as_deref(), Some("0"));
+    assert_eq!(flush_fast.min, Some(0.0));
+    assert_eq!(flush_fast.max, Some(1500.0));
+    assert_eq!(flush_fast.vector_scope, VectorScope::Tool);
+    assert!(flush_fast.omit_from_config_block);
+    assert_eq!(
+        flush_fast.denied_scopes,
+        ["object", "layer_range", "modifier", "paint_semantic"]
+    );
+}

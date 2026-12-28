@@ -802,6 +802,39 @@ type         = "float"
 vector_scope = "none"
 group        = "Machine G-code"
 
+# Fast-purge and prime_volume_mode (packet 72). Canonical
+# `PrintConfig.cpp` (`init_fff_params`) declares `prime_volume_mode`
+# (`coEnum`, default Default) and `filament_flush_temp_fast` (`coInts`, default
+# 0, max `max_temp` = 1500); `GCode.cpp` (`update_placeholder_parser_with_variant_params`,
+# `set_extruder`, `WipeTowerIntegration::append_tcr`) switches the derived
+# `flush_temperatures` placeholder to `filament_flush_temp_fast` when the mode
+# is Fast. All three fast-purge keys sit in `GCode::append_full_config`'s
+# `banned_keys`, so `config_block = false` keeps default output byte-identical.
+
+[config.schema.prime_volume_mode]
+type          = "enum"
+values        = ["Default", "Saving", "Fast"]
+default       = "Default"
+vector_scope  = "none"
+config_block  = false
+advanced      = true
+display       = "Prime volume mode"
+group         = "Machine G-code"
+description   = "OrcaSlicer coEnum key prime_volume_mode (Default/Saving/Fast, default Default); Fast switches the derived flush_temperatures placeholder to filament_flush_temp_fast."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.filament_flush_temp_fast]
+type          = "int"
+default       = 0
+min           = 0
+max           = 1500
+vector_scope  = "tool"
+config_block  = false
+display       = "Flush temperature (fast)"
+group         = "Machine G-code"
+description   = "OrcaSlicer coInts key filament_flush_temp_fast (flush temperature in degC used when prime_volume_mode is Fast; 0 falls back to nozzle_temperature_range_high)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
 [config.overridable-per-region]
 keys = []
 

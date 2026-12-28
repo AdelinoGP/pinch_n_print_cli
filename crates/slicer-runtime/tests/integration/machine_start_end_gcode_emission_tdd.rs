@@ -1546,3 +1546,82 @@ fn single_tool_default_slice_stays_silent_on_p92_commands() {
         );
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Packet 72 AC-6: fast-purge keys omitted from CONFIG_BLOCK; Default output is
+// byte-identical to an explicit-default slice.
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn fast_purge_keys_omitted_from_config_block() {
+    let default_gcode = p92_run_slice(p92_two_tool_mesh(), HashMap::new());
+    let config_start = default_gcode
+        .find("; CONFIG_BLOCK_START")
+        .expect("CONFIG_BLOCK_START must be present");
+    let config_end = default_gcode
+        .find("; CONFIG_BLOCK_END")
+        .expect("CONFIG_BLOCK_END must be present");
+    let block = &default_gcode[config_start..config_end];
+    for key in [
+        "prime_volume_mode",
+        "flush_multiplier_fast",
+        "filament_flush_temp_fast",
+    ] {
+        assert!(
+            !block.contains(&format!("; {key} =")),
+            "{key} must be absent from CONFIG_BLOCK (GCode::append_full_config banned_keys); block head:\n{}",
+            &block[..block.len().min(800)]
+        );
+    }
+
+    let explicit_default = p92_run_slice(
+        p92_two_tool_mesh(),
+        HashMap::from([
+            (
+                "prime_volume_mode".to_string(),
+                ConfigValue::String("Default".to_string()),
+            ),
+            ("flush_multiplier_fast".to_string(), ConfigValue::Float(1.2)),
+            (
+                "filament_flush_temp_fast".to_string(),
+                ConfigValue::List(vec![ConfigValue::Int(0), ConfigValue::Int(0)]),
+            ),
+        ]),
+    );
+    assert_eq!(
+        default_gcode, explicit_default,
+        "prime_volume_mode = Default must be byte-identical to the default slice"
+    );
+
+    // Non-default fast-purge values still stay out of CONFIG_BLOCK.
+    let fast_gcode = p92_run_slice(
+        p92_two_tool_mesh(),
+        HashMap::from([
+            (
+                "prime_volume_mode".to_string(),
+                ConfigValue::String("Fast".to_string()),
+            ),
+            ("flush_multiplier_fast".to_string(), ConfigValue::Float(1.5)),
+            (
+                "filament_flush_temp_fast".to_string(),
+                ConfigValue::List(vec![ConfigValue::Int(265), ConfigValue::Int(0)]),
+            ),
+        ]),
+    );
+    let fast_block = &fast_gcode[fast_gcode
+        .find("; CONFIG_BLOCK_START")
+        .expect("CONFIG_BLOCK_START must be present")
+        ..fast_gcode
+            .find("; CONFIG_BLOCK_END")
+            .expect("CONFIG_BLOCK_END must be present")];
+    for key in [
+        "prime_volume_mode",
+        "flush_multiplier_fast",
+        "filament_flush_temp_fast",
+    ] {
+        assert!(
+            !fast_block.contains(&format!("; {key} =")),
+            "{key} must be absent from CONFIG_BLOCK even in Fast mode"
+        );
+    }
+}

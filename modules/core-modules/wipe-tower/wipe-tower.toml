@@ -523,6 +523,39 @@ group         = "Wipe Tower"
 description   = "OrcaSlicer coFloats key extruder_printable_height (default 0.0 = unset); per-extruder maximum printable height used by WipeTower::is_valid_last_layer on multi-extruder prints."
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
+# ── Fast-purge and prime_volume_mode (packet 72) ───────────────────────
+# Canonical `PrintConfig.cpp` (`init_fff_params`, `s_keys_map_PrimeVolumeMode`)
+# declares `prime_volume_mode` (`coEnum`, Default/Saving/Fast, default
+# Default) and `flush_multiplier_fast` (`coFloats`, default 1.2; read per
+# extruder by `Print.cpp::Print::_make_wipe_tower`). Both are in
+# `GCode.cpp::GCode::append_full_config`'s `banned_keys`, so `config_block =
+# false` keeps default `CONFIG_BLOCK` output byte-identical.
+
+[config.schema.prime_volume_mode]
+type          = "enum"
+values        = ["Default", "Saving", "Fast"]
+default       = "Default"
+vector_scope  = "none"
+config_block  = false
+advanced      = true
+display       = "Prime volume mode"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coEnum key prime_volume_mode (Default/Saving/Fast, default Default); Saving caps the prime-volume fallback at 15 mm^3 and Fast scales flush_volumes_matrix by flush_multiplier_fast."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.flush_multiplier_fast]
+type          = "float"
+default       = 1.2
+min           = 0.0
+vector_scope  = "extruder"
+config_block  = false
+display       = "Flush multiplier (fast)"
+group         = "Wipe Tower"
+description   = "OrcaSlicer coFloats key flush_multiplier_fast (default 1.2, per extruder); scales flush_volumes_matrix entries when prime_volume_mode is Fast."
+# Per-extruder only: denied at object/region and tool scopes, matching the
+# `extruder_for_tool` read in `Print::_make_wipe_tower` and AC-N1.
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "tool"]
+
 [hints]
 estimated-ms-per-layer = 10
 layer-parallel-safe    = false

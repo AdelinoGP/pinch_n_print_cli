@@ -275,6 +275,7 @@ is the authoritative catalog of their defaults and ranges.
 | `filament_cooling_moves` | int | `4` | [0.0, 20.0] | — | `machine-gcode-emit` |
 | `filament_end_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `filament_flush_temp` | int | `0` | [0.0, 1500.0] | — | `machine-gcode-emit` |
+| `filament_flush_temp_fast` | int | `0` | [0.0, 1500.0] | — | `machine-gcode-emit` |
 | `filament_flush_volumetric_speed` | float | `0.0` | [0.0, 200.0] | — | `machine-gcode-emit` |
 | `filament_loading_speed` | float | `28.0` | >= 0.0 | — | `machine-gcode-emit` |
 | `filament_loading_speed_start` | float | `3.0` | >= 0.0 | — | `machine-gcode-emit` |
@@ -302,6 +303,7 @@ is the authoritative catalog of their defaults and ranges.
 | `parking_pos_retraction` | float | `92.0` | >= 0.0 | — | `machine-gcode-emit` |
 | `pressure_advance` | float | `0.02` | [0.0, 2.0] | — | `machine-gcode-emit` |
 | `prime_tower_width` | float | `60.0` | [1.0, 100.0] | — | `machine-gcode-emit` |
+| `prime_volume_mode` | enum | `"Default"` | — (values: Default|Saving|Fast) | — | `machine-gcode-emit` |
 | `printer_structure` | enum | `"undefine"` | — (values: undefine|corexy|i3|hbot|delta) | — | `machine-gcode-emit` |
 | `printing_by_object_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `process_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
@@ -616,6 +618,7 @@ is the authoritative catalog of their defaults and ranges.
 | `flush_into_objects` | bool | `false` | — | — | `wipe-tower` |
 | `flush_into_support` | bool | `false` | — | — | `wipe-tower` |
 | `flush_multiplier` | float | `0.3` | >= 0.0 | — | `wipe-tower` |
+| `flush_multiplier_fast` | float | `1.2` | >= 0.0 | — | `wipe-tower` |
 | `flush_volumes_matrix` | float-list | `—` | — | — | `wipe-tower` |
 | `grab_length` | float | `0.0` | >= 0.0 | — | `wipe-tower` |
 | `layer_height` | float | `—` | >= 0.01 | — | `wipe-tower` |
@@ -627,6 +630,7 @@ is the authoritative catalog of their defaults and ranges.
 | `prime_tower_skip_points` | bool | `true` | — | — | `wipe-tower` |
 | `prime_tower_width` | float | `60.0` | [1.0, 100.0] | — | `wipe-tower` |
 | `prime_volume` | float | `45.0` | >= 1.0 | — | `wipe-tower` |
+| `prime_volume_mode` | enum | `"Default"` | — (values: Default|Saving|Fast) | — | `wipe-tower` |
 | `printable_area` | float-list | `—` | — | — | `wipe-tower` |
 | `retract_length` | float | `2.0` | [0.0, 20.0] | — | `wipe-tower` |
 | `single_extruder_multi_material` | bool | `true` | — | — | `wipe-tower` |

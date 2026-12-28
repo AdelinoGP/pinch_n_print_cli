@@ -1627,3 +1627,144 @@ fn p67_mmu_hardware_bounds_and_scopes() {
     )
     .expect("extruder_config:1:extruder_printable_height = 180.0 must be accepted");
 }
+
+/// AC-N1 (packet `orca-feature-gaps_72`): fast-purge enum/bounds rejections and
+/// scope denials across the real `wipe-tower` and `machine-gcode-emit`
+/// manifests. `prime_volume_mode = "Turbo"`, negative `flush_multiplier_fast`,
+/// out-of-range `filament_flush_temp_fast`, `tool_config:0:prime_volume_mode`,
+/// `tool_config:0:flush_multiplier_fast` (extruder/global only), and
+/// `object_config:obj:filament_flush_temp_fast` all reject naming the key;
+/// `extruder_config:1:flush_multiplier_fast = 0.0` and
+/// `tool_config:1:filament_flush_temp_fast = 1500` succeed.
+#[test]
+fn p95_fast_purge_bounds() {
+    let wipe_manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/wipe-tower/wipe-tower.toml");
+    let wipe = load_module_from_paths(&wipe_manifest, &wipe_manifest.with_extension("wasm"))
+        .unwrap_or_else(|error| panic!("real wipe-tower manifest must load: {error:?}"));
+    let emit_manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml");
+    let emit = load_module_from_paths(&emit_manifest, &emit_manifest.with_extension("wasm"))
+        .unwrap_or_else(|error| panic!("real machine-gcode-emit manifest must load: {error:?}"));
+    let bounds = ConfigBoundsIndex::try_from_modules([&wipe, &emit])
+        .expect("wipe-tower and machine-gcode-emit schemas reconcile");
+    let expansion = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    };
+
+    for (key, value) in [
+        ("prime_volume_mode", ConfigValue::String("Turbo".into())),
+        ("flush_multiplier_fast", ConfigValue::Float(-0.1)),
+        ("filament_flush_temp_fast", ConfigValue::Int(-1)),
+        ("filament_flush_temp_fast", ConfigValue::Int(1501)),
+    ] {
+        let source = HashMap::from([(key.to_string(), value)]);
+        let error = resolve_global_config(&source, &bounds)
+            .expect_err("invalid fast-purge value must reject");
+        match error {
+            ConfigResolutionError::OutOfRange {
+                key: ref rejected_key,
+                ..
+            }
+            | ConfigResolutionError::TypeMismatch {
+                key: ref rejected_key,
+                ..
+            } => assert_eq!(
+                rejected_key, key,
+                "rejection must name the offending key {key}"
+            ),
+            other => panic!("expected OutOfRange/TypeMismatch naming {key}, got {other:?}"),
+        }
+    }
+
+    // `prime_volume_mode` is whole-print-only and `flush_multiplier_fast` is
+    // extruder/global only: tool-scope overrides are denied.
+    for (wire_key, value, expected_key) in [
+        (
+            "tool_config:0:prime_volume_mode",
+            ConfigValue::String("Fast".into()),
+            "prime_volume_mode",
+        ),
+        (
+            "tool_config:0:flush_multiplier_fast",
+            ConfigValue::Float(1.5),
+            "flush_multiplier_fast",
+        ),
+    ] {
+        let source = HashMap::from([(wire_key.to_string(), value)]);
+        let error = resolve_config(
+            &source,
+            &bounds,
+            &ResolutionTarget {
+                tool_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+            &expansion,
+        )
+        .expect_err("tool-scoped override of an extruder/global key must be denied");
+        assert_eq!(
+            error,
+            ResolutionError::ScopeDenied {
+                key: expected_key.to_owned(),
+                scope: slicer_config::ConfigScope::Tool(0),
+            },
+            "{wire_key} must be denied at Tool(0)"
+        );
+    }
+
+    // `filament_flush_temp_fast` is tool-capable but not object-scoped.
+    let object_source = HashMap::from([(
+        "object_config:obj:filament_flush_temp_fast".to_string(),
+        ConfigValue::Int(260),
+    )]);
+    let object_error = resolve_config(
+        &object_source,
+        &bounds,
+        &ResolutionTarget {
+            object_id: "obj".to_string(),
+            ..ResolutionTarget::default()
+        },
+        &expansion,
+    )
+    .expect_err("object-scoped filament_flush_temp_fast must be denied");
+    assert_eq!(
+        object_error,
+        ResolutionError::ScopeDenied {
+            key: "filament_flush_temp_fast".to_owned(),
+            scope: slicer_config::ConfigScope::Object("obj".to_owned()),
+        }
+    );
+
+    // Accepted: extruder-scoped `flush_multiplier_fast = 0.0` (min 0.0) and
+    // tool-scoped `filament_flush_temp_fast = 1500` (max 1500).
+    let extruder_source = HashMap::from([(
+        "extruder_config:1:flush_multiplier_fast".to_string(),
+        ConfigValue::Float(0.0),
+    )]);
+    resolve_config(
+        &extruder_source,
+        &bounds,
+        &ResolutionTarget {
+            extruder_index: Some(1),
+            ..ResolutionTarget::default()
+        },
+        &expansion,
+    )
+    .expect("extruder_config:1:flush_multiplier_fast = 0.0 must be accepted");
+
+    let tool_source = HashMap::from([(
+        "tool_config:1:filament_flush_temp_fast".to_string(),
+        ConfigValue::Int(1500),
+    )]);
+    resolve_config(
+        &tool_source,
+        &bounds,
+        &ResolutionTarget {
+            tool_index: Some(1),
+            ..ResolutionTarget::default()
+        },
+        &expansion,
+    )
+    .expect("tool_config:1:filament_flush_temp_fast = 1500 must be accepted");
+}
