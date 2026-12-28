@@ -1966,10 +1966,10 @@ mod tests {
         // Deleted padding rows (packet 33; packets 18, 24, 25 removed
         // `ironing_type`, `ironing_inset`, `reduce_infill_retraction`, and
         // `spiral_mode`; packet 49 deleted 4 XY/elephant-foot compensation
-        // rows) shrink the padding table, so the fixture takes 56 real keys
-        // to keep every remaining padding row load-bearing: pre-padding
-        // accepted stays below 96 and the padding loop must still reach
-        // CONFIG_BLOCK_ACCEPTED_TARGET.
+        // rows; packet 50 deleted 2 polyhole rows) shrink the padding table,
+        // so the fixture takes 58 real keys to keep every remaining padding
+        // row load-bearing: pre-padding accepted stays below 96 and the
+        // padding loop must still reach CONFIG_BLOCK_ACCEPTED_TARGET.
         let real_keys: Vec<&str> = reference_keys
             .into_iter()
             .filter(|key| {
@@ -1978,7 +1978,7 @@ mod tests {
                         .iter()
                         .any(|(padding, _)| padding == key)
             })
-            .take(56)
+            .take(58)
             .collect();
         for key in &real_keys {
             cfg.insert((*key).to_string(), ConfigValue::Bool(true));

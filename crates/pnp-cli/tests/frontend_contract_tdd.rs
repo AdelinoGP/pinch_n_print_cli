@@ -118,8 +118,8 @@ fn config_schema_reports_1_6_0_with_backward_compatible_halves_and_full_catalog(
     let modules = doc["modules"].as_array().expect("modules[] array");
     assert_eq!(
         modules.len(),
-        45,
-        "all 45 integrated core modules must be reported in modules[]"
+        46,
+        "all 46 integrated core modules must be reported in modules[]"
     );
     let classic_catalog = modules
         .iter()

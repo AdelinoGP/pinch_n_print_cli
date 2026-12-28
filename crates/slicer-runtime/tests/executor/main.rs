@@ -100,6 +100,7 @@ mod modifier_region_split_tdd;
 mod order_lock_tdd;
 mod paint_channel_consumer_paths_tdd;
 mod paint_segmentation_skip_when_no_paint_or_no_opted_in_semantic;
+mod polyhole_tdd;
 mod postpass_executor_tdd;
 mod prepass_execution_order_tdd;
 mod prepass_executor_tdd;

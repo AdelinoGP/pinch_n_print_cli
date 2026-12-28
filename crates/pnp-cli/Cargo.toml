@@ -79,6 +79,7 @@ integrated-raft-default = ["slicer-integrated-modules/raft-default"]
 integrated-z-anti-aliasing = ["slicer-integrated-modules/z-anti-aliasing"]
 integrated-conical-overhang = ["slicer-integrated-modules/conical-overhang"]
 integrated-slice-compensation = ["slicer-integrated-modules/slice-compensation"]
+integrated-polyhole = ["slicer-integrated-modules/polyhole"]
 
 [dependencies]
 ctrlc = "3"

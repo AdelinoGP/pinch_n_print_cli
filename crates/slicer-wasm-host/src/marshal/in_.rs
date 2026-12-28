@@ -271,7 +271,10 @@ pub fn project_slice_postprocess_view(
                 z: slice.z,
                 polygons: ir_to_wit_expolygons(&region.polygons),
                 infill_areas: ir_to_wit_expolygons(&region.infill_areas),
-                uncompensated_polygons: None,
+                uncompensated_polygons: region
+                    .uncompensated_polygons
+                    .as_deref()
+                    .map(ir_to_wit_expolygons),
             },
         )
         .collect();

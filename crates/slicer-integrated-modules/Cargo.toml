@@ -56,6 +56,7 @@ wave-overhangs = { path = "../../modules/core-modules/wave-overhangs", optional 
 z-anti-aliasing = { path = "../../modules/core-modules/z-anti-aliasing", optional = true }
 conical-overhang = { path = "../../modules/core-modules/conical-overhang", optional = true }
 slice-compensation = { path = "../../modules/core-modules/slice-compensation", optional = true }
+polyhole = { path = "../../modules/core-modules/polyhole", optional = true }
 
 [features] # arachne-perimeters and tree-support-planner are optional pilot integrations
 default = []
@@ -109,6 +110,7 @@ integrated-all = [
     "z-anti-aliasing",
     "conical-overhang",
     "slice-compensation",
+    "polyhole",
 ]
 classic-perimeters = ["dep:classic-perimeters"]
 arachne-perimeters = ["dep:arachne-perimeters"]
@@ -155,3 +157,4 @@ wave-overhangs = ["dep:wave-overhangs"]
 z-anti-aliasing = ["dep:z-anti-aliasing"]
 conical-overhang = ["dep:conical-overhang"]
 slice-compensation = ["dep:slice-compensation"]
+polyhole = ["dep:polyhole"]

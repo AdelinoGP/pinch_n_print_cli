@@ -3267,6 +3267,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "polyhole"
+version = "0.1.0"
+dependencies = [
+ "slicer-config",
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "toml 0.8.23",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4347,6 +4360,7 @@ dependencies = [
  "overhang-classifier-default",
  "part-cooling",
  "path-optimization-default",
+ "polyhole",
  "pressure-equalizer",
  "raft-default",
  "rectilinear-infill",
@@ -4459,6 +4473,7 @@ dependencies = [
  "path-optimization-default",
  "png 0.18.1",
  "pnp-cli-locator",
+ "polyhole",
  "postcard",
  "predicates",
  "preparation-lifecycle-anchored-guest",

@@ -45,6 +45,8 @@ use overhang_classifier_default::OverhangClassifierDefault;
 use part_cooling::PartCooling;
 #[cfg(feature = "path-optimization-default")]
 use path_optimization_default::PathOptimizationDefault;
+#[cfg(feature = "polyhole")]
+use polyhole::PolyholeModule;
 #[cfg(feature = "pressure-equalizer")]
 use pressure_equalizer::PressureEqualizer;
 #[cfg(feature = "rectilinear-infill")]
@@ -307,6 +309,11 @@ manifest_const!(
     SLICE_COMPENSATION_MANIFEST,
     "slice-compensation",
     "../../../modules/core-modules/slice-compensation/slice-compensation.toml"
+);
+manifest_const!(
+    POLYHOLE_MANIFEST,
+    "polyhole",
+    "../../../modules/core-modules/polyhole/polyhole.toml"
 );
 manifest_const!(
     RAFT_DEFAULT_MANIFEST,
@@ -680,6 +687,13 @@ integrated_registry!(
         "com.core.slice-compensation",
         "integrated://slice-compensation"
     ),
+    (
+        "polyhole",
+        POLYHOLE_MANIFEST,
+        PolyholeModule,
+        "com.core.polyhole",
+        "integrated://polyhole"
+    ),
 );
 
 /// Return the generated prepared pair for every integrated module that declares
@@ -805,7 +819,8 @@ mod classic_perimeters_tests {
     not(feature = "fan-mover"),
     not(feature = "z-anti-aliasing"),
     not(feature = "conical-overhang"),
-    not(feature = "slice-compensation")
+    not(feature = "slice-compensation"),
+    not(feature = "polyhole")
 ))]
 #[test]
 fn integrated_registrations_are_empty_by_default() {
@@ -858,7 +873,8 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "fan-mover"),
     not(feature = "z-anti-aliasing"),
     not(feature = "conical-overhang"),
-    not(feature = "slice-compensation")
+    not(feature = "slice-compensation"),
+    not(feature = "polyhole")
 ))]
 mod hybrid_pilot_tests {
     use super::{integrated_registrations, native_entries};
@@ -962,7 +978,8 @@ mod hybrid_pilot_tests {
     feature = "fan-mover",
     feature = "z-anti-aliasing",
     feature = "conical-overhang",
-    feature = "slice-compensation"
+    feature = "slice-compensation",
+    feature = "polyhole"
 ))]
 mod full_coverage_tests {
     use super::{integrated_registrations, native_entries};
@@ -1126,8 +1143,8 @@ mod full_coverage_tests {
         assert_eq!(unique.len(), dependency_features.len());
         // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
         // + Packet 13 (3) + Packet 14 (6) + Packet 74 (1) + Packet 43 (1)
-        // + Packet 53 (1) + Packet 49 (1) + Packet 36 (1) = 45.
-        assert_eq!(dependency_features.len(), 45);
+        // + Packet 53 (1) + Packet 49 (1) + Packet 36 (1) + Packet 50 (1) = 46.
+        assert_eq!(dependency_features.len(), 46);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }
