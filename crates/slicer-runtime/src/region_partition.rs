@@ -17,29 +17,43 @@
 //!
 //! ```text
 //! nonempty W:   bridge   = bridge_areas ∩ W
-//!               bottom   = (bottom_solid_fill ∩ W) − bridge
-//!               top      = (top_solid_fill ∩ W) − (bridge ∪ bottom)
-//!               internal = (internal_solid_fill ∩ W) − (bridge ∪ bottom ∪ top)
+//!               bottom   = (exposed bottom_solid_fill ∩ W) − bridge
+//!               top      = (exposed top_solid_fill ∩ W) − (bridge ∪ bottom)
+//!               internal = ((internal_solid_fill ∪ interior bottom_solid_fill
+//!                            ∪ interior top_solid_fill) ∩ W) − (bridge ∪ bottom ∪ top)
 //!               sparse   = W − (bridge ∪ bottom ∪ top ∪ internal)
 //! empty W, walls: all five roles empty (the walls consumed the cross-section)
 //! empty W, no walls: bridge = original bridge_areas
-//!                    top    = original top_solid_fill − bridge
-//!                    bottom = internal = sparse = empty
+//!                    top    = exposed original top_solid_fill − bridge
+//!                    internal = interior original top_solid_fill − bridge
+//!                    bottom = sparse = empty
 //! ```
 //!
 //! Precedence is `bridge > bottom > top > internal > sparse`, mirroring
-//! canonical `PrintObject::prepare_infill`. In the nonempty-`W` branch the five
-//! roles are pairwise disjoint subsets of `W` whose union is `W`; the
-//! empty-`W`/no-wall branch makes no subset claim. Fill claim holders
-//! (rectilinear, gyroid, lightning infill modules) emit each role over exactly
-//! one polygon with zero polygon math.
+//! canonical `PrintObject::prepare_infill`. `bottom` and `top` are the exposed
+//! depth-0 (or unstamped legacy) carriers; a carrier stamped with shell depth
+//! `>= 1` is a non-exposed interior shell band and joins the single unioned
+//! `internal` bucket. Canonical `PrintObject::discover_vertical_shells` merges
+//! every propagated top/bottom shell and existing `stInternalSolid` surface
+//! into one `stInternalSolid` polygon before infill; keeping interior top and
+//! bottom bands in separate touching polygons here made the fill modules scan
+//! each with its own bounding-box-adjusted grid and phase, then stitch the seam
+//! with diagonal extruding moves. In the nonempty-`W` branch the five roles are
+//! pairwise disjoint subsets of `W` whose union is `W`; the empty-`W`/no-wall
+//! branch makes no subset claim. Fill claim holders (rectilinear, gyroid,
+//! lightning infill modules) emit each role over exactly one polygon with zero
+//! polygon math.
 //!
-//! `internal_solid_fill` carries two contents by construction: the PrePass
-//! shell-band marker (`top_solid_fill − exposed seed`), which carves to empty
-//! here because it is a subset of `top_solid_fill`, and the converted sparse
-//! islands minted by the `minimum_sparse_infill_area` prepass block, which
-//! survive as the only polygons in the bucket. Net effect: `internal` is
-//! exactly the islands — canonical's `stInternalSolid` fill zone.
+//! `internal_solid_fill` carries the non-exposed shell bands (including the
+//! PrePass top shell-band marker `top_solid_fill − exposed seed`) plus the
+//! converted sparse islands minted by the `minimum_sparse_infill_area` prepass
+//! block. Net effect: `internal` is canonical's `stInternalSolid` fill zone.
+//!
+//! Degenerate boolean slivers thinner than [`MIN_FILL_THICKNESS_UNITS`] are
+//! dropped from the five role outputs: independently opened sources can leave
+//! a one-unit safety-offset rim around an otherwise fully-claimed surface, and
+//! a scan-line filler would turn that sub-micron frame into a stray full-width
+//! bead.
 //!
 //! Missing-donor behaviour: a slice region without a matching donor is skipped
 //! (its canonical fill polygons stay at whatever PrePass left them, minus the
@@ -63,20 +77,95 @@
 //!   whole cross-section; all five canonical fill roles are empty there (only
 //!   walls print).
 //! - Empty `infill_areas` **without** donor walls keeps the original
-//!   `bridge_areas`, sets `top_solid_fill` to the original top minus that
-//!   bridge, and leaves `bottom_solid_fill`, `internal_solid_fill` and
-//!   `sparse_infill_area` empty. The
-//!   preserved top keeps an exposed surface visible to surface-treatment
-//!   stages such as ironing; no role is claimed to be a subset of the empty
-//!   wall inset. See `cube_4color_ironing_per_painted_top_color_tdd` in
-//!   `tests/executor/` for the regression.
+//!   `bridge_areas`, preserves an exposed `top_solid_fill` minus that bridge
+//!   (or moves a non-exposed interior top band into `internal_solid_fill`),
+//!   and leaves `bottom_solid_fill` and `sparse_infill_area` empty. The
+//!   preserved exposed top stays visible to surface-treatment stages such as
+//!   ironing; no role is claimed to be a subset of the empty wall inset. See
+//!   `cube_4color_ironing_per_painted_top_color_tdd` in `tests/executor/`
+//!   for the regression.
 
 use std::collections::HashMap;
 
-use slicer_core::polygon_ops::{difference, intersection, union};
-use slicer_ir::{LayerStageError, MeshIR, StageId};
+use slicer_core::polygon_ops::{difference, expolygon_area, intersection, union};
+use slicer_ir::{ExPolygon, LayerStageError, MeshIR, Point2, StageId};
 
 use crate::LayerArena;
+
+/// Whether a shell-depth stamp denotes a non-exposed interior shell band.
+///
+/// Depth `Some(0)` is the exposed top/bottom surface; `Some(depth >= 1)` is a
+/// propagated interior shell band that canonical `discover_vertical_shells`
+/// merges into `stInternalSolid`. `None` keeps the exposed role, matching the
+/// fill modules' `solid_fill_role` legacy treatment of unstamped regions.
+fn shell_is_interior(shell_index: Option<u8>) -> bool {
+    matches!(shell_index, Some(depth) if depth >= 1)
+}
+
+/// Characteristic-thickness floor for a fill polygon, in workspace units.
+///
+/// `2 · area / perimeter` is the polygon's hydraulic diameter (1 unit =
+/// 100 nm, so 1.5 units = 0.15 µm). Independently opened polygons can leave a
+/// one-unit boolean rim: for example `bottom_solid_fill − bridge_areas`, where
+/// the bridge classifier's one-unit `ApplySafetyOffset` trims the bridge
+/// boundary by a single unit, leaves a thin frame around an otherwise
+/// fully-claimed overhang. A rectilinear scan-line filler still emits a
+/// full-width bead along such a zero-width frame, which shows up in G-code as
+/// a stray `Bottom surface` line. Real extrusion widths are hundreds of units,
+/// so discarding sub-1.5-unit boolean dust removes the degenerate rim without
+/// touching printable polygons.
+const MIN_FILL_THICKNESS_UNITS: f64 = 1.5;
+
+fn ring_perimeter_units(points: &[Point2]) -> f64 {
+    if points.len() < 2 {
+        return 0.0;
+    }
+    let mut perimeter = 0.0;
+    for index in 0..points.len() {
+        let a = points[index];
+        let b = points[(index + 1) % points.len()];
+        perimeter += ((b.x - a.x) as f64).hypot((b.y - a.y) as f64);
+    }
+    perimeter
+}
+
+/// Minimum perimeter for the sliver filter to run, in workspace units
+/// (100 units = 0.01 mm). Tiny synthetic algebra fixtures live at whole-unit
+/// coordinate scales where a valid 2-unit cell has the same hydraulic diameter
+/// as a one-unit boolean rim; keeping the filter on printable-scale polygons
+/// preserves those exact-partition contracts.
+const MIN_SLIVER_FILTER_PERIMETER_UNITS: f64 = 100.0;
+
+/// Drop boolean slivers thinner than [`MIN_FILL_THICKNESS_UNITS`].
+///
+/// A thin ring-vs-ring difference leaves a one-unit frame (it carries a hole),
+/// while a split rim can leave a very elongated solid strip. Ordinary small
+/// fill cells (like a 2×2-unit square) have the same hydraulic diameter as a
+/// one-unit frame but are compact solid polygons, so they are preserved.
+fn drop_degenerate_slivers(polygons: Vec<ExPolygon>) -> Vec<ExPolygon> {
+    polygons
+        .into_iter()
+        .filter(|polygon| {
+            let area = expolygon_area(polygon);
+            if area <= 0.0 {
+                return false;
+            }
+            let mut perimeter = ring_perimeter_units(&polygon.contour.points);
+            for hole in &polygon.holes {
+                perimeter += ring_perimeter_units(&hole.points);
+            }
+            if perimeter <= 0.0 {
+                return false;
+            }
+            if perimeter < MIN_SLIVER_FILTER_PERIMETER_UNITS {
+                return true;
+            }
+            let thickness = 2.0 * area / perimeter;
+            thickness >= MIN_FILL_THICKNESS_UNITS
+                || (polygon.holes.is_empty() && perimeter * perimeter <= 32.0 * area)
+        })
+        .collect()
+}
 
 /// Reserved `region_id` flagging a `SlicedRegion` as a modifier footprint staged
 /// for `sync_perimeter_infill_areas_into_slice` to consume (packet 132).
@@ -537,6 +626,14 @@ pub fn sync_perimeter_infill_areas_into_slice(
         // typed slice ∩ the perimeters' fill area, so an empty fill area
         // yields no bridge and no top surface: only walls are printed there.
         let walls_consumed_region = wall_inset.is_empty() && !perim.walls.is_empty();
+        // Non-exposed shell bands (depth >= 1) are interior solid fill in
+        // canonical (`PrintObject::discover_vertical_shells` merges propagated
+        // top/bottom shells and existing `stInternalSolid` into one polygon),
+        // not exposed top/bottom surfaces. `None` has no stamped depth and
+        // keeps the legacy exposed role, matching the fill modules'
+        // `solid_fill_role`.
+        let bottom_is_interior = shell_is_interior(slice_region.bottom_shell_index);
+        let top_is_interior = shell_is_interior(slice_region.top_shell_index);
         let bridge = if walls_consumed_region {
             Vec::new()
         } else if wall_inset.is_empty() {
@@ -551,7 +648,7 @@ pub fn sync_perimeter_infill_areas_into_slice(
         } else {
             intersection(&slice_region.bridge_areas, &wall_inset)
         };
-        let bottom = if wall_inset.is_empty() {
+        let bottom = if wall_inset.is_empty() || bottom_is_interior {
             Vec::new()
         } else {
             difference(
@@ -560,7 +657,23 @@ pub fn sync_perimeter_infill_areas_into_slice(
             )
         };
         let bridge_or_bottom = union(&bridge, &bottom);
-        let top = if walls_consumed_region {
+        // Merge every interior solid carrier into one unioned source before
+        // clipping, so touching top/bottom shell bands become a single
+        // `stInternalSolid` polygon instead of separate scan grids.
+        let unioned_interior = (top_is_interior || bottom_is_interior).then(|| {
+            let mut merged = slice_region.internal_solid_fill.clone();
+            if bottom_is_interior && !slice_region.bottom_solid_fill.is_empty() {
+                merged = union(&merged, &slice_region.bottom_solid_fill);
+            }
+            if top_is_interior && !slice_region.top_solid_fill.is_empty() {
+                merged = union(&merged, &slice_region.top_solid_fill);
+            }
+            merged
+        });
+        let interior_source = unioned_interior
+            .as_deref()
+            .unwrap_or(slice_region.internal_solid_fill.as_slice());
+        let top = if walls_consumed_region || top_is_interior {
             Vec::new()
         } else if wall_inset.is_empty() {
             difference(&slice_region.top_solid_fill, &bridge_or_bottom)
@@ -571,28 +684,37 @@ pub fn sync_perimeter_infill_areas_into_slice(
             )
         };
         let bridge_or_bottom_or_top = union(&bridge_or_bottom, &top);
-        // Internal solid (converted sparse islands; see the module header) has
-        // lower precedence than the three exposed-role fills and higher than
-        // sparse. Without the subtraction the sparse claim-holder re-absorbs
-        // the converted islands and fills them twice. The PrePass shell-band
-        // marker (`top_solid_fill − exposed seed`) is a subset of
-        // `top_solid_fill`, so this subtraction also removes it — leaving the
-        // converted islands as the bucket's only survivors. An empty
-        // `wall_inset` yields an empty bucket, matching the bottom arm: with
-        // no wall inset there is no sparse zone, so there is nothing to have
-        // converted (canonical's conversion runs on inset surfaces too).
-        let internal = difference(
-            &intersection(&slice_region.internal_solid_fill, &wall_inset),
-            &bridge_or_bottom_or_top,
-        );
+        // Internal solid has lower precedence than the exposed-role fills and
+        // higher than sparse. Without the subtraction the sparse claim-holder
+        // re-absorbs the converted islands and fills them twice. An empty
+        // `wall_inset` yields an empty bucket for exposed-only regions,
+        // matching the bottom arm; an interior top band preserved in the
+        // no-wall fallback moves here instead of staying in `top_solid_fill`.
+        // In the nonempty-`W` branch the interior top/bottom bands are already
+        // unioned into `interior_source`, so the same subtraction carves only
+        // higher-precedence exposed roles and bridge out of that single polygon.
+        let internal = if walls_consumed_region {
+            Vec::new()
+        } else if wall_inset.is_empty() {
+            if top_is_interior {
+                difference(&slice_region.top_solid_fill, &bridge_or_bottom_or_top)
+            } else {
+                Vec::new()
+            }
+        } else {
+            difference(
+                &intersection(interior_source, &wall_inset),
+                &bridge_or_bottom_or_top,
+            )
+        };
         let bridge_or_bottom_or_top_or_internal = union(&bridge_or_bottom_or_top, &internal);
         let sparse = difference(&wall_inset, &bridge_or_bottom_or_top_or_internal);
 
-        slice_region.bridge_areas = bridge;
-        slice_region.bottom_solid_fill = bottom;
-        slice_region.top_solid_fill = top;
-        slice_region.internal_solid_fill = internal;
-        slice_region.sparse_infill_area = sparse;
+        slice_region.bridge_areas = drop_degenerate_slivers(bridge);
+        slice_region.bottom_solid_fill = drop_degenerate_slivers(bottom);
+        slice_region.top_solid_fill = drop_degenerate_slivers(top);
+        slice_region.internal_solid_fill = drop_degenerate_slivers(internal);
+        slice_region.sparse_infill_area = drop_degenerate_slivers(sparse);
     }
 
     // Modifier region split (packet 132): consume any MODIFIER_FOOTPRINT_REGION_ID

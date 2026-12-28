@@ -17,14 +17,23 @@
 
 #![allow(missing_docs)]
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use infill_linker::InfillLinker;
+use rectilinear_infill::RectilinearInfill;
+use slicer_core::polygon_ops::{difference, intersection, offset, union, OffsetJoinType};
 use slicer_ir::{
-    point_in_expolygon_units, ActiveRegion, ConfigValue, ExPolygon, GlobalLayer, LayerPlanIR,
-    MeshIR, Point2, Polygon, RegionKey, RegionMapIR, RegionPlan, ResolvedConfig, SliceIR,
-    SlicedRegion, CURRENT_SLICE_IR_SCHEMA_VERSION,
+    point_in_expolygon_units, ActiveRegion, ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D,
+    ExtrusionRole, GlobalLayer, InfillRegion, LayerPlanIR, MeshIR, PerimeterIR, PerimeterRegion,
+    Point2, Polygon, RegionKey, RegionMapIR, RegionPlan, ResolvedConfig, SliceIR, SlicedRegion,
+    CURRENT_SLICE_IR_SCHEMA_VERSION,
 };
-use slicer_runtime::{commit_shell_classification_builtin, Blackboard};
+use slicer_runtime::region_partition::sync_perimeter_infill_areas_into_slice;
+use slicer_runtime::{commit_shell_classification_builtin, Blackboard, LayerArena};
+use slicer_sdk::builders::InfillOutputBuilder;
+use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
+use slicer_sdk::views::{PerimeterRegionView, SliceRegionView};
 
 const OBJECT: &str = "counterbore-obj";
 
@@ -334,5 +343,421 @@ fn counterbore_respects_uncompensated_footprint() {
         "control: without the footprint the compensated cavity must trigger a \
          counterbore bridge covering the hole center, got {:.3} mm²",
         area_mm2(&without_region.bridge_areas)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Interior-solid union seam regression
+// ---------------------------------------------------------------------------
+
+fn stepped_config() -> ResolvedConfig {
+    let mut config = ResolvedConfig {
+        line_width: 0.42,
+        top_shell_layers: 4,
+        bottom_shell_layers: 4,
+        sparse_infill_density: 20.0,
+        minimum_sparse_infill_area: 0.0,
+        ..ResolvedConfig::default()
+    };
+    config
+        .extensions
+        .insert("outer_wall_line_width".to_owned(), ConfigValue::Float(0.42));
+    config
+        .extensions
+        .insert("inner_wall_line_width".to_owned(), ConfigValue::Float(0.45));
+    config.extensions.insert(
+        "sparse_infill_line_width".to_owned(),
+        ConfigValue::Float(0.45),
+    );
+    config
+}
+
+/// Classify a stack of layers through the real `PrePass::ShellClassification`
+/// entry point with an explicit config (unlike `classify`, which uses the
+/// two-layer counterbore helper config).
+fn classify_with_config(layers: &[Vec<ExPolygon>], config: ResolvedConfig) -> Vec<SliceIR> {
+    let count = layers.len();
+    let slices: Vec<SliceIR> = layers
+        .iter()
+        .enumerate()
+        .map(|(index, polygons)| SliceIR {
+            schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
+            global_layer_index: index as u32,
+            z: 0.2 * (index + 1) as f32,
+            regions: vec![SlicedRegion {
+                object_id: OBJECT.to_owned(),
+                region_id: 0,
+                polygons: polygons.clone(),
+                infill_areas: polygons.clone(),
+                effective_layer_height: 0.2,
+                ..SlicedRegion::default()
+            }],
+        })
+        .collect();
+    let mut region_map = RegionMapIR::default();
+    let config_id = region_map.intern_config(config);
+    for index in 0..count {
+        region_map.entries.insert(
+            RegionKey {
+                global_layer_index: index as u32,
+                object_id: OBJECT.to_owned(),
+                region_id: 0,
+                variant_chain: Vec::new(),
+            },
+            RegionPlan {
+                config: config_id,
+                ..RegionPlan::default()
+            },
+        );
+    }
+    let mut bb = Blackboard::new(Arc::new(MeshIR::default()), count);
+    bb.commit_layer_plan(Arc::new(plan(count as u32)))
+        .expect("layer plan");
+    bb.commit_region_map(Arc::new(region_map))
+        .expect("region map");
+    bb.commit_slice_ir(Arc::new(slices)).expect("slice ir");
+    commit_shell_classification_builtin(&mut bb).expect("PrePass::ShellClassification");
+    bb.slice_ir().expect("slice ir").as_ref().clone()
+}
+
+fn fill_link_config() -> ConfigView {
+    let entries = HashMap::from([
+        ("sparse_infill_density".to_owned(), ConfigValue::Float(20.0)),
+        ("fill_multiline".to_owned(), ConfigValue::Int(1)),
+        ("infill_direction".to_owned(), ConfigValue::Float(0.0)),
+        ("line_width".to_owned(), ConfigValue::Float(0.42)),
+        ("nozzle_diameter".to_owned(), ConfigValue::Float(0.4)),
+        ("bridge_line_width".to_owned(), ConfigValue::Float(0.0)),
+        (
+            "initial_layer_line_width".to_owned(),
+            ConfigValue::Float(0.0),
+        ),
+        ("top_surface_line_width".to_owned(), ConfigValue::Float(0.0)),
+        (
+            "internal_solid_infill_line_width".to_owned(),
+            ConfigValue::Float(0.0),
+        ),
+        (
+            "sparse_infill_line_width".to_owned(),
+            ConfigValue::Float(0.0),
+        ),
+        ("bridge_density".to_owned(), ConfigValue::Float(1.0)),
+        ("bridge_speed".to_owned(), ConfigValue::Float(25.0)),
+        ("bridge_flow".to_owned(), ConfigValue::Float(1.0)),
+        ("thick_bridges".to_owned(), ConfigValue::Bool(false)),
+        (
+            "internal_bridge_density".to_owned(),
+            ConfigValue::Float(1.0),
+        ),
+        ("internal_bridge_flow".to_owned(), ConfigValue::Float(1.0)),
+        (
+            "thick_internal_bridges".to_owned(),
+            ConfigValue::Bool(false),
+        ),
+        ("top_surface_speed".to_owned(), ConfigValue::Float(60.0)),
+        (
+            "internal_solid_infill_speed".to_owned(),
+            ConfigValue::Float(60.0),
+        ),
+        ("sparse_infill_speed".to_owned(), ConfigValue::Float(60.0)),
+        (
+            "dont_filter_internal_bridges".to_owned(),
+            ConfigValue::Bool(false),
+        ),
+        (
+            "enable_extra_bridge_layer".to_owned(),
+            ConfigValue::Bool(false),
+        ),
+        ("internal_bridge_angle".to_owned(), ConfigValue::Float(0.0)),
+        ("infill_overlap".to_owned(), ConfigValue::Float(0.45)),
+        ("infill_anchor_max".to_owned(), ConfigValue::Float(20.0)),
+        ("infill_anchor".to_owned(), ConfigValue::Float(4.0)),
+        ("layer_height".to_owned(), ConfigValue::Float(0.2)),
+    ]);
+    ConfigView::from_map(entries)
+}
+
+fn diagonal_segment_count(paths: &[ExtrusionPath3D]) -> usize {
+    const AXIS_EPS_MM: f32 = 1.0e-4;
+    let mut diagonals = 0;
+    for path in paths {
+        for pair in path.points.windows(2) {
+            let dx = (pair[1].x - pair[0].x).abs();
+            let dy = (pair[1].y - pair[0].y).abs();
+            if dx > AXIS_EPS_MM && dy > AXIS_EPS_MM {
+                diagonals += 1;
+            }
+        }
+    }
+    diagonals
+}
+
+/// Regression: on the stepped-counterbore model, layers 6–8 carry both a top
+/// shell band propagated down from the exposed top and a bottom shell band
+/// propagated up from the counterbore bridge. Before the fix `region_partition`
+/// left those as two touching polygons in `top_solid_fill` / `bottom_solid_fill`,
+/// so rectilinear-infill scanned each with its own adjusted grid and phase and
+/// infill-linker stitched the seam with diagonal extruding moves. Canonical
+/// `discover_vertical_shells` merges every interior shell band into one
+/// `stInternalSolid` polygon; assert that here at the real partition → fill →
+/// link stages: one clean internal polygon, one uniform scan-line grid, and
+/// zero diagonal extruding moves.
+#[test]
+fn counterbore_interior_solid_shell_merge_produces_one_uniform_scan_grid() {
+    // Ten 0.2 mm layers matching the stepped counterbore: lower five layers
+    // have a 12 mm cavity (hole half-extent 6 mm), upper five a 6 mm
+    // through-hole (hole half-extent 3 mm).
+    let layers: Vec<Vec<ExPolygon>> = (0..10)
+        .map(|index| {
+            let hole_half = if index < 5 { 6.0 } else { 3.0 };
+            vec![rect_with_hole_mm(-10.0, -10.0, 10.0, 10.0, hole_half)]
+        })
+        .collect();
+    let classified = classify_with_config(&layers, stepped_config());
+
+    // Pick the interior layer where top and bottom propagated shell bands meet.
+    let (layer_index, classified_region) = classified
+        .iter()
+        .enumerate()
+        .find_map(|(index, slice)| {
+            let region = &slice.regions[0];
+            let top = region.top_shell_index.filter(|depth| *depth >= 1);
+            let bottom = region.bottom_shell_index.filter(|depth| *depth >= 1);
+            (top.is_some()
+                && bottom.is_some()
+                && !region.top_solid_fill.is_empty()
+                && !region.bottom_solid_fill.is_empty()
+                && region.bridge_areas.is_empty())
+            .then_some((index, region.clone()))
+        })
+        .expect("stepped-counterbore fixture must have a layer where both shell bands meet");
+
+    // Fixture precondition: the two propagated bands genuinely touch/overlap
+    // in the model and together span the wall inset. A regression where only
+    // one band exists would make the seam assertion vacuous.
+    let wall_inset = offset(&layers[layer_index], -0.96, OffsetJoinType::Miter, 0.0);
+    let wall_area = area_mm2(&wall_inset);
+    let merged_area = area_mm2(&union(
+        &classified_region.top_solid_fill,
+        &classified_region.bottom_solid_fill,
+    ));
+    assert!(
+        wall_area > 100.0 && merged_area > 100.0,
+        "fixture precondition: expected a substantial solid ring, got wall {wall_area:.3} mm², \
+         classified shell union {merged_area:.3} mm²"
+    );
+
+    let perimeter = PerimeterRegion {
+        object_id: OBJECT.to_owned(),
+        region_id: 0,
+        infill_areas: wall_inset,
+        ..PerimeterRegion::default()
+    };
+    let perimeter_ir = PerimeterIR {
+        schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
+        global_layer_index: layer_index as u32,
+        regions: vec![perimeter.clone()],
+    };
+    let mut arena = LayerArena::new();
+    arena
+        .set_slice(classified[layer_index].clone())
+        .expect("stage classified slice");
+    arena.set_perimeter(perimeter_ir).expect("stage perimeter");
+    sync_perimeter_infill_areas_into_slice(&mut arena, layer_index as u32)
+        .expect("partition classified interior layer");
+
+    let partition = arena.slice().expect("partitioned slice").regions[0].clone();
+    assert!(
+        partition.top_solid_fill.is_empty(),
+        "non-exposed top shell band (depth {:?}) must leave top_solid_fill empty, got {:.3} mm²",
+        partition.top_shell_index,
+        area_mm2(&partition.top_solid_fill)
+    );
+    assert!(
+        partition.bottom_solid_fill.is_empty(),
+        "non-exposed bottom shell band (depth {:?}) must leave bottom_solid_fill empty, got {:.3} mm²",
+        partition.bottom_shell_index,
+        area_mm2(&partition.bottom_solid_fill)
+    );
+    assert!(
+        partition.internal_solid_fill.len() == 1,
+        "interior top+bottom shell bands must union into one clean internal-solid polygon, got {} polygons",
+        partition.internal_solid_fill.len()
+    );
+    let internal_area = area_mm2(&partition.internal_solid_fill);
+    assert!(
+        (internal_area - wall_area).abs() < 0.05,
+        "unioned internal-solid polygon must cover the wall inset ({wall_area:.3} mm²), got {internal_area:.3} mm²"
+    );
+    assert!(
+        partition.bridge_areas.is_empty(),
+        "fixture precondition: selected interior layer must carry no bridge claim"
+    );
+
+    let fill_config = fill_link_config();
+    let held_claims = vec![
+        "claim:top-fill".to_string(),
+        "claim:bottom-fill".to_string(),
+        "claim:bridge-fill".to_string(),
+        "claim:sparse-fill".to_string(),
+        "claim:internal-solid-fill".to_string(),
+    ];
+    let mut region_view =
+        SliceRegionView::from_ir(&partition, classified[layer_index].z, held_claims);
+    region_view.set_config(fill_config.clone());
+
+    let fill = RectilinearInfill::from_config(&fill_config).expect("rectilinear config");
+    let mut raw = InfillOutputBuilder::new();
+    fill.run_infill(
+        layer_index as u32,
+        std::slice::from_ref(&region_view),
+        &PaintRegionLayerView::new(layer_index as u32),
+        &mut raw,
+        &fill_config,
+    )
+    .expect("rectilinear fill over partitioned internal solid");
+
+    let prior = vec![InfillRegion {
+        object_id: partition.object_id.clone(),
+        region_id: partition.region_id,
+        sparse_infill: raw.sparse_paths().to_vec(),
+        solid_infill: raw.solid_paths().to_vec(),
+        ..Default::default()
+    }];
+    let mut perimeter_view = PerimeterRegionView::from_ir(&perimeter);
+    perimeter_view.set_sparse_infill_area(partition.sparse_infill_area.clone());
+    perimeter_view.set_top_solid_fill(partition.top_solid_fill.clone());
+    perimeter_view.set_bottom_solid_fill(partition.bottom_solid_fill.clone());
+    perimeter_view.set_internal_solid_fill(partition.internal_solid_fill.clone());
+    perimeter_view.set_bridge_areas(partition.bridge_areas.clone());
+    perimeter_view.set_config(fill_config.clone());
+
+    let linker = InfillLinker::from_config(&fill_config).expect("linker config");
+    let mut linked = InfillOutputBuilder::new();
+    linker
+        .run_infill_postprocess(
+            layer_index as u32,
+            &[perimeter_view],
+            &prior,
+            &mut linked,
+            &fill_config,
+        )
+        .expect("infill-linker over partitioned internal solid");
+
+    let internal_paths: Vec<ExtrusionPath3D> = linked
+        .solid_paths()
+        .iter()
+        .filter(|path| path.role == ExtrusionRole::InternalSolidInfill && path.points.len() > 1)
+        .cloned()
+        .collect();
+    assert!(
+        !internal_paths.is_empty(),
+        "expected InternalSolidInfill paths on the interior solid layer"
+    );
+    let diagonals = diagonal_segment_count(&internal_paths);
+    assert!(
+        diagonals == 0,
+        "interior solid infill must have 0 diagonal cross-seam extruding moves, got {diagonals}"
+    );
+
+    // Uniform scan-line grid: every horizontal segment lies on the same single
+    // arithmetic Y progression, so consecutive unique row spacings agree.
+    let mut row_ys: Vec<f32> = Vec::new();
+    for path in &internal_paths {
+        for pair in path.points.windows(2) {
+            if (pair[1].y - pair[0].y).abs() <= 1.0e-4 && (pair[1].x - pair[0].x).abs() > 1.0e-4 {
+                row_ys.push(pair[0].y);
+            }
+        }
+    }
+    row_ys.sort_by(|a, b| a.partial_cmp(b).expect("finite row coordinate"));
+    row_ys.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-3);
+    assert!(
+        row_ys.len() >= 20,
+        "expected a full scan-line grid over the interior solid ring, got {} rows",
+        row_ys.len()
+    );
+    let spacings: Vec<f32> = row_ys.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let min_spacing = spacings.iter().copied().fold(f32::INFINITY, f32::min);
+    let max_spacing = spacings.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_spacing - min_spacing < 0.002,
+        "interior solid infill must use one uniform scan-line grid; row spacings ranged \
+         {min_spacing:.4}..{max_spacing:.4} mm across {} rows",
+        row_ys.len()
+    );
+}
+
+/// Regression: on the exposed counterbore layer (Z = 1.2 in the stepped
+/// model), `bottom_solid_fill` and `bridge_areas` are classified by separate
+/// openings; the bridge classifier trims the unsupported rim by its one-unit
+/// safety offset, leaving a sub-micron frame after `bottom − bridge`. Without
+/// the sliver filter a scan-line filler emits one full-width `Bottom surface`
+/// bead along that zero-width frame. Assert the raw partition difference is a
+/// tiny sliver and that `region_partition` drops it, leaving the bridge claim
+/// as the only bottom-layer fill.
+#[test]
+fn counterbore_exposed_bottom_bridge_rim_leaves_no_degenerate_bottom_sliver() {
+    let layers: Vec<Vec<ExPolygon>> = (0..10)
+        .map(|index| {
+            let hole_half = if index < 5 { 6.0 } else { 3.0 };
+            vec![rect_with_hole_mm(-10.0, -10.0, 10.0, 10.0, hole_half)]
+        })
+        .collect();
+    let classified = classify_with_config(&layers, stepped_config());
+    let exposed_layer = &classified[5];
+    let classified_region = &exposed_layer.regions[0];
+    assert!(
+        classified_region.bottom_shell_index == Some(0),
+        "fixture precondition: layer 5 must carry the exposed bottom shell, got {:?}",
+        classified_region.bottom_shell_index
+    );
+    assert!(
+        !classified_region.bottom_solid_fill.is_empty()
+            && !classified_region.bridge_areas.is_empty(),
+        "fixture precondition: layer 5 must have both a bottom shell and a bridge rim"
+    );
+
+    let wall_inset = offset(&layers[5], -0.96, OffsetJoinType::Miter, 0.0);
+    let raw_residual = difference(
+        &intersection(&classified_region.bottom_solid_fill, &wall_inset),
+        &classified_region.bridge_areas,
+    );
+    let residual_area = area_mm2(&raw_residual);
+    assert!(
+        (1.0e-5..0.05).contains(&residual_area),
+        "fixture precondition: the uncompensated bottom-minus-bridge rim must be a \
+         sub-micron sliver, got {residual_area:.6} mm²"
+    );
+
+    let perimeter = PerimeterRegion {
+        object_id: OBJECT.to_owned(),
+        region_id: 0,
+        infill_areas: wall_inset,
+        ..PerimeterRegion::default()
+    };
+    let perimeter_ir = PerimeterIR {
+        schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
+        global_layer_index: exposed_layer.global_layer_index,
+        regions: vec![perimeter],
+    };
+    let mut arena = LayerArena::new();
+    arena
+        .set_slice(exposed_layer.clone())
+        .expect("stage classified exposed layer");
+    arena.set_perimeter(perimeter_ir).expect("stage perimeter");
+    sync_perimeter_infill_areas_into_slice(&mut arena, exposed_layer.global_layer_index)
+        .expect("partition exposed counterbore layer");
+
+    let partition = arena.slice().expect("partitioned slice").regions[0].clone();
+    assert!(
+        partition.bottom_solid_fill.is_empty(),
+        "degenerate bottom-minus-bridge sliver must be dropped; got {} polygon(s), {:.6} mm²",
+        partition.bottom_solid_fill.len(),
+        area_mm2(&partition.bottom_solid_fill)
+    );
+    assert!(
+        !partition.bridge_areas.is_empty(),
+        "the bridge claim must remain after the sliver is dropped"
     );
 }
