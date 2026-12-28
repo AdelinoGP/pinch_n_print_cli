@@ -1350,6 +1350,117 @@ fn live_host_channels_carry_the_adr_0075_vector_axes() {
     );
 }
 
+/// Packet 66 (P92) AC-8: `machine-gcode-emit.toml` and `part-cooling.toml`
+/// both declare `auxiliary_fan` with identical `type = "bool"`, `default =
+/// false`, `vector_scope = "none"`; `assemble_registry` reconciles the shared
+/// declaration instead of raising a type or vector-scope disagreement.
+#[test]
+fn shared_auxiliary_fan_reconciles() {
+    fn manifest_declaration(name: &str) -> ModuleDeclaration {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("modules/core-modules")
+            .join(name)
+            .join(format!("{name}.toml"));
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        let document: toml::Value = toml::from_str(&text)
+            .unwrap_or_else(|error| panic!("cannot parse {}: {error}", path.display()));
+        let module_id = document
+            .get("module")
+            .and_then(toml::Value::as_table)
+            .and_then(|module| module.get("id"))
+            .and_then(toml::Value::as_str)
+            .unwrap_or_else(|| panic!("manifest {} has no module.id", path.display()))
+            .to_owned();
+        let entry = document
+            .get("config")
+            .and_then(toml::Value::as_table)
+            .and_then(|config| config.get("schema"))
+            .and_then(toml::Value::as_table)
+            .and_then(|schema| schema.get("auxiliary_fan"))
+            .and_then(toml::Value::as_table)
+            .unwrap_or_else(|| panic!("manifest {} has no auxiliary_fan", path.display()));
+        let field_type = entry
+            .get("type")
+            .and_then(toml::Value::as_str)
+            .expect("auxiliary_fan type")
+            .to_owned();
+        let default = entry
+            .get("default")
+            .and_then(toml::Value::as_bool)
+            .expect("auxiliary_fan default")
+            .to_string();
+        // An omitted manifest `vector_scope` parses as `"none"` (see
+        // `crates/slicer-scheduler/src/manifest.rs` schema parsing).
+        let vector_scope = match entry
+            .get("vector_scope")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("none")
+        {
+            "none" => VectorScope::None,
+            "tool" => VectorScope::Tool,
+            "extruder" => VectorScope::Extruder,
+            other => panic!("unknown vector_scope {other:?} for auxiliary_fan"),
+        };
+        let denied_scopes = entry
+            .get("denied_scopes")
+            .map(|scopes| {
+                scopes
+                    .as_array()
+                    .expect("denied_scopes array")
+                    .iter()
+                    .map(|scope| {
+                        scope
+                            .as_str()
+                            .expect("denied_scopes entry string")
+                            .to_owned()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        ModuleDeclaration {
+            module_id,
+            schema: ConfigSchema {
+                entries: std::collections::BTreeMap::from([(
+                    "auxiliary_fan".to_owned(),
+                    ConfigFieldEntry {
+                        field_type,
+                        default: Some(default),
+                        denied_scopes,
+                        vector_scope,
+                        ..Default::default()
+                    },
+                )]),
+            },
+            claim_exclusive_group: None,
+        }
+    }
+
+    let machine = manifest_declaration("machine-gcode-emit");
+    let cooling = manifest_declaration("part-cooling");
+    let outcome = assemble_registry(&[machine, cooling], &empty_host())
+        .expect("identical auxiliary_fan declarations must reconcile");
+    let entry = outcome
+        .registry
+        .entry("auxiliary_fan")
+        .expect("auxiliary_fan must be registered");
+    assert_eq!(entry.field_type, "bool");
+    assert_eq!(entry.default.as_deref(), Some("false"));
+    assert_eq!(entry.vector_scope, VectorScope::None);
+    assert_eq!(
+        entry.denied_scopes,
+        [
+            "object",
+            "layer_range",
+            "modifier",
+            "paint_semantic",
+            "extruder",
+            "tool"
+        ]
+    );
+}
+
 #[test]
 fn selector_statable_per_extruder_is_rejected() {
     let mut selector = field("string");

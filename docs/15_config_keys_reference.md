@@ -204,10 +204,19 @@ is the authoritative catalog of their defaults and ranges.
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `lightning-infill` |
 | `sparse_infill_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `lightning-infill` |
 | `sparse_infill_speed` | float | `100.0` | >= 1.0 | — | `lightning-infill` |
+| `activate_air_filtration` | bool | `false` | — | — | `machine-gcode-emit` |
+| `activate_air_filtration_during_print` | bool | `true` | — | — | `machine-gcode-emit` |
+| `activate_air_filtration_on_completion` | bool | `true` | — | — | `machine-gcode-emit` |
+| `activate_chamber_temp_control` | bool | `false` | — | — | `machine-gcode-emit` |
+| `auxiliary_fan` | bool | `false` | — | — | `machine-gcode-emit` |
 | `bed_temperature_initial_layer_single` | int | `60` | [0.0, 120.0] | — | `machine-gcode-emit` |
 | `before_layer_change_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `chamber_minimal_temperature` | int | `0` | [0.0, 1500.0] | — | `machine-gcode-emit` |
+| `chamber_temperature` | int | `0` | [0.0, 1500.0] | — | `machine-gcode-emit` |
 | `change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `change_filament_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `complete_print_exhaust_fan_speed` | int | `80` | [0.0, 100.0] | — | `machine-gcode-emit` |
+| `during_print_exhaust_fan_speed` | int | `60` | [0.0, 100.0] | — | `machine-gcode-emit` |
 | `enable_pressure_advance` | bool | `false` | — | — | `machine-gcode-emit` |
 | `filament_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `filament_end_gcode` | string | `""` | — | — | `machine-gcode-emit` |
@@ -221,12 +230,15 @@ is the authoritative catalog of their defaults and ranges.
 | `machine_start_gcode` | string | `"M190 S[bed_temperature_initial_layer_single]\nM…"` | — | — | `machine-gcode-emit` |
 | `manual_filament_change` | bool | `false` | — | — | `machine-gcode-emit` |
 | `nozzle_diameter` | float | `0.4` | [0.1, 2.0] | — | `machine-gcode-emit` |
-| `nozzle_temperature_initial_layer` | int | `215` | [0.0, 300.0] | — | `machine-gcode-emit` |
+| `nozzle_temperature` | int | `200` | [0.0, 1500.0] | — | `machine-gcode-emit` |
+| `nozzle_temperature_initial_layer` | int | `200` | [0.0, 1500.0] | — | `machine-gcode-emit` |
 | `nozzle_temperature_range_high` | int | `240` | [0.0, 1500.0] | — | `machine-gcode-emit` |
 | `pressure_advance` | float | `0.02` | [0.0, 2.0] | — | `machine-gcode-emit` |
 | `printer_structure` | enum | `"undefine"` | — (values: undefine|corexy|i3|hbot|delta) | — | `machine-gcode-emit` |
 | `printing_by_object_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `process_change_extrusion_role_gcode` | string | `""` | — | — | `machine-gcode-emit` |
+| `support_air_filtration` | bool | `true` | — | — | `machine-gcode-emit` |
+| `temperature_vitrification` | int | `100` | — | — | `machine-gcode-emit` |
 | `time_lapse_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `monotonic-infill` |
 | `infill_direction` | float | `—` | [0.0, 360.0] | — | `monotonic-infill` |
@@ -740,7 +752,6 @@ If `docs/ORCA_CONFIG_REFERENCE.md` is missing or parses to zero key rows, `cargo
 | `filter_out_gap_fill` | `classic-perimeters` | `0.5` | `0.0` |
 | `flush_into_support` | `wipe-tower` | `false` | `1.0` |
 | `infill_shift_step` | `rectilinear-infill` | `0.0` | `0.4` |
-| `nozzle_temperature_initial_layer` | `machine-gcode-emit` | `215` | `200.0` |
 | `precise_outer_wall` | `arachne-perimeters` | `false` | `1.0` |
 | `precise_outer_wall` | `classic-perimeters` | `false` | `1.0` |
 | `printable_height` | `resolved_config.rs::ResolvedConfig` | `250.0` | `100.0` |

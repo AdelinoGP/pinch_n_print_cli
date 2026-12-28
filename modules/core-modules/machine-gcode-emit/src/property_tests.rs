@@ -691,7 +691,7 @@ fn passthrough_config() -> ConfigView {
         ),
         (
             "nozzle_temperature_initial_layer".to_string(),
-            ConfigValue::Int(215),
+            ConfigValue::Int(200),
         ),
     ]))
 }

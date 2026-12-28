@@ -34,7 +34,7 @@ fn with_declared_defaults(
     );
     fields.insert(
         "nozzle_temperature_initial_layer".to_string(),
-        ConfigValue::Int(215),
+        ConfigValue::Int(200),
     );
     for (key, value) in config_pairs {
         fields.insert((*key).to_string(), value.clone());
@@ -757,13 +757,13 @@ fn first_layer_temperature_alias_resolves_to_nozzle_temperature_initial_layer() 
                 "machine_start_gcode",
                 ConfigValue::String("M109 S[first_layer_temperature]".into()),
             ),
-            ("nozzle_temperature_initial_layer", ConfigValue::Int(215)),
+            ("nozzle_temperature_initial_layer", ConfigValue::Int(200)),
         ],
         &[],
     );
     result.expect("the legacy first_layer_temperature alias must resolve");
     assert!(
-        raw_texts(&output).contains(&"M109 S215".to_string()),
+        raw_texts(&output).contains(&"M109 S200".to_string()),
         "[first_layer_temperature] must alias nozzle_temperature_initial_layer: {:?}",
         raw_texts(&output)
     );

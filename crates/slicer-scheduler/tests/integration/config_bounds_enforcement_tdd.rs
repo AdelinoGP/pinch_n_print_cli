@@ -836,6 +836,95 @@ fn every_speed_key_is_bounds_checked() {
     }
 }
 
+/// Packet 66 (P92) AC-N1: the new thermal / exhaust-manifold keys enforce
+/// their canonical manifest bounds and type, and the whole-print-only
+/// `support_air_filtration` key is rejected at `Tool` scope.
+#[test]
+fn p92_thermal_and_exhaust_bounds() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml");
+    let wasm = manifest.with_extension("wasm");
+    let module = load_module_from_paths(&manifest, &wasm)
+        .expect("real machine-gcode-emit manifest must load");
+    let bounds = ConfigBoundsIndex::try_from_modules([&module])
+        .expect("machine-gcode-emit schema reconciles");
+
+    // Canonical `max_temp = 1500`: one above rejects.
+    let over_temp = HashMap::from([("nozzle_temperature".to_string(), ConfigValue::Int(1501))]);
+    let error = resolve_global_config(&over_temp, &bounds)
+        .expect_err("nozzle_temperature = 1501 must reject above max 1500");
+    assert!(
+        matches!(
+            &error,
+            ConfigResolutionError::OutOfRange { key, value, .. }
+                if key == "nozzle_temperature" && *value == 1501.0
+        ),
+        "expected OutOfRange naming nozzle_temperature, got {error:?}"
+    );
+
+    // Canonical `during_print_exhaust_fan_speed` bounds are [0, 100] percent.
+    let over_speed = HashMap::from([(
+        "during_print_exhaust_fan_speed".to_string(),
+        ConfigValue::Int(101),
+    )]);
+    let error = resolve_global_config(&over_speed, &bounds)
+        .expect_err("during_print_exhaust_fan_speed = 101 must reject above max 100");
+    assert!(
+        matches!(
+            &error,
+            ConfigResolutionError::OutOfRange { key, value, .. }
+                if key == "during_print_exhaust_fan_speed" && *value == 101.0
+        ),
+        "expected OutOfRange naming during_print_exhaust_fan_speed, got {error:?}"
+    );
+
+    // Declared `bool`: a non-boolean spelling must be a typed rejection naming
+    // the key. Canonical CLI bool spellings (`true`/`false`/`yes`/`no`/`0`/`1`)
+    // are normalized by `slicer_ir::slice_ir::cli_bool_spelling`, so the
+    // rejecting fixture is a string outside that roster.
+    let wrong_type = HashMap::from([(
+        "activate_chamber_temp_control".to_string(),
+        ConfigValue::String("maybe".to_string()),
+    )]);
+    let error = resolve_global_config(&wrong_type, &bounds)
+        .expect_err("activate_chamber_temp_control = \"maybe\" must reject as a type mismatch");
+    assert!(
+        matches!(
+            &error,
+            ConfigResolutionError::TypeMismatch { key, .. }
+                if key == "activate_chamber_temp_control"
+        ),
+        "expected TypeMismatch naming activate_chamber_temp_control, got {error:?}"
+    );
+
+    // `support_air_filtration` is whole-print-only (`denied_scopes` includes
+    // `tool`): a `tool_config:0:` override must fail with ScopeDenied.
+    let tool_scope = HashMap::from([(
+        "tool_config:0:support_air_filtration".to_string(),
+        ConfigValue::Bool(false),
+    )]);
+    let error = resolve_config(
+        &tool_scope,
+        &bounds,
+        &ResolutionTarget {
+            tool_index: Some(0),
+            ..ResolutionTarget::default()
+        },
+        &ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        },
+    )
+    .expect_err("support_air_filtration at tool scope must be denied");
+    assert_eq!(
+        error,
+        ResolutionError::ScopeDenied {
+            key: "support_air_filtration".to_owned(),
+            scope: slicer_config::ConfigScope::Tool(0),
+        }
+    );
+}
+
 /// AC-4 (packet 09 steps 4-5): a module-schema disagreement must become a typed
 /// `Err` instead of a panic. The step-4 failing-first RED drove the old
 /// panicking constructor (since deleted) and panicked inside

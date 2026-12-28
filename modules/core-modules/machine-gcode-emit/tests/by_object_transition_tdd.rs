@@ -77,7 +77,7 @@ fn with_declared_defaults(
     );
     fields.insert(
         "nozzle_temperature_initial_layer".to_string(),
-        ConfigValue::Int(215),
+        ConfigValue::Int(200),
     );
     for (key, value) in config_pairs {
         fields.insert((*key).to_string(), value.clone());
@@ -234,8 +234,8 @@ fn marker_index(cmds: &[GCodeCommand], id: &str) -> usize {
     hits[0]
 }
 
-const M104_215: &str = "M104 S215 ; set nozzle temperature";
-const G10_215: &str = "G10 S215 ; set nozzle temperature";
+const M104_200: &str = "M104 S200 ; set nozzle temperature";
+const G10_200: &str = "G10 S200 ; set nozzle temperature";
 const M140_60: &str = "M140 S60 ; set bed temperature";
 
 // ---------------------------------------------------------------------------
@@ -310,7 +310,7 @@ fn transition_splices_before_incoming_marker() {
     let b = marker_index(&cmds, "b");
     assert_eq!(
         &cmds[b - 3..=b],
-        &[travel(), raw(M104_215), raw("M117 obj 1"), raw(";OBJECT:b")],
+        &[travel(), raw(M104_200), raw("M117 obj 1"), raw(";OBJECT:b")],
         "travel, nozzle, template, marker must be contiguous: {cmds:?}"
     );
     // Nothing is spliced before the first marker.
@@ -339,7 +339,7 @@ fn transition_splices_before_incoming_marker() {
         let b = marker_index(&cmds, "b");
         assert_eq!(
             &cmds[b - 2..=b],
-            &[travel(), raw(M104_215), raw(";OBJECT:b")],
+            &[travel(), raw(M104_200), raw(";OBJECT:b")],
             "blank template {template:?}: nozzle line only, then the marker: {cmds:?}"
         );
         assert!(
@@ -412,13 +412,13 @@ fn current_object_idx_is_persistent() {
 #[test]
 fn nozzle_temperature_spelling() {
     let cases: [(Option<&str>, Option<u32>, &str); 4] = [
-        (None, None, M104_215),
-        (Some("reprapfirmware"), None, G10_215),
-        (None, Some(1), "M104 S215 T1 ; set nozzle temperature"),
+        (None, None, M104_200),
+        (Some("reprapfirmware"), None, G10_200),
+        (None, Some(1), "M104 S200 T1 ; set nozzle temperature"),
         (
             Some("reprapfirmware"),
             Some(1),
-            "G10 S215 P1 ; set nozzle temperature",
+            "G10 S200 P1 ; set nozzle temperature",
         ),
     ];
     for (flavor, toolchange_to, expected) in cases {
@@ -478,13 +478,13 @@ fn klipper_bed_temperature_emits_once() {
     let b = marker_index(&cmds, "b");
     assert_eq!(
         &cmds[b - 3..=b],
-        &[travel(), raw(M140_60), raw(M104_215), raw(";OBJECT:b")],
+        &[travel(), raw(M140_60), raw(M104_200), raw(";OBJECT:b")],
         "bed precedes nozzle at the first transition: {cmds:?}"
     );
     let c = marker_index(&cmds, "c");
     assert_eq!(
         &cmds[c - 2..=c],
-        &[travel(), raw(M104_215), raw(";OBJECT:c")],
+        &[travel(), raw(M104_200), raw(";OBJECT:c")],
         "the second transition's bed line is de-duped: {cmds:?}"
     );
 }
@@ -523,11 +523,11 @@ fn nozzle_suppression_matches_canonical_scan() {
     }
 
     let kept: [(Option<&str>, &str, &str); 5] = [
-        (None, "; M104 S230", M104_215),
-        (None, "M1040 S1", M104_215),
-        (None, "m104 S230", M104_215),
-        (Some("reprapfirmware"), "G10 P0", G10_215),
-        (None, "G10 S230", M104_215),
+        (None, "; M104 S230", M104_200),
+        (None, "M1040 S1", M104_200),
+        (None, "m104 S230", M104_200),
+        (Some("reprapfirmware"), "G10 P0", G10_200),
+        (None, "G10 S230", M104_200),
     ];
     for (flavor, template, automatic) in kept {
         let mut pairs = vec![("printing_by_object_gcode", s(template))];
@@ -593,7 +593,7 @@ fn bed_dedupe_and_suppression() {
             &cmds[at - 3..=at],
             &[
                 travel(),
-                raw(M104_215),
+                raw(M104_200),
                 raw("M190 S70"),
                 raw(&format!(";OBJECT:{id}"))
             ],

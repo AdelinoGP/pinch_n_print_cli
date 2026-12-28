@@ -714,7 +714,7 @@ fn by_object_transition_completes_the_block() {
     // (2) The line directly before it is the single-extruder nozzle line.
     assert_eq!(
         lines[m117 - 1].trim(),
-        "M104 S215 ; set nozzle temperature",
+        "M104 S200 ; set nozzle temperature",
         "the nozzle line must directly precede `M117 obj 1`; context:\n{}",
         window(&lines, m117, 4)
     );

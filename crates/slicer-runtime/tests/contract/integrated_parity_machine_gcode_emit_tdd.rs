@@ -32,7 +32,7 @@ fn integrated_parity_machine_gcode_emit() {
             ),
             (
                 "nozzle_temperature_initial_layer".into(),
-                ConfigValue::Int(215),
+                ConfigValue::Int(200),
             ),
             // Packet 59 (AC-10): the by-object transition site is exercised in
             // both editions. The module derives `current_object_idx` and the
@@ -141,7 +141,7 @@ fn integrated_parity_machine_gcode_emit() {
              raw commands were {raws:?}"
         );
         assert!(
-            raws.contains(&"M104 S215 ; set nozzle temperature"),
+            raws.contains(&"M104 S200 ; set nozzle temperature"),
             "the {label} edition must emit the single-extruder nozzle line at the transition; \
              raw commands were {raws:?}"
         );

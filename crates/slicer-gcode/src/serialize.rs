@@ -617,13 +617,18 @@ fn serialize_config_block_with_profile(
                     // `filament_colour`) join with `;` so the viewer's
                     // `ConfigBase::load_from_gcode_file` can parse them, while
                     // `coFloats` (e.g. `filament_density`, `filament_diameter`)
+                    // and `coBools` (e.g. `activate_chamber_temp_control`)
                     // join with `,`. The element type is the only signal we
-                    // have here, so numeric lists take the `coFloats` form and
-                    // everything else keeps the historic `coStrings` form.
+                    // have here, so numeric and boolean lists take the
+                    // comma-separated form and everything else keeps the
+                    // historic `coStrings` form.
                     let all_numeric = !items.is_empty()
-                        && items
-                            .iter()
-                            .all(|v| matches!(v, ConfigValue::Float(_) | ConfigValue::Int(_)));
+                        && items.iter().all(|v| {
+                            matches!(
+                                v,
+                                ConfigValue::Float(_) | ConfigValue::Int(_) | ConfigValue::Bool(_)
+                            )
+                        });
                     let parts: Vec<String> = items
                         .iter()
                         .map(|v| match v {
@@ -1543,6 +1548,27 @@ mod tests {
         assert!(
             !block.contains("Float("),
             "list elements must not be Debug-formatted; got:\n{block}"
+        );
+    }
+
+    #[test]
+    fn config_block_joins_bool_list_values_with_commas() {
+        // Canonical `ConfigOptionBoolsTempl::serialize` joins boolean vectors
+        // with `,` and renders each entry as `0`/`1` (installed OrcaSlicer
+        // 2.5.1 writes `; activate_chamber_temp_control = 0,1`).
+        let mut cfg: HashMap<String, ConfigValue> = HashMap::new();
+        cfg.insert(
+            "activate_chamber_temp_control".to_string(),
+            ConfigValue::List(vec![ConfigValue::Bool(false), ConfigValue::Bool(true)]),
+        );
+        let block = serialize_config_block(&cfg, &filament_colour_csv(4), GcodeFlavor::Marlin);
+        assert!(
+            block.contains("; activate_chamber_temp_control = 0,1"),
+            "boolean List must be `,`-joined and rendered as 0/1; got:\n{block}"
+        );
+        assert!(
+            !block.contains("; activate_chamber_temp_control = 0;1"),
+            "boolean List must not be `;`-joined; got:\n{block}"
         );
     }
 

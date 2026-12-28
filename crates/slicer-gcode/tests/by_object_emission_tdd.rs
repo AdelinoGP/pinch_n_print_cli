@@ -2756,3 +2756,68 @@ fn point_annotations_follow_entity_rows() {
         "object B keeps exactly its own point annotation"
     );
 }
+
+// ============================================================================
+// Packet 66 (P92) AC-2: first-to-second-layer temperature resets per object
+// ============================================================================
+
+#[test]
+fn second_layer_temperature_resets_per_object() {
+    let mut thermal = config("by object");
+    thermal
+        .extensions
+        .insert("nozzle_temperature".to_string(), ConfigValue::Int(220));
+    thermal.extensions.insert(
+        "nozzle_temperature_initial_layer".to_string(),
+        ConfigValue::Int(200),
+    );
+    let thermal_emitter =
+        DefaultGCodeEmitter::new("packet-66-by-object".to_string()).with_resolved_config(thermal);
+
+    // Two objects, each with exactly two layers. The second layer of each
+    // instance must emit its own Temperature command (canonical
+    // `GCode::_do_export` resets `m_second_layer_things_done = false` per
+    // object instance).
+    let rows = vec![
+        row(0, 0.2, vec![entity(OBJECT_A, 101, 10.0, 0.2, 0)]),
+        row(1, 0.2, vec![entity(OBJECT_B, 201, 20.0, 0.2, 0)]),
+        row(2, 0.4, vec![entity(OBJECT_A, 102, 10.0, 0.4, 0)]),
+        row(3, 0.4, vec![entity(OBJECT_B, 202, 20.0, 0.4, 0)]),
+    ];
+    let objects = vec![object(OBJECT_A), object(OBJECT_B)];
+    let gcode = thermal_emitter
+        .emit_gcode_for(&rows, &objects)
+        .expect("by-object thermal emission must succeed");
+    let temperatures: Vec<(u32, f32, bool)> = gcode
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            GCodeCommand::Temperature {
+                tool,
+                celsius,
+                wait,
+            } => Some((*tool, *celsius, *wait)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        temperatures,
+        vec![(0, 220.0, false), (0, 220.0, false)],
+        "each object instance must emit its own layer-2 transition exactly once"
+    );
+
+    let second_object = index_of_raw(&gcode.commands, ";OBJECT:obj-b");
+    let first_instance = gcode.commands[..second_object]
+        .iter()
+        .filter(|command| matches!(command, GCodeCommand::Temperature { .. }))
+        .count();
+    let second_instance = gcode.commands[second_object..]
+        .iter()
+        .filter(|command| matches!(command, GCodeCommand::Temperature { .. }))
+        .count();
+    assert_eq!(
+        (first_instance, second_instance),
+        (1, 1),
+        "each object's own stream must carry exactly one Temperature command"
+    );
+}
