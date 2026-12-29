@@ -565,6 +565,8 @@ returned to host-export/CLI (follow-up draft in ticket 216).
 
 `max_resonance_avoidance_speed`, `min_resonance_avoidance_speed`, `resonance_avoidance`
 
+**Implemented by packet `orca-feature-gaps_28_resonance-avoidance-emitter` (2026-12-29): the 3 keys in, none shed, owner `crates/slicer-gcode` stands.** All three are `HOST_RUNTIME_KEYS` rows carried in `ResolvedConfig::extensions` (`bool` default `false`, `float` defaults `70.0` / `120.0`, min `0`, print-global scalar); `DefaultGCodeEmitter` applies canonical `GCode::_extrude` resonance avoidance to `ExtrusionRole::OuterWall` factored speeds (lower-half `min(speed, min)`, upper-half boost to `max`, above-max bypass, non-OuterWall identity) with emitter preflight rejecting negative/inverted ranges; `DEV-260` records min-0 enforcement, the omitted in-block volumetric re-cap, and the `ref_speed`/`speed` per-point collapse. Rule 8 live differential against OrcaSlicer 2.5.1 matches all 9 cases; no `ORCA_CONFIG_PADDING` edit. No queue-count change.
+
 ### P49 — Printer / Machine / Timing — emitter (4 keys, Tier B)
 
 `machine_load_filament_time`, `machine_tool_change_time`, `machine_unload_filament_time`, `time_cost`

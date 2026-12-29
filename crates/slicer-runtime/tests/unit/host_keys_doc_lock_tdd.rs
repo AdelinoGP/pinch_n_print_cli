@@ -391,6 +391,73 @@ fn host_runtime_keys_match_constants() {
         .insert("slow_down_layers".to_owned(), ConfigValue::Int(3));
     assert_eq!(config.slow_down_layers(), 3);
 
+    // Packet orca-feature-gaps_28: the three resonance-avoidance rows mirror
+    // their live `HOST_RUNTIME_KEYS` declarations (print-global, scalar,
+    // canonical false / 70 / 120 defaults, min 0 on the two speeds).
+    for (key, field_type, default, min) in [
+        ("resonance_avoidance", "bool", "false", None),
+        ("min_resonance_avoidance_speed", "float", "70.0", Some(0.0)),
+        ("max_resonance_avoidance_speed", "float", "120.0", Some(0.0)),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(row.field_type, field_type, "{key} field_type");
+        assert_eq!(row.scope, "print", "{key} scope");
+        assert_eq!(row.default, Some(default), "{key} default");
+        assert_eq!(row.meta.min, min, "{key} min");
+        assert_eq!(row.meta.max, None, "{key} max");
+        assert!(!row.meta.omit_from_config_block, "{key} CONFIG_BLOCK");
+        assert_eq!(
+            row.denied_scopes,
+            [
+                "object",
+                "layer_range",
+                "modifier",
+                "paint_semantic",
+                "extruder",
+                "tool"
+            ],
+            "{key} denied scopes"
+        );
+        assert_eq!(row.vector_scope, slicer_ir::VectorScope::None);
+        assert_eq!(
+            t[key]["type"].as_str(),
+            Some(field_type),
+            "host-keys.toml {key} type != HOST_RUNTIME_KEYS field_type"
+        );
+        if field_type == "bool" {
+            assert_eq!(
+                t[key]["default"].as_bool(),
+                Some(false),
+                "host-keys.toml {key} default != false"
+            );
+        } else {
+            assert_eq!(
+                doc_num(&t[key]),
+                default.parse::<f64>().expect("numeric default"),
+                "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+            );
+        }
+    }
+    let resonance_defaults = ResolvedConfig::default();
+    assert!(!resonance_defaults
+        .resonance_avoidance()
+        .expect("default resonance_avoidance must parse"));
+    assert_eq!(
+        resonance_defaults
+            .min_resonance_avoidance_speed()
+            .expect("default min resonance speed must parse"),
+        70.0
+    );
+    assert_eq!(
+        resonance_defaults
+            .max_resonance_avoidance_speed()
+            .expect("default max resonance speed must parse"),
+        120.0
+    );
+
     // Packet orca-feature-gaps_69: the nozzle hardness trio doc rows mirror
     // their live `HOST_RUNTIME_KEYS` declarations.
     for key in ["nozzle_hrc", "nozzle_type", "required_nozzle_HRC"] {

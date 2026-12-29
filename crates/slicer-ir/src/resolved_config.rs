@@ -818,6 +818,72 @@ impl ResolvedConfig {
         }
     }
 
+    /// Whether canonical `GCode::_extrude` resonance avoidance applies to
+    /// external-perimeter feedrates (`resonance_avoidance`, canonical `coBool`
+    /// default `false`; `PrintConfig.cpp` `PrintConfigDef::init_fff_params`,
+    /// print-global `MachineEnvelopeConfig` key).
+    ///
+    /// Carried in [`ResolvedConfig::extensions`] (a [`HOST_RUNTIME_KEYS`] row)
+    /// rather than as a typed field so the frozen `RegionMapIR` Postcard layout
+    /// is untouched. Absent reads as the canonical default; a malformed value
+    /// is a configuration error naming the key.
+    pub fn resonance_avoidance(&self) -> Result<bool, String> {
+        self.extension_bool("resonance_avoidance", DEFAULT_RESONANCE_AVOIDANCE)
+    }
+
+    /// Validated `min_resonance_avoidance_speed` in mm/s (canonical `coFloat`
+    /// default `70.0`, GUI min `0`; `PrintConfig.cpp`
+    /// `PrintConfigDef::init_fff_params`). Carried in
+    /// [`ResolvedConfig::extensions`] rather than as a typed field so the
+    /// frozen `RegionMapIR` Postcard layout is untouched. Negative or
+    /// non-finite values fail with an error naming the key (DEV-262(a)).
+    pub fn min_resonance_avoidance_speed(&self) -> Result<f32, String> {
+        self.resonance_speed_bound(
+            "min_resonance_avoidance_speed",
+            DEFAULT_MIN_RESONANCE_AVOIDANCE_SPEED_MM_S,
+        )
+    }
+
+    /// Validated `max_resonance_avoidance_speed` in mm/s (canonical `coFloat`
+    /// default `120.0`, GUI min `0`; `PrintConfig.cpp`
+    /// `PrintConfigDef::init_fff_params`). See
+    /// [`ResolvedConfig::min_resonance_avoidance_speed`].
+    pub fn max_resonance_avoidance_speed(&self) -> Result<f32, String> {
+        self.resonance_speed_bound(
+            "max_resonance_avoidance_speed",
+            DEFAULT_MAX_RESONANCE_AVOIDANCE_SPEED_MM_S,
+        )
+    }
+
+    fn resonance_speed_bound(&self, key: &str, default: f32) -> Result<f32, String> {
+        let value = self.extension_float(key, default)?;
+        if value < 0.0 {
+            return Err(format!(
+                "config key '{key}': value {value} outside allowed range [0, +inf)"
+            ));
+        }
+        Ok(value)
+    }
+
+    /// Validated `(min, max)` resonance-avoidance speed bounds in mm/s.
+    ///
+    /// Rejects negative values through the per-key accessors and an inverted
+    /// range (`min > max`) with an error naming both keys. Canonical
+    /// `PrintConfig.cpp` declares `min = 0` as a GUI hint and never enforces
+    /// it; this port rejects the slice (DEV-262(a)).
+    pub fn resonance_avoidance_speeds(&self) -> Result<(f32, f32), String> {
+        let min = self.min_resonance_avoidance_speed()?;
+        let max = self.max_resonance_avoidance_speed()?;
+        if min > max {
+            return Err(format!(
+                "config keys 'min_resonance_avoidance_speed' ({min}) and \
+                 'max_resonance_avoidance_speed' ({max}): min_resonance_avoidance_speed must not \
+                 exceed max_resonance_avoidance_speed"
+            ));
+        }
+        Ok((min, max))
+    }
+
     /// Module ID holding `claim:internal-solid-fill` (ADR-0076).
     ///
     /// The internal-solid fill axis is an extension holder key declared as a
@@ -6023,6 +6089,67 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_28 (P48): resonance avoidance (`coBool` false,
+    // `coFloat` 70/120 mm/s, min 0; `PrintConfig.cpp`
+    // `PrintConfigDef::init_fff_params`). Print-global `MachineEnvelopeConfig`
+    // keys (not PrintObjectConfig/PrintRegionConfig), carried in
+    // `ResolvedConfig::extensions` so `RegionMapIR`'s frozen Postcard layout
+    // stays untouched; scalar-global, no per-tool vector model.
+    HostRuntimeKey {
+        key: "resonance_avoidance",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta {
+            display: Some("Resonance avoidance"),
+            group: Some("Speed"),
+            description: Some(
+                "Adjust external-perimeter feedrates away from resonant speed bands.",
+            ),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "min_resonance_avoidance_speed",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("70.0"),
+        meta: HostKeyMeta {
+            display: Some("Min resonance avoidance speed"),
+            group: Some("Speed"),
+            unit: Some("mm/s"),
+            description: Some(
+                "Lower bound of the resonant speed band (external perimeters at or below the midpoint clamp to this).",
+            ),
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "max_resonance_avoidance_speed",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("120.0"),
+        meta: HostKeyMeta {
+            display: Some("Max resonance avoidance speed"),
+            group: Some("Speed"),
+            unit: Some("mm/s"),
+            description: Some(
+                "Upper bound of the resonant speed band (external perimeters above the midpoint boost to this; above this speed avoidance is disabled).",
+            ),
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -7440,6 +7567,20 @@ pub const DEFAULT_BOTTOM_SHELL_THICKNESS_MM: f32 = 0.0;
 /// `PrintConfig.cpp`'s `PrintConfigDef::init_fff_params` declares `resolution`
 /// as `coFloat` with `def->min = 0` and default `0.01`.
 pub const DEFAULT_RESOLUTION_MM: f32 = 0.01;
+
+/// Canonical default of `resonance_avoidance` (`coBool`, default `false`;
+/// `PrintConfig.cpp` `PrintConfigDef::init_fff_params`).
+pub const DEFAULT_RESONANCE_AVOIDANCE: bool = false;
+
+/// Canonical default of `min_resonance_avoidance_speed` in mm/s (`coFloat`,
+/// default `70.0`, GUI min `0`; `PrintConfig.cpp`
+/// `PrintConfigDef::init_fff_params`).
+pub const DEFAULT_MIN_RESONANCE_AVOIDANCE_SPEED_MM_S: f32 = 70.0;
+
+/// Canonical default of `max_resonance_avoidance_speed` in mm/s (`coFloat`,
+/// default `120.0`, GUI min `0`; `PrintConfig.cpp`
+/// `PrintConfigDef::init_fff_params`).
+pub const DEFAULT_MAX_RESONANCE_AVOIDANCE_SPEED_MM_S: f32 = 120.0;
 
 /// Canonical lower clamp of `resolution`, in millimetres.
 ///
@@ -9019,6 +9160,12 @@ mod scope_eligibility_tests {
         "first_layer_print_sequence",
         "other_layers_print_sequence",
         "other_layers_print_sequence_nums",
+        // Packet orca-feature-gaps_28 (P48): resonance avoidance is a
+        // print-global scalar emitter adjustment (whole-print roster denies
+        // both `extruder` and `tool`).
+        "resonance_avoidance",
+        "min_resonance_avoidance_speed",
+        "max_resonance_avoidance_speed",
         // Ticket 10 (P2.1) belt-printer keys (HOST_RUNTIME_KEYS rows).
         "belt_printer",
         "belt_printer_infinite_y",

@@ -1903,9 +1903,20 @@ impl DefaultGCodeEmitter {
     /// This retains ADR-0052's role/factor semantics: it selects the configured
     /// base speed for `role` and delegates factor clamping and conversion to
     /// `feedrate_from_base_mm_per_s`, the sole clamp/conversion seam shared by
-    /// explicit and automatic speeds.
+    /// explicit and automatic speeds. Canonical `GCode::_extrude` resonance
+    /// avoidance adjusts `OuterWall` factored speeds when enabled; with the
+    /// default config (`resonance_avoidance = false`) the arithmetic is
+    /// byte-identical to the pre-packet path. Returns `None` when the
+    /// resonance-avoidance keys carry malformed values.
     pub fn resolve_feedrate(&self, role: &ExtrusionRole, speed_factor: f32) -> Option<f32> {
-        Some(self.feedrate_from_base_mm_per_s(self.role_base_speed_mm_per_s(role), speed_factor))
+        let resonance = self.resonance_avoidance_config().ok()?;
+        let base_speed = self.role_base_speed_mm_per_s(role);
+        Some(self.feedrate_from_base_mm_per_s_with_resonance(
+            role,
+            base_speed,
+            speed_factor,
+            resonance,
+        ))
     }
 
     /// Role-only dispatch of the configured base speed (mm/s).
@@ -1982,6 +1993,31 @@ impl DefaultGCodeEmitter {
         rounded as f32
     }
 
+    /// ADR-0052 clamp/conversion seam plus canonical `GCode::_extrude`
+    /// resonance avoidance on the factored mm/s speed for `OuterWall`.
+    ///
+    /// When avoidance is off or the role is not `OuterWall`, delegates
+    /// directly to [`Self::feedrate_from_base_mm_per_s`] so the default path
+    /// keeps its exact arithmetic.
+    fn feedrate_from_base_mm_per_s_with_resonance(
+        &self,
+        role: &ExtrusionRole,
+        base_speed_mm_per_s: f32,
+        speed_factor: f32,
+        resonance: ResonanceAvoidanceConfig,
+    ) -> f32 {
+        if !resonance.enabled || !matches!(role, ExtrusionRole::OuterWall) {
+            return self.feedrate_from_base_mm_per_s(base_speed_mm_per_s, speed_factor);
+        }
+        let clamped_factor = speed_factor.clamp(0.05, 5.0);
+        let factored_speed_mm_per_s = (base_speed_mm_per_s as f64) * (clamped_factor as f64);
+        let adjusted_speed_mm_per_s =
+            resonance_adjusted_speed_mm_per_s(role, factored_speed_mm_per_s, resonance);
+        let f_value = adjusted_speed_mm_per_s * 60.0;
+        let rounded = (f_value * 1000.0).round() / 1000.0;
+        rounded as f32
+    }
+
     /// Resolves the feedrate (mm/min) for one extrusion move of `role` on
     /// `tool`, replacing a configured zero base speed with the Phase-C
     /// automatic volumetric speed.
@@ -2017,6 +2053,9 @@ impl DefaultGCodeEmitter {
         small_perimeter_override: Option<f32>,
         sloped_cfg: Option<&crate::scarf::SeamScarfConfig>,
     ) -> Result<f32, GCodeEmitError> {
+        let resonance = self
+            .resonance_avoidance_config()
+            .map_err(GCodeEmitError::Config)?;
         let mut base_speed = self.role_base_speed_mm_per_s(role);
         if let Some(cfg) = sloped_cfg {
             if matches!(role, ExtrusionRole::OuterWall | ExtrusionRole::InnerWall) {
@@ -2036,7 +2075,12 @@ impl DefaultGCodeEmitter {
             // `skirt_speed = 0` on layer 0), bypasses the volumetric AUTO
             // branch. Canonical's auto branch only fires when no speed was
             // selected at all; the first-layer branch then replaces it.
-            return Ok(self.feedrate_from_base_mm_per_s(adjusted_base, speed_factor));
+            return Ok(self.feedrate_from_base_mm_per_s_with_resonance(
+                role,
+                adjusted_base,
+                speed_factor,
+                resonance,
+            ));
         }
 
         // A non-finite factor cannot be clamped meaningfully (`f32::clamp`
@@ -2137,7 +2181,12 @@ impl DefaultGCodeEmitter {
         // returned value — not just the inputs that seeded it — must be
         // validated before it reaches the command stream.
         let adjusted = self.adjust_layer_speed(role, base_speed, layer_index);
-        let f_value = self.feedrate_from_base_mm_per_s(adjusted, speed_factor);
+        let f_value = self.feedrate_from_base_mm_per_s_with_resonance(
+            role,
+            adjusted,
+            speed_factor,
+            resonance,
+        );
         if !(f_value.is_finite() && f_value > 0.0) {
             return Err(GCodeEmitError::Emit(format!(
                 "automatic volumetric speed: derived feedrate must be finite and positive after \
@@ -2165,6 +2214,71 @@ impl DefaultGCodeEmitter {
             &self.feedrate_config,
         )
     }
+
+    /// Reads and validates `resonance_avoidance`,
+    /// `min_resonance_avoidance_speed`, and `max_resonance_avoidance_speed`
+    /// from the resolved-config extension carrier.
+    fn resonance_avoidance_config(&self) -> Result<ResonanceAvoidanceConfig, String> {
+        ResonanceAvoidanceConfig::from_resolved_config(&self.resolved_config)
+    }
+}
+
+/// Validated resonance-avoidance settings (`PrintConfig.cpp`
+/// `PrintConfigDef::init_fff_params`: `coBool` false, `coFloat` 70, `coFloat`
+/// 120; canonical `GCode::_extrude`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ResonanceAvoidanceConfig {
+    enabled: bool,
+    min_speed_mm_s: f32,
+    max_speed_mm_s: f32,
+}
+
+impl ResonanceAvoidanceConfig {
+    fn from_resolved_config(config: &ResolvedConfig) -> Result<Self, String> {
+        let (min_speed_mm_s, max_speed_mm_s) = config.resonance_avoidance_speeds()?;
+        Ok(Self {
+            enabled: config.resonance_avoidance()?,
+            min_speed_mm_s,
+            max_speed_mm_s,
+        })
+    }
+}
+
+/// Canonical `GCode::_extrude` (`GCode.cpp`) resonance-avoidance speed
+/// adjustment for `ExtrusionRole::OuterWall` (`erExternalPerimeter`).
+///
+/// Applied to the factored speed (after ADR-0052 clamp) in mm/s:
+/// - above `max` → unchanged (canonical clears `m_resonance_avoidance` for
+///   the point);
+/// - below `max` and strictly below the midpoint
+///   `min + (max - min) / 2` → `min(speed, min)`;
+/// - below `max` at or above the midpoint → `max` (boost);
+/// - any non-`OuterWall` role or avoidance off → unchanged.
+///
+/// With the unsupported volumetric re-cap omitted, canonical's `ref_speed`
+/// and `speed` collapse to the single factored speed, so the per-loop flag
+/// becomes a pure per-point predicate (DEV-260(b)(c)).
+fn resonance_adjusted_speed_mm_per_s(
+    role: &ExtrusionRole,
+    factored_speed_mm_per_s: f64,
+    resonance: ResonanceAvoidanceConfig,
+) -> f64 {
+    if !resonance.enabled || !matches!(role, ExtrusionRole::OuterWall) {
+        return factored_speed_mm_per_s;
+    }
+    let min = f64::from(resonance.min_speed_mm_s);
+    let max = f64::from(resonance.max_speed_mm_s);
+    let mut speed = factored_speed_mm_per_s;
+    let avoidance_enabled_for_point = factored_speed_mm_per_s <= max;
+    if avoidance_enabled_for_point && speed < max {
+        let midpoint = min + ((max - min) / 2.0);
+        if speed < midpoint {
+            speed = speed.min(min);
+        } else {
+            speed = max;
+        }
+    }
+    speed
 }
 
 /// Canonical `ExtrusionEntity.hpp::is_perimeter` role set:
@@ -2820,6 +2934,10 @@ impl DefaultGCodeEmitter {
         // Fail-closed preflight for the seam/scarf/wipe key family (packet 31),
         // even on a stream with no closed loops.
         crate::scarf::SeamScarfConfig::from_resolved_config(&self.resolved_config)
+            .map_err(GCodeEmitError::Config)?;
+        // Fail-closed preflight for resonance avoidance (packet 28), even on a
+        // stream with no OuterWall entities.
+        self.resonance_avoidance_config()
             .map_err(GCodeEmitError::Config)?;
         // Print order, read once (packet 58).
         let print_sequence = self.resolved_print_sequence()?;

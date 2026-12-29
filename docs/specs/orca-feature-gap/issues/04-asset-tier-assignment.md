@@ -489,9 +489,9 @@ findings (the one flagged row was a stale-asset artifact).
 | `printer_variant` | X | out of scope — preset-management (03 class; SLA-only metadata consumer in Format/SL1.cpp) |
 
 ### Printer / Machine / Resonance
-| `max_resonance_avoidance_speed` | B | crates/slicer-gcode |
-| `min_resonance_avoidance_speed` | B | crates/slicer-gcode |
-| `resonance_avoidance` | B | crates/slicer-gcode |
+| `max_resonance_avoidance_speed` | B | crates/slicer-gcode — **implemented in packet `orca-feature-gaps_28_resonance-avoidance-emitter`** (2026-12-29): `HOST_RUNTIME_KEYS` float default `120.0` (min `0`, scalar-global), `GCode::_extrude` OuterWall half-range boost-to-max feedrate adjustment; `DEV-260` |
+| `min_resonance_avoidance_speed` | B | crates/slicer-gcode — **implemented in packet `orca-feature-gaps_28_resonance-avoidance-emitter`** (2026-12-29): `HOST_RUNTIME_KEYS` float default `70.0` (min `0`, scalar-global), lower-half `min(speed, min)` clamp; `DEV-260` |
+| `resonance_avoidance` | B | crates/slicer-gcode — **implemented in packet `orca-feature-gaps_28_resonance-avoidance-emitter`** (2026-12-29): `HOST_RUNTIME_KEYS` bool default `false`, `GCode::_extrude` external-perimeter gate; false is byte-identical; `DEV-260` |
 
 ### Printer / Machine / Timing
 | `machine_load_filament_time` | B | crates/slicer-gcode (estimator.rs) |

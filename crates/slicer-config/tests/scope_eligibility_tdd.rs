@@ -166,6 +166,12 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "other_layers_print_sequence_nums",
     // Packet orca-feature-gaps_30: arc fitting toggle.
     "enable_arc_fitting",
+    // Packet orca-feature-gaps_28 (P48): resonance avoidance is print-global
+    // (`MachineEnvelopeConfig`) with a scalar emitter adjustment; the ADR-0075
+    // whole-print roster denies both `extruder` and `tool`.
+    "resonance_avoidance",
+    "min_resonance_avoidance_speed",
+    "max_resonance_avoidance_speed",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool
