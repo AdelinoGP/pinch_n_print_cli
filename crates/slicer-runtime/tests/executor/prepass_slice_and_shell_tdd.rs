@@ -114,6 +114,14 @@ fn make_region_map(plan: &LayerPlanIR, top_layers: u32, bottom_layers: u32) -> R
             let mut config = active.resolved_config.clone();
             config.top_shell_layers = top_layers;
             config.bottom_shell_layers = bottom_layers;
+            // Packet 45 made canonical `ensure_vertical_shell_thickness =
+            // ensure_all` the default; that mode bypasses Pass 2 horizontal
+            // scattering, so the legacy Pass-2 depth-index assertions in this
+            // suite opt into the horizontal-scatter mode explicitly.
+            config.extensions.insert(
+                "ensure_vertical_shell_thickness".to_owned(),
+                slicer_ir::ConfigValue::String("none".to_owned()),
+            );
             let config_id = region_map.intern_config(config);
             region_map.entries.insert(
                 RegionKey {

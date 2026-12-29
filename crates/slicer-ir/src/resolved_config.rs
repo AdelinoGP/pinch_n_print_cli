@@ -479,6 +479,33 @@ impl ResolvedConfig {
         }
     }
 
+    /// Whether interface shells (`interface_shells`, canonical `coBool`,
+    /// default `false`) are enabled.
+    ///
+    /// Carried in [`ResolvedConfig::extensions`] rather than as a typed field
+    /// so the frozen `RegionMapIR` Postcard layout is untouched. Consumed by
+    /// `PrePass::ShellClassification` Pass 1 (`compute_region_updates` in
+    /// `crates/slicer-runtime/src/slice_postprocess_prepass.rs`): `false`
+    /// subtracts the collective union of all regions/objects at the adjacent
+    /// layer, `true` subtracts only the region's own same-timeline neighbour
+    /// (canonical `PrintObject::detect_surfaces_type`; the canonical
+    /// `!spiral_mode` conjunct is applied by the prepass resolver). Absent or
+    /// malformed values read as `false`; registry validation rejects non-bool
+    /// authored values.
+    #[must_use]
+    pub fn interface_shells(&self) -> bool {
+        match self.extensions.get("interface_shells") {
+            Some(ConfigValue::Bool(value)) => *value,
+            Some(ConfigValue::Int(0)) => false,
+            Some(ConfigValue::Int(1)) => true,
+            Some(ConfigValue::String(text)) => matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on" | "enabled"
+            ),
+            _ => false,
+        }
+    }
+
     /// Number of initial model layers over which canonical
     /// `GCode::_extrude` linearly ramps from the first-layer speeds to the
     /// per-role speed (`slow_down_layers`, `coInt`, default 0, min 0).
@@ -5566,6 +5593,26 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: &["extruder", "tool"],
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_47 (P76): canonical `interface_shells`
+    // (`PrintObjectConfig`, `coBool`, default `false`). A per-object scalar
+    // key: denied at extruder/tool scopes, carried in
+    // `ResolvedConfig::extensions` so `RegionMapIR`'s postcard layout stays
+    // unchanged; consumed by `PrePass::ShellClassification` Pass 1.
+    HostRuntimeKey {
+        key: "interface_shells",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta {
+            display: Some("Interface shells"),
+            group: Some("Multimaterial"),
+            description: Some("Solid shells between adjacent materials/volumes."),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &["extruder", "tool"],
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -8259,6 +8306,40 @@ mod config_map_parity_tests {
         assert!((ResolvedConfig::default().resolution() - 0.01).abs() < 1e-6);
     }
 
+    /// Packet `orca-feature-gaps_47` AC-1 reconciliation: `interface_shells`
+    /// rides the `extensions` carrier (a typed field would break the frozen
+    /// `RegionMapIR` postcard layout), defaults to canonical `false`, and its
+    /// live `ConfigValue::Bool` reaches the flattened config map.
+    #[test]
+    fn interface_shells_extension_defaults_false_and_reaches_config_map() {
+        let default = ResolvedConfig::default();
+        assert!(!default.interface_shells());
+        assert!(
+            !default.to_config_map().contains_key("interface_shells"),
+            "an absent extension key is not synthesized into the config map"
+        );
+
+        let mut enabled = ResolvedConfig::default();
+        enabled
+            .extensions
+            .insert("interface_shells".into(), ConfigValue::Bool(true));
+        assert!(enabled.interface_shells());
+        assert_eq!(
+            enabled.to_config_map().get("interface_shells"),
+            Some(&ConfigValue::Bool(true)),
+            "the generated map carries the live bool value"
+        );
+
+        let mut integer_true = ResolvedConfig::default();
+        integer_true
+            .extensions
+            .insert("interface_shells".into(), ConfigValue::Int(1));
+        assert!(
+            integer_true.interface_shells(),
+            "extract_bool accepts Int(1) as true"
+        );
+    }
+
     #[test]
     fn generated_to_config_map_matches_legacy_rendering() {
         let cases = [
@@ -8624,9 +8705,10 @@ mod scope_eligibility_tests {
     /// (`object` stays statable so the host can publish there).
     const MODEL_ROTATION_HOST_KEYS: &[&str] = &["model_rotation_deg"];
 
-    /// Packet 31 & 42: object/region-capable host keys denied at extruder and
-    /// tool scopes (`["extruder", "tool"]`).
-    const EXTRUDER_AND_TOOL_DENIED_HOST_KEYS: &[&str] = &["seam_gap", "slicing_mode"];
+    /// Packet 31, 42 & 47: object/region-capable host keys denied at extruder
+    /// and tool scopes (`["extruder", "tool"]`).
+    const EXTRUDER_AND_TOOL_DENIED_HOST_KEYS: &[&str] =
+        &["seam_gap", "slicing_mode", "interface_shells"];
 
     #[test]
     fn host_declaration_channels_carry_exactly_the_ac1_policies() {

@@ -2053,11 +2053,11 @@ mod tests {
         // `spiral_mode`; packet 49 deleted 4 XY/elephant-foot compensation
         // rows; packet 50 deleted 2 polyhole rows; packet 63 deleted
         // `gap_fill_target`; packet 31 deleted the eleven scarf/seam/wipe
-        // padding twins; packet 30 deleted `enable_arc_fitting`) shrink the
-        // padding table to 17 rows, so the fixture takes 79 real keys to keep
-        // every remaining padding row load-bearing: pre-padding accepted stays
-        // below 96 and the padding loop must still reach
-        // CONFIG_BLOCK_ACCEPTED_TARGET.
+        // padding twins; packet 30 deleted `enable_arc_fitting`; packet 47
+        // deleted `interface_shells`) shrink the padding table to 16 rows, so
+        // the fixture takes 80 real keys to keep every remaining padding row
+        // load-bearing: pre-padding accepted stays below 96 and the padding
+        // loop must still reach CONFIG_BLOCK_ACCEPTED_TARGET.
         let real_keys: Vec<&str> = reference_keys
             .into_iter()
             .filter(|key| {
@@ -2066,7 +2066,7 @@ mod tests {
                         .iter()
                         .any(|(padding, _)| padding == key)
             })
-            .take(79)
+            .take(80)
             .collect();
         for key in &real_keys {
             cfg.insert((*key).to_string(), ConfigValue::Bool(true));

@@ -762,9 +762,9 @@ Owner: `com.core.conical-overhang` (`PrePass::SliceTransform`).
 
 `dont_filter_internal_bridges`, `enable_extra_bridge_layer`, `internal_bridge_angle`
 
-### P76 — Multimaterial / Multimaterial advanced — classic-perimeters (1 keys, Tier B; packet 301)
+### P76 — Multimaterial / Multimaterial advanced — classic-perimeters (1 keys, Tier B; packet 301 / `orca-feature-gaps_47`)
 
-**Authored by ticket 83 (2026-09-09): the 1 key in, none shed, packet 301.** Tier B held; the owner is a seam, not a module — host prepass `commit_shell_classification_builtin` (Pass-1 neighbour-source gate: same-timeline at `true`, collective all-timelines union at the canonical `false` default). Defaults are identity on single-body prints (one timeline: union equals own polys, AC-pinned); the `to_config_map` arm shadows the frozen padding twin, whose true spelling rides 132. DEV-192 (spiral-conjunct + vertical-merge + perimeter-mask + reslice non-borrows). No queue-count change.
+**Implemented by packet `orca-feature-gaps_47` (2026-12-28): the 1 key in, none shed, packet 301.** `interface_shells` is a `HOST_RUNTIME_KEYS` bool (canonical default `false`, object-capable, denied at extruder/tool scopes) read per region in `PrePass::ShellClassification` Pass 1 (`compute_region_updates`): `false` subtracts the collective all-regions/objects union at the adjacent layer, `true` subtracts only the same-timeline region neighbour (canonical self-standing bodies + extra non-bridging bottom); canonical `!spiral_mode` conjunct applied. Defaults are identity on single-body prints (one timeline: union equals own polys, AC-pinned); padding twin `interface_shells` deleted from `ORCA_CONFIG_PADDING`; `DEV-249` records the cross-object collective scope, vertical-shell/perimeter-mask/reslice non-borrows, and BASE-timeline scope. No queue-count change.
 
 `interface_shells`
 

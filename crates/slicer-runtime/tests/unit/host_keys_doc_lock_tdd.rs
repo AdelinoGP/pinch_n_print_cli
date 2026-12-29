@@ -1691,3 +1691,44 @@ fn slicing_mode_matches_host_runtime_declaration() {
         Ok(slicer_ir::SlicingMode::CloseHoles)
     );
 }
+
+/// Packet `orca-feature-gaps_47` (P76): locks the `interface_shells` row in
+/// `docs/config/host-keys.toml` against its `HOST_RUNTIME_KEYS` declaration and
+/// pins the extension accessor's canonical default plus `to_config_map`
+/// emission.
+#[test]
+fn p76_interface_shells_matches_host_runtime_declaration() {
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let row = rows
+        .iter()
+        .find(|row| row.key == "interface_shells")
+        .expect("HOST_RUNTIME_KEYS must declare interface_shells");
+    assert_eq!(row.field_type, "bool");
+    assert_eq!(row.scope, "print");
+    assert_eq!(row.default, Some("false"));
+    assert_eq!(row.denied_scopes, ["extruder", "tool"]);
+    assert_eq!(row.vector_scope, slicer_ir::VectorScope::None);
+    assert!(!row.selector);
+    assert!(!row.meta.omit_from_config_block);
+
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let doc = t
+        .get("interface_shells")
+        .expect("host-keys.toml [host_runtime] must declare interface_shells");
+    assert_eq!(doc["type"].as_str(), Some(row.field_type));
+    assert_eq!(doc["default"].as_bool(), Some(false));
+
+    let default = ResolvedConfig::default();
+    assert!(!default.interface_shells());
+    let mut enabled = ResolvedConfig::default();
+    enabled
+        .extensions
+        .insert("interface_shells".to_owned(), ConfigValue::Bool(true));
+    assert!(enabled.interface_shells());
+    assert_eq!(
+        enabled.to_config_map().get("interface_shells"),
+        Some(&ConfigValue::Bool(true)),
+        "the resolved config map must carry the live bool value"
+    );
+}
