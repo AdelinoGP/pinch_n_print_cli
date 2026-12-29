@@ -282,32 +282,28 @@ fn mode_extrusion_keeps_point_count_and_coordinates_and_perturbs_widths() {
     let input_points = &input[0].path.points;
     let input_width = input_points[0].width;
 
-    assert_eq!(
-        out_wall.path.points.len(),
-        input_points.len(),
-        "AC-N4: extrusion mode must not insert resampled subdivision points"
+    assert!(
+        out_wall.path.points.len() > input_points.len(),
+        "extrusion mode must subdivide segments along fuzzy_skin_point_distance \
+         so widths vary along straight walls (OrcaSlicer parity)"
     );
-    for (index, (input_point, output_point)) in input_points
-        .iter()
-        .zip(out_wall.path.points.iter())
-        .enumerate()
-    {
-        assert_eq!(
-            (output_point.x, output_point.y, output_point.z),
-            (input_point.x, input_point.y, input_point.z),
-            "extrusion mode must leave point {index} coordinates unchanged"
+    for (index, output_point) in out_wall.path.points.iter().enumerate() {
+        assert!(
+            output_point.y.abs() < 1e-6,
+            "extrusion mode must keep subdivided point {index} collinear (y=0), got y={}",
+            output_point.y
         );
         assert_eq!(
-            output_point.flow_factor, input_point.flow_factor,
+            output_point.flow_factor, input_points[0].flow_factor,
             "extrusion mode must not alter flow_factor at vertex {index}"
         );
     }
 
     let mut rng = TestRng::new(seed_for(1, 0));
     let sample = rng.next_f32() * 0.2_f32;
-    let expected_segment_end = expected_width(input_width, sample);
+    let expected_first_sample = expected_width(input_width, sample);
     assert!(
-        expected_segment_end != input_width,
+        expected_first_sample != input_width,
         "fixture noise sample must actually perturb the width"
     );
     assert_eq!(
@@ -315,7 +311,7 @@ fn mode_extrusion_keeps_point_count_and_coordinates_and_perturbs_widths() {
         "the path start vertex keeps its input width"
     );
     assert_eq!(
-        out_wall.width_profile.widths[1], expected_segment_end,
+        out_wall.width_profile.widths[1], expected_first_sample,
         "each perturbed width must equal max(input_width + r + 0.01, 0.01) \
          for that vertex's noise sample r"
     );
@@ -342,17 +338,18 @@ fn mode_extrusion_keeps_closed_loop_point_count() {
     let output = run_once(&config, 1, input.clone());
     let out_wall = &output[0];
 
-    assert_eq!(
-        out_wall.path.points.len(),
-        input[0].path.points.len(),
-        "AC-N4: extrusion mode point count equals input point count for the \
-         perturbed loop"
+    assert!(
+        out_wall.path.points.len() > input[0].path.points.len(),
+        "extrusion mode subdivides closed-loop edges so variable-width bumps \
+         appear along straight walls"
     );
-    for (input_point, output_point) in input[0].path.points.iter().zip(&out_wall.path.points) {
-        assert_eq!(
-            (output_point.x, output_point.y, output_point.z),
-            (input_point.x, input_point.y, input_point.z),
-            "extrusion mode must keep every emitted coordinate unchanged"
+    for output_point in &out_wall.path.points {
+        let on_boundary = (output_point.x.abs() < 1e-4 || (output_point.x - 10.0).abs() < 1e-4)
+            || (output_point.y.abs() < 1e-4 || (output_point.y - 10.0).abs() < 1e-4);
+        assert!(
+            on_boundary,
+            "extrusion mode must keep every subdivided point on the original square edges, got ({}, {})",
+            output_point.x, output_point.y
         );
     }
     assert!(

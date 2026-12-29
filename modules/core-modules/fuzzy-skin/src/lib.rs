@@ -368,7 +368,6 @@ fn apply_fuzzy_skin(
 
         // Should this segment be fuzzed?
         let should_fuzz = fuzz_all_segments || seg_flag.fuzzy_skin;
-        let mut p1_emitted = false;
 
         if should_fuzz {
             let dx = p1.x - p0.x;
@@ -376,97 +375,87 @@ fn apply_fuzzy_skin(
             let seg_len = (dx * dx + dy * dy).sqrt();
 
             if seg_len >= 1e-8 {
-                if mode == FuzzySkinMode::Extrusion {
-                    // Extrusion mode moves nothing and inserts no subdivision
-                    // points: keep the point count, perturb the end vertex's
-                    // extrusion width on both parallel channels.
-                    let sample = rng.next_f32() * fuzzy_skin_thickness;
-                    let width = perturbed_width(next_width, sample);
-                    let mut adjusted = *p1;
-                    adjusted.width = width;
-                    out_points.push(adjusted);
-                    out_flags.push(next_flag.clone());
-                    out_widths.push(width);
-                    p1_emitted = true;
+                let perp_x = -dy / seg_len;
+                let perp_y = dx / seg_len;
+                let mut emitted_sample = false;
+                let mut dist = if min_dist < seg_len {
+                    min_dist
                 } else {
-                    let perp_x = -dy / seg_len;
-                    let perp_y = dx / seg_len;
-                    let mut emitted_sample = false;
-                    let mut dist = if min_dist < seg_len {
-                        min_dist
-                    } else {
-                        seg_len * 0.5
+                    seg_len * 0.5
+                };
+
+                while dist < seg_len {
+                    let t = dist / seg_len;
+                    let base_x = p0.x + dx * t;
+                    let base_y = p0.y + dy * t;
+                    let base_z = p0.z + (p1.z - p0.z) * t;
+                    let sample = rng.next_f32() * fuzzy_skin_thickness;
+                    let (offset, point_width, profile_width) = match mode {
+                        FuzzySkinMode::Displacement => (sample, p1.width, next_width),
+                        FuzzySkinMode::Extrusion => {
+                            let width = perturbed_width(next_width, sample);
+                            (0.0, width, width)
+                        }
+                        FuzzySkinMode::Combined => {
+                            let width = perturbed_width(next_width, sample);
+                            ((width - next_width) / 2.0, width, width)
+                        }
                     };
 
-                    while dist < seg_len {
-                        let t = dist / seg_len;
-                        let base_x = p0.x + dx * t;
-                        let base_y = p0.y + dy * t;
-                        let base_z = p0.z + (p1.z - p0.z) * t;
-                        let sample = rng.next_f32() * fuzzy_skin_thickness;
-                        let (offset, point_width, profile_width) = match mode {
-                            FuzzySkinMode::Displacement => (sample, p1.width, next_width),
-                            FuzzySkinMode::Combined => {
-                                let width = perturbed_width(next_width, sample);
-                                ((width - next_width) / 2.0, width, width)
-                            }
-                            FuzzySkinMode::Extrusion => unreachable!("handled above"),
-                        };
+                    out_points.push(Point3WithWidth {
+                        x: base_x + perp_x * offset,
+                        y: base_y + perp_y * offset,
+                        z: base_z,
+                        width: point_width,
+                        flow_factor: p0.flow_factor + (p1.flow_factor - p0.flow_factor) * t,
+                        overhang_quartile: None,
+                        dist_to_top_mm: 0.0,
+                        overhang_distance_mm: None,
+                    });
+                    out_flags.push(seg_flag.clone());
+                    out_widths.push(profile_width);
+                    emitted_sample = true;
 
-                        out_points.push(Point3WithWidth {
-                            x: base_x + perp_x * offset,
-                            y: base_y + perp_y * offset,
-                            z: base_z,
-                            width: point_width,
-                            flow_factor: p0.flow_factor + (p1.flow_factor - p0.flow_factor) * t,
-                            overhang_quartile: None,
-                            dist_to_top_mm: 0.0,
-                            overhang_distance_mm: None,
-                        });
-                        out_flags.push(seg_flag.clone());
-                        out_widths.push(profile_width);
-                        emitted_sample = true;
+                    dist += min_dist + rng.next_f32().abs() * range;
+                }
 
-                        dist += min_dist + rng.next_f32().abs() * range;
-                    }
+                if !emitted_sample {
+                    let t = 0.5;
+                    let base_x = p0.x + dx * t;
+                    let base_y = p0.y + dy * t;
+                    let base_z = p0.z + (p1.z - p0.z) * t;
+                    let sample = rng.next_f32() * fuzzy_skin_thickness;
+                    let (offset, point_width, profile_width) = match mode {
+                        FuzzySkinMode::Displacement => (sample, p1.width, next_width),
+                        FuzzySkinMode::Extrusion => {
+                            let width = perturbed_width(next_width, sample);
+                            (0.0, width, width)
+                        }
+                        FuzzySkinMode::Combined => {
+                            let width = perturbed_width(next_width, sample);
+                            ((width - next_width) / 2.0, width, width)
+                        }
+                    };
 
-                    if !emitted_sample {
-                        let t = 0.5;
-                        let base_x = p0.x + dx * t;
-                        let base_y = p0.y + dy * t;
-                        let base_z = p0.z + (p1.z - p0.z) * t;
-                        let sample = rng.next_f32() * fuzzy_skin_thickness;
-                        let (offset, point_width, profile_width) = match mode {
-                            FuzzySkinMode::Displacement => (sample, p1.width, next_width),
-                            FuzzySkinMode::Combined => {
-                                let width = perturbed_width(next_width, sample);
-                                ((width - next_width) / 2.0, width, width)
-                            }
-                            FuzzySkinMode::Extrusion => unreachable!("handled above"),
-                        };
-
-                        out_points.push(Point3WithWidth {
-                            x: base_x + perp_x * offset,
-                            y: base_y + perp_y * offset,
-                            z: base_z,
-                            width: point_width,
-                            flow_factor: p0.flow_factor + (p1.flow_factor - p0.flow_factor) * t,
-                            overhang_quartile: None,
-                            dist_to_top_mm: 0.0,
-                            overhang_distance_mm: None,
-                        });
-                        out_flags.push(seg_flag.clone());
-                        out_widths.push(profile_width);
-                    }
+                    out_points.push(Point3WithWidth {
+                        x: base_x + perp_x * offset,
+                        y: base_y + perp_y * offset,
+                        z: base_z,
+                        width: point_width,
+                        flow_factor: p0.flow_factor + (p1.flow_factor - p0.flow_factor) * t,
+                        overhang_quartile: None,
+                        dist_to_top_mm: 0.0,
+                        overhang_distance_mm: None,
+                    });
+                    out_flags.push(seg_flag.clone());
+                    out_widths.push(profile_width);
                 }
             }
         }
 
-        if !p1_emitted {
-            out_points.push(*p1);
-            out_flags.push(next_flag);
-            out_widths.push(next_width);
-        }
+        out_points.push(*p1);
+        out_flags.push(next_flag);
+        out_widths.push(next_width);
     }
 
     (out_points, out_flags, out_widths)
