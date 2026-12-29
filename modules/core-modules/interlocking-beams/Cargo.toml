@@ -1,0 +1,26 @@
+[package]
+name = "interlocking-beams"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Core interlocking beams module implementing PrePass::SlicePostProcess"
+
+[dependencies]
+slicer-sdk = { path = "../../../crates/slicer-sdk", default-features = false }
+wit-bindgen = { workspace = true, optional = true }
+slicer-schema = { path = "../../../crates/slicer-schema" }
+slicer-ir = { path = "../../../crates/slicer-ir" }
+slicer-core = { path = "../../../crates/slicer-core" }
+
+[features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+wasm-guest = ["dep:wit-bindgen", "slicer-sdk/wasm-guest"]
+
+[dev-dependencies]
+slicer-sdk = { path = "../../../crates/slicer-sdk", features = ["test"] }
+slicer-config = { path = "../../../crates/slicer-config" }
+toml = "0.8"
+
+[lints]
+workspace = true

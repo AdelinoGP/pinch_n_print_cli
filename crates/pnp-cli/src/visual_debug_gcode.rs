@@ -549,6 +549,10 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
     // is classified as a z-hop.
     let mut current_tool: u32 = 0;
     let mut layer_base_z: Option<f64> = None;
+    // OrcaSlicer writes `; Z_HEIGHT:` immediately before the
+    // `; layer num/total_layer_count:` marker for that layer; hold it until
+    // the layer marker opens the layer.
+    let mut pending_orca_z: Option<f64> = None;
     // Modal feedrate (mm/min), `None` until the file states an `F` token.
     let mut current_feedrate_mm_min: Option<f64> = None;
 
@@ -573,6 +577,23 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
             layer_base_z = None;
             continue;
         }
+        if line.starts_with("; layer num/total_layer_count:") {
+            current_layer_index += 1;
+            let li = ensure_layer(&mut layers, &mut layer_map, current_layer_index);
+            if let Some(z) = pending_orca_z.take() {
+                layers[li].layer_z = Some(z);
+                layer_base_z = Some(z);
+            } else {
+                layer_base_z = None;
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("; Z_HEIGHT:") {
+            if let Ok(z) = rest.trim().parse::<f64>() {
+                pending_orca_z = Some(z);
+            }
+            continue;
+        }
         if let Some(rest) = line.strip_prefix(";Z:") {
             if let Ok(z) = rest.trim().parse::<f64>() {
                 let li = ensure_layer(&mut layers, &mut layer_map, current_layer_index);
@@ -581,7 +602,10 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
             }
             continue;
         }
-        if let Some(rest) = line.strip_prefix(";TYPE:") {
+        if let Some(rest) = line
+            .strip_prefix(";TYPE:")
+            .or_else(|| line.strip_prefix("; FEATURE:"))
+        {
             current_role = Some(rest.trim().to_string());
             continue;
         }
@@ -2303,5 +2327,49 @@ G1 X100 Y100 F3000
 G1 X110 Y100 E1.0
 ";
         assert_eq!(parse_gcode(gcode).printable_area_mm, None);
+    }
+
+    /// OrcaSlicer 2.5.1 writes `; Z_HEIGHT:` before the layer marker and uses
+    /// `; layer num/total_layer_count:` / `; FEATURE:` instead of PnP's
+    /// `;Z:` / `;LAYER_CHANGE` / `;TYPE:`; both dialects must parse into the
+    /// same layer/Z/role/tool model so visual-debug compare can align them.
+    #[test]
+    fn parses_orcaslicer_layer_height_and_feature_markers() {
+        let gcode = "\
+M83
+; Z_HEIGHT: 0.2
+; layer num/total_layer_count: 1/2
+; FEATURE: Outer wall
+T0
+G1 X0 Y0 F3000
+G1 X10 Y0 E1.0
+; Z_HEIGHT: 0.4
+; layer num/total_layer_count: 2/2
+; FEATURE: Inner wall
+T1
+G1 X10 Y10 E1.0
+";
+        let parsed = parse_gcode(gcode);
+        assert_eq!(parsed.layers.len(), 2);
+        assert_eq!(parsed.layers[0].layer_index, 0);
+        assert_eq!(parsed.layers[0].layer_z, Some(0.2));
+        assert_eq!(parsed.layers[1].layer_index, 1);
+        assert_eq!(parsed.layers[1].layer_z, Some(0.4));
+        let extrusions: Vec<(&str, u32)> = parsed
+            .layers
+            .iter()
+            .flat_map(|layer| {
+                layer
+                    .segments
+                    .iter()
+                    .filter(|segment| segment.is_extrusion)
+                    .map(|segment| (segment.role.as_str(), segment.tool))
+            })
+            .collect();
+        assert_eq!(
+            extrusions,
+            vec![("Outer wall", 0), ("Inner wall", 1)],
+            "Orca feature roles and tool changes must be preserved"
+        );
     }
 }

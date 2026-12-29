@@ -7,7 +7,7 @@
 //!   - AC-6: `mmu_segmented_region_interlocking_depth` erodes EVEN layers only,
 //!     so it differs both from the default AND from a uniform width erosion of
 //!     every layer (the even/odd alternation in the kernel).
-//!   - AC-7: `mmu_segmented_region_interlocking_beam = true` skips Phase 5 at the
+//!   - AC-7: `interlocking_beam = true` skips Phase 5 at the
 //!     driver, so the geometry is byte-identical to the default despite non-zero
 //!     width/depth.
 //!   - Ticket 150: width limiting must return the eroded interior to BASE, not
@@ -44,7 +44,7 @@ fn core_modules_dir() -> PathBuf {
 
 /// Slice `cube_4color.3mf` with an optional JSON config override; return gcode.
 /// `name` disambiguates the temporary config file per call.
-fn slice_cube(name: &str, config_json: Option<&str>) -> String {
+pub(crate) fn slice_cube(name: &str, config_json: Option<&str>) -> String {
     let model = cube_4color_path();
     assert!(model.exists(), "fixture missing: {}", model.display());
 
@@ -73,7 +73,7 @@ fn slice_cube(name: &str, config_json: Option<&str>) -> String {
 }
 
 /// Toolpath motion lines only (`G0`/`G1`), excluding header/config/comments.
-fn motion(gcode: &str) -> Vec<String> {
+pub(crate) fn motion(gcode: &str) -> Vec<String> {
     gcode
         .lines()
         .map(|l| l.trim())
@@ -167,10 +167,14 @@ fn cube_4color_phase5_interlocking_alternates() {
 #[test]
 fn cube_4color_phase5_interlocking_beam_skips_phase5() {
     let default_g = slice_cube("ac7_default", None);
+    // `interlocking_depth = 0` disables the now-shipped
+    // `com.core.interlocking-beams` beam structure module at its enabling gate
+    // so this test isolates Phase 5's driver-level `interlocking_beam` skip
+    // (AC-18 separately proves non-zero interlocking depth changes toolpaths).
     let beam_g = slice_cube(
         "ac7_beam",
         Some(
-            r#"{"mmu_segmented_region_max_width": 2.0, "mmu_segmented_region_interlocking_depth": 0.5, "mmu_segmented_region_interlocking_beam": true}"#,
+            r#"{"mmu_segmented_region_max_width": 2.0, "mmu_segmented_region_interlocking_depth": 0.5, "interlocking_beam": true, "interlocking_depth": 0}"#,
         ),
     );
 

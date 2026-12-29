@@ -630,11 +630,12 @@ fn core_modules_directory_is_discoverable_and_all_load() {
     //   hilbert-curve-infill, archimedean-chords-infill, octagram-spiral-infill)
     // + Packet 74 (z-anti-aliasing) + Packet 43 (conical-overhang)
     // + Packet 53 (traditional-support-body-grid) + Packet 49 (slice-compensation)
-    // + Packet 36 (pressure-equalizer) + Packet 50 (polyhole) + Packet 63 (infill-gap-fill) = 47.
+    // + Packet 36 (pressure-equalizer) + Packet 50 (polyhole) + Packet 63 (infill-gap-fill)
+    // + Packet 52 (interlocking-beams) = 48.
     assert_eq!(
         report.modules.len(),
-        47,
-        "the core-module tree must report exactly 47 core modules"
+        48,
+        "the core-module tree must report exactly 48 core modules"
     );
 
     // Verify no errors in diagnostics (warnings are ok)

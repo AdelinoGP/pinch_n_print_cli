@@ -133,7 +133,7 @@ fn mutate(cfg: &mut ResolvedConfig, field: &str) -> bool {
         | "support_critical_regions_only"
         | "manual_filament_change"
         | "enable_prime_tower"
-        | "mmu_segmented_region_interlocking_beam"
+        | "interlocking_beam"
         | "silent_mode"
         | "enable_pressure_advance"
         | "smoothificator_adaptive" => ConfigValue::Bool(true),

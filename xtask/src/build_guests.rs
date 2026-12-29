@@ -841,12 +841,21 @@ fn build_one_effective(
             }
         })?;
         if let Some(expected_id) = spec.stage_id.as_deref() {
-            if expected_id != resolved.stage_id {
+            let expected_stage = crate::wit_verify::stage_expectation(expected_id);
+            let equivalent = expected_stage
+                .as_ref()
+                .is_some_and(|expected| expected.wit_equivalent(&resolved));
+            if expected_id != resolved.stage_id && !equivalent {
                 ensure_absent(metadata_path);
                 return Err(BuildError::StaleEmbeddedWorld {
                     guest: spec.crate_name.clone(),
                     mismatches: Vec::new(),
                 });
+            }
+            if expected_id != resolved.stage_id {
+                if let Some(expected) = expected_stage {
+                    return Ok(expected);
+                }
             }
         }
         let _ = ws_root;
@@ -2094,7 +2103,9 @@ fn stale_reason_with_mode(
         Err(err) => return Some(StaleReason::StageUnresolved(err)),
     };
     if let Some(manifest_stage) = &spec.stage_id {
-        if manifest_stage != &resolved.stage_id {
+        let equivalent = crate::wit_verify::stage_expectation(manifest_stage)
+            .is_some_and(|expected| expected.wit_equivalent(&resolved));
+        if manifest_stage != &resolved.stage_id && !equivalent {
             return Some(StaleReason::StageMismatch {
                 expected: manifest_stage.clone(),
                 resolved: resolved.stage_id.clone(),

@@ -254,6 +254,15 @@ is the authoritative catalog of their defaults and ranges.
 | `layer_height` | float | `0.2` | [0.01, 2.0] | — | `infill-linker` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `infill-linker` |
 | `sparse_infill_density` | float | `20.0` | [0.0, 100.0] | — | `infill-linker` |
+| `interlocking_beam` | bool | `—` | — | — | `interlocking-beams` |
+| `interlocking_beam_layer_count` | int | `2` | — | — | `interlocking-beams` |
+| `interlocking_beam_width` | float | `0.8` | — | — | `interlocking-beams` |
+| `interlocking_boundary_avoidance` | int | `2` | — | — | `interlocking-beams` |
+| `interlocking_depth` | int | `2` | — | — | `interlocking-beams` |
+| `interlocking_orientation` | float | `22.5` | — | — | `interlocking-beams` |
+| `line_width` | float | `—` | — | — | `interlocking-beams` |
+| `nozzle_diameter` | float | `—` | — | — | `interlocking-beams` |
+| `outer_wall_line_width` | float_or_percent | `0` | [0.0, 2.0] | base `nozzle_diameter` | `interlocking-beams` |
 | `infill_direction` | float | `—` | [0.0, 360.0] | — | `lateral-honeycomb-infill` |
 | `infill_overhang_angle` | float | `60.0` | [15.0, 75.0] | — | `lateral-honeycomb-infill` |
 | `initial_layer_line_width` | float_or_percent | `—` | [0.0, 2.0] | base `nozzle_diameter` | `lateral-honeycomb-infill` |
@@ -1479,6 +1488,32 @@ See `docs/adr/0058-authored-coloring-per-path-tool-carrier.md` for the full
 contract.
 
 ---
+
+## Multimaterial: interlocking beams (packet 52)
+
+`com.core.interlocking-beams` runs on `PrePass::SlicePostProcess` and reads the six
+canonical `interlocking_*` keys. `interlocking_beam` is the only host-owned typed
+key (declared in `ResolvedConfig`, `coBool`, default `false`, `omit_from_config_block:
+true`, no module default); the other five are module-owned `[config.schema]`
+extensions on `com.core.interlocking-beams`:
+
+| Key | Owner | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `interlocking_beam` | Host (`ResolvedConfig`) | bool | `false` | Enable interlocking beams; also suppresses the host Phase-5 width-limiting driver. |
+| `interlocking_beam_width` | `com.core.interlocking-beams` | float (mm) | `0.8` | Beam width; XY voxel cell pitch is `2 * beam_width`. |
+| `interlocking_beam_layer_count` | `com.core.interlocking-beams` | int | `2` | Layers per beam; beam orientation alternates 90° every this many layers. |
+| `interlocking_depth` | `com.core.interlocking-beams` | int | `2` | Interface dilation depth in beam cells. |
+| `interlocking_orientation` | `com.core.interlocking-beams` | float (deg) | `22.5` | Rotation of the beam lattice. |
+| `interlocking_boundary_avoidance` | `com.core.interlocking-beams` | int | `2` | Cells of air-boundary avoidance; `0` disables air filtering and thin-area handling. |
+
+The module also co-declares the host-owned wall-width readers `line_width`,
+`nozzle_diameter` (`vector_scope = "extruder"`), and `outer_wall_line_width` (no
+module defaults) to resolve `ExtrusionRole::OuterWall` through
+`slicer_core::flow::resolve_role_width`. No invented bounds are enforced at config
+resolution (ticket 113); degenerate values are no-ops at the module gate. Per-object
+overrides are not yet plumbed through the shared slice-postprocess config-view
+(DEV-247). The canonical `mmu_segmented_region_max_width` and
+`mmu_segmented_region_interlocking_depth` Phase-5 keys remain unchanged.
 
 ## Override namespaces
 

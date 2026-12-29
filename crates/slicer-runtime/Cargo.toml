@@ -80,6 +80,7 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "conical-overhang",
     "slice-compensation",
     "polyhole",
+    "interlocking-beams",
 ] }
 slicer-gcode = { path = "../slicer-gcode" }
 # Model validators reached from the slice path (build-volume height gate in
@@ -156,6 +157,9 @@ path = "../../modules/core-modules/slice-compensation"
 
 [dev-dependencies.polyhole]
 path = "../../modules/core-modules/polyhole"
+
+[dev-dependencies.interlocking-beams]
+path = "../../modules/core-modules/interlocking-beams"
 
 [dev-dependencies.gyroid-infill]
 path = "../../modules/core-modules/gyroid-infill"

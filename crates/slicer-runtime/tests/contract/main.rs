@@ -53,6 +53,7 @@ mod integrated_parity_traditional_support_tdd;
 mod integrated_parity_tree_support_tdd;
 mod integrated_parity_wave_overhangs_tdd;
 mod integrated_parity_wipe_tower_tdd;
+mod interlocking_beams_contract_tdd;
 mod layer_stage_commit_stages_tdd;
 mod lightning_selection_contract_tdd;
 mod macro_all_worlds_roundtrip_tdd;
