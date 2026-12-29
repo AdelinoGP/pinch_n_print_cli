@@ -4,7 +4,7 @@
 
 - Grouped task IDs: `TASK-000`
 - Backlog source: `docs/specs/orca-feature-gap/issues/81-author-packet-p74-strength-top-bottom-shells-object-level-planning.md`
-- Packet status: `draft`
+- Packet status: `implemented`
 - Aggregate context cost: `M` (never L)
 
 ## Problem Statement
@@ -60,16 +60,39 @@ Reference, never copy, criteria from `packet.spec.md`.
 - Cross-packet impact: none — no draft packet consumes these keys; draft packet 299's P73 stages share the prepass file but own different stages (vertical shells, extra-solid insertion, sparse combination); the implementer merges with 299's `resolve_shell_counts` call signature at activation time rather than duplicating it. The `shell_thickness` substring hits in 299 are the P73 `ensure_vertical_shell_thickness` mode key — a different decision, not ownership.
 - Disposition table: exactly the 2 P74 keys, all wired, declaration-only keys: 0.
 
+## Key Disposition Table
+
+Both P74 keys are registered as `HOST_RUNTIME_KEYS` rows in
+`crates/slicer-ir/src/resolved_config.rs` (reconciled from the draft's
+`declare_resolved_config!` typed fields to preserve the frozen `RegionMapIR`
+4.0.0 Postcard layout), seeded into `ResolvedConfig.extensions` by
+`seed_registry_defaults`, read per region via `RegionMapIR::config_for`, and
+exposed through `ResolvedConfig::top_shell_thickness()` /
+`ResolvedConfig::bottom_shell_thickness()`. Neither has an `ORCA_CONFIG_PADDING`
+twin anymore (both deleted; the padding table stays at 17 rows with two dormant
+canonical replacements).
+
+| Key | Type | Canonical default | Bounds | `denied_scopes` | Decision point | Padding twin | Disposition |
+|---|---|---|---|---|---|---|---|
+| `top_shell_thickness` | `float` | `0.6` | `>= 0` (`min = 0.0`) | `["extruder", "tool"]` | `commit_shell_classification_builtin` Pass-2 top walk + `apply_vertical_shell_projection` top loop | none (deleted; registry-declared) | wired |
+| `bottom_shell_thickness` | `float` | `0.0` | `>= 0` (`min = 0.0`) | `["extruder", "tool"]` | `commit_shell_classification_builtin` Pass-2 bottom walk + `apply_vertical_shell_projection` bottom loop | none (deleted; registry-declared) | wired |
+
+**declaration-only keys: 0.** Rule 4 does not fire: both arms branch inside the
+existing host prepass `commit_shell_classification_builtin` seam and extend the
+existing fill buckets / shell-index stamps; no new module, claim, or holder is
+introduced. One deviation row `DEV-249` records the non-borrows and
+reconciliations in `docs/DEVIATION_LOG.md`.
+
 ## Verification Commands
 
 This is the authoritative full matrix; `packet.spec.md` lists only 2-3 gate commands.
 
 | Command | Purpose | Return format hint |
 | --- | --- | --- |
-| `rg -q 'cli "top_shell_thickness"' crates/slicer-ir/src/resolved_config.rs && rg -q 'cli "bottom_shell_thickness"' crates/slicer-ir/src/resolved_config.rs 2>&1 \| tee target/test-output.log \| tail -3` | AC-1 field presence | FACT pass/fail |
+| `rg -q 'key: "top_shell_thickness"' crates/slicer-ir/src/resolved_config.rs && rg -q 'key: "bottom_shell_thickness"' crates/slicer-ir/src/resolved_config.rs 2>&1 \| tee target/test-output.log \| tail -3` | AC-1 row/accessor presence (reconciled `HOST_RUNTIME_KEYS` carrier) | FACT pass/fail |
 | `cargo test -p slicer-runtime --lib shell_thickness_extends_projection_past_count 2>&1 \| tee target/test-output.log \| tail -5` | AC-2 thickness beats count | FACT pass/fail; SNIPPETS <=20 lines on failure |
 | `cargo test -p slicer-runtime --lib shell_thickness_defaults_are_identity 2>&1 \| tee target/test-output.log \| tail -5` | AC-3 defaults identity | FACT pass/fail; SNIPPETS <=20 lines on failure |
-| `rg -q 'declaration-only keys: 0' docs/spec_packets/orca-feature-gaps_46_top-bottom-shell-thickness/requirements.md && rg -q 'DEV-191' docs/DEVIATION_LOG.md && rg -q 'top_shell_thickness' docs/15_config_keys_reference.md && cargo xtask gen-config-docs --check 2>&1 \| tee target/test-output.log \| tail -5` | AC-4 dispositions + docs | FACT pass/fail |
+| `rg -q 'declaration-only keys: 0' docs/spec_packets/orca-feature-gaps_46_top-bottom-shell-thickness/requirements.md && rg -q 'DEV-249' docs/DEVIATION_LOG.md && rg -q 'top_shell_thickness' docs/15_config_keys_reference.md && cargo xtask gen-config-docs --check 2>&1 \| tee target/test-output.log \| tail -5` | AC-4 dispositions + docs (reconciled deviation ID `DEV-249`) | FACT pass/fail |
 | `cargo test -p slicer-runtime --lib shell_thickness_bypasses_locked_paths 2>&1 \| tee target/test-output.log \| tail -5` | AC-N1 locks | FACT pass/fail; SNIPPETS <=20 lines on failure |
 | `cargo check --workspace --all-targets` | closure gate | FACT pass/fail |
 | `cargo clippy --workspace --all-targets -- -D warnings` | closure gate | FACT pass/fail |

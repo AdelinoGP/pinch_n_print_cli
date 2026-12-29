@@ -1645,3 +1645,130 @@ fn packet45_shell_and_combination_rows_match_host_runtime_declarations() {
         );
     }
 }
+
+/// Packet `orca-feature-gaps_46`: locks the two shell-thickness rows in
+/// `docs/config/host-keys.toml` against their `HOST_RUNTIME_KEYS`
+/// declarations and pins the canonical defaults / saturation on the
+/// `ResolvedConfig` accessors.
+#[test]
+fn packet46_shell_thickness_rows_match_host_runtime_declarations() {
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let expected = [
+        ("top_shell_thickness", "0.6", "Top shell thickness"),
+        ("bottom_shell_thickness", "0.0", "Bottom shell thickness"),
+    ];
+    for (key, default, display) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(row.field_type, "float", "{key} code type");
+        assert_eq!(row.default, Some(default), "{key} code default");
+        assert_eq!(
+            (row.meta.min, row.meta.max),
+            (Some(0.0), None),
+            "{key} bounds"
+        );
+        assert_eq!(row.meta.unit, Some("mm"), "{key} unit");
+        assert_eq!(row.meta.group, Some("Strength"), "{key} group");
+        assert_eq!(row.meta.display, Some(display), "{key} display");
+        assert_eq!(
+            row.denied_scopes,
+            ["extruder", "tool"],
+            "{key} must deny extruder/tool and stay object/region capable"
+        );
+        assert_eq!(row.vector_scope, slicer_ir::VectorScope::None);
+        assert!(!row.selector, "{key} is not a selector");
+        assert!(
+            !row.meta.omit_from_config_block,
+            "{key} must stay emitted in CONFIG_BLOCK"
+        );
+        assert_eq!(doc["type"].as_str(), Some("float"), "{key} doc type");
+        let doc_default = match &doc["default"] {
+            toml::Value::String(value) => value.clone(),
+            toml::Value::Float(value) => value.to_string(),
+            toml::Value::Integer(value) => format!("{value}.0"),
+            other => panic!("host-keys.toml {key} default has unexpected shape {other:?}"),
+        };
+        assert_eq!(
+            doc_default.parse::<f64>().ok(),
+            default.parse::<f64>().ok(),
+            "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+        );
+        assert_eq!(
+            doc.get("range").and_then(toml::Value::as_str),
+            Some(">= 0"),
+            "host-keys.toml {key} range"
+        );
+        assert_eq!(
+            doc.get("owner").and_then(toml::Value::as_str),
+            Some("resolved_config.rs::HOST_RUNTIME_KEYS"),
+            "host-keys.toml {key} owner"
+        );
+    }
+
+    let defaults = ResolvedConfig::default();
+    assert_eq!(defaults.top_shell_thickness(), 0.6);
+    assert_eq!(defaults.bottom_shell_thickness(), 0.0);
+
+    let mut configured = ResolvedConfig::default();
+    configured
+        .extensions
+        .insert("top_shell_thickness".to_owned(), ConfigValue::Float(1.4));
+    configured
+        .extensions
+        .insert("bottom_shell_thickness".to_owned(), ConfigValue::Float(0.3));
+    assert_eq!(configured.top_shell_thickness(), 1.4);
+    assert_eq!(configured.bottom_shell_thickness(), 0.3);
+
+    // Negative direct-fixture values saturate to disabled rather than reject
+    // or flip the walk threshold.
+    let mut negative = ResolvedConfig::default();
+    negative
+        .extensions
+        .insert("top_shell_thickness".to_owned(), ConfigValue::Float(-2.0));
+    negative.extensions.insert(
+        "bottom_shell_thickness".to_owned(),
+        ConfigValue::Float(-0.5),
+    );
+    assert_eq!(negative.top_shell_thickness(), 0.0);
+    assert_eq!(negative.bottom_shell_thickness(), 0.0);
+
+    // Registry-level resolution enforces the declared canonical min bound.
+    let registry = slicer_config::assemble_registry(&[], &slicer_config::HostChannels::from_live())
+        .expect("live registry")
+        .registry;
+    let scoped = slicer_config::ScopedConfig {
+        deltas: std::collections::BTreeMap::from([(
+            slicer_config::ConfigScope::Global,
+            slicer_config::ScopeDelta {
+                values: std::collections::BTreeMap::from([(
+                    "top_shell_thickness".to_owned(),
+                    ConfigValue::Float(-1.0),
+                )]),
+            },
+        )]),
+        ..Default::default()
+    };
+    let error = slicer_config::resolve_scope_stack(
+        &registry,
+        &scoped,
+        &slicer_config::ResolutionTarget::default(),
+        &slicer_config::ExpansionContext::default(),
+    )
+    .expect_err("negative top_shell_thickness must be rejected at resolution");
+    assert!(
+        matches!(
+            error,
+            slicer_config::ResolutionError::Application(
+                slicer_ir::ConfigResolutionError::OutOfRange { ref key, .. }
+            ) if key == "top_shell_thickness"
+        ),
+        "expected OutOfRange naming top_shell_thickness, got {error:?}"
+    );
+}

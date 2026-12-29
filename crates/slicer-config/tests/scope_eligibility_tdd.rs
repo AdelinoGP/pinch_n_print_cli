@@ -247,12 +247,13 @@ const AC1_TOOL_CAPABLE: &[&str] = &[
 /// narrower scopes and `tool`.
 const AC1_MODEL_ROTATION: &[&str] = &["model_rotation_deg"];
 
-/// Packet `orca-feature-gaps_31`: `seam_gap` is a canonical
-/// `PrintRegionConfig` key (object/region/layer statable) that is denied at
-/// both `extruder` and `tool` scopes. ADR-0075's whole-print denial rule
-/// requires `extruder` alongside `tool`, matching the `concentric-infill`
-/// module declaration's `denied_scopes = ["extruder", "tool"]`.
-const AC1_EXTRUDER_AND_TOOL_DENIED: &[&str] = &["seam_gap"];
+/// Packet `orca-feature-gaps_31` / packet `orca-feature-gaps_46`: canonical
+/// `PrintRegionConfig` keys (object/region/layer statable) denied at both
+/// `extruder` and `tool` scopes. ADR-0075's whole-print denial rule requires
+/// `extruder` alongside `tool`, matching the `concentric-infill` module
+/// declaration's `denied_scopes = ["extruder", "tool"]`.
+const AC1_EXTRUDER_AND_TOOL_DENIED: &[&str] =
+    &["seam_gap", "top_shell_thickness", "bottom_shell_thickness"];
 const EXTRUDER_AND_TOOL_DENIED_SCOPES: &[&str] = &["extruder", "tool"];
 
 /// The policy AC-1 authors for `key`, in canonical scope order.

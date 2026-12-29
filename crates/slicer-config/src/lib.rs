@@ -1699,4 +1699,152 @@ mod tests {
             })
         );
     }
+
+    /// Packet orca-feature-gaps_46 AC-1: `top_shell_thickness` (default 0.6)
+    /// and `bottom_shell_thickness` (default 0.0) are `HOST_RUNTIME_KEYS`
+    /// extension rows (frozen `RegionMapIR` Postcard layout untouched),
+    /// reconcile through `assemble_registry`, seed their canonical defaults,
+    /// accept object-scoped overrides, and deny extruder/tool scopes.
+    #[test]
+    fn host_runtime_keys_packet46_shell_thickness_reconcile() {
+        let rows = HOST_RUNTIME_KEYS;
+        for (key, default) in [
+            ("top_shell_thickness", "0.6"),
+            ("bottom_shell_thickness", "0.0"),
+        ] {
+            let row = rows
+                .iter()
+                .find(|row| row.key == key)
+                .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+            assert_eq!(row.field_type, "float", "{key} field_type");
+            assert_eq!(row.scope, SCOPE_PRINT, "{key} scope");
+            assert_eq!(row.default, Some(default), "{key} default");
+            assert_eq!(row.meta.min, Some(0.0), "{key} min");
+            assert_eq!(row.meta.max, None, "{key} max");
+            assert_eq!(row.meta.unit, Some("mm"), "{key} unit");
+            assert_eq!(row.meta.group, Some("Strength"), "{key} group");
+            assert!(!row.selector, "{key} is not a selector");
+            assert_eq!(
+                row.denied_scopes,
+                ["extruder", "tool"],
+                "{key} must stay object/region capable and deny extruder/tool"
+            );
+            assert_eq!(row.vector_scope, VectorScope::None, "{key} vector_scope");
+            assert!(
+                !row.meta.omit_from_config_block,
+                "{key} stays emitted in CONFIG_BLOCK"
+            );
+            assert!(
+                !ResolvedConfig::FIELD_NAMES.contains(&key),
+                "{key} must stay in extensions, not a typed ResolvedConfig field"
+            );
+            assert!(
+                !ResolvedConfig::typed_field_keys().contains(&key),
+                "{key} must stay in extensions, not a typed ResolvedConfig field"
+            );
+        }
+
+        let outcome = assemble_registry(&[], &HostChannels::from_live())
+            .expect("live channel registry must assemble");
+        for (key, default) in [
+            ("top_shell_thickness", 0.6),
+            ("bottom_shell_thickness", 0.0),
+        ] {
+            let entry = outcome
+                .registry
+                .entry(key)
+                .unwrap_or_else(|| panic!("{key} registered"));
+            assert_eq!(entry.field_type, "float");
+            assert_eq!(entry.min, Some(0.0));
+            assert_eq!(entry.max, None);
+            assert_eq!(
+                entry.default.as_deref().and_then(|v| v.parse::<f64>().ok()),
+                Some(default),
+                "{key} registry default"
+            );
+            assert_eq!(
+                entry.denied_scopes,
+                ["extruder", "tool"],
+                "{key} registry denied_scopes"
+            );
+        }
+
+        let target = resolution::ResolutionTarget {
+            object_id: "obj".to_owned(),
+            ..resolution::ResolutionTarget::default()
+        };
+        let resolved = resolve_scope_stack(
+            &outcome.registry,
+            &ScopedConfig::default(),
+            &target,
+            &ExpansionContext::default(),
+        )
+        .expect("default resolution");
+        assert_eq!(
+            resolved.extensions.get("top_shell_thickness"),
+            Some(&ConfigValue::Float(0.6))
+        );
+        assert_eq!(
+            resolved.extensions.get("bottom_shell_thickness"),
+            Some(&ConfigValue::Float(0.0))
+        );
+        assert_eq!(resolved.top_shell_thickness(), 0.6);
+        assert_eq!(resolved.bottom_shell_thickness(), 0.0);
+
+        let mut ingestor = ConfigIngestor::tolerant(&outcome.registry);
+        ingestor
+            .ingest_delta(
+                ConfigScope::Object("obj".to_owned()),
+                &HashMap::from([
+                    ("top_shell_thickness".to_owned(), ConfigValue::Float(1.2)),
+                    ("bottom_shell_thickness".to_owned(), ConfigValue::Float(0.4)),
+                ]),
+            )
+            .expect("object override ingestion");
+        let scoped = ingestor.finish().scoped;
+        let resolved = resolve_scope_stack(
+            &outcome.registry,
+            &scoped,
+            &target,
+            &ExpansionContext::default(),
+        )
+        .expect("object override resolution");
+        assert_eq!(resolved.top_shell_thickness(), 1.2);
+        assert_eq!(resolved.bottom_shell_thickness(), 0.4);
+
+        let scoped_target = resolution::ResolutionTarget {
+            object_id: "obj".to_owned(),
+            tool_index: Some(0),
+            extruder_index: Some(1),
+            ..resolution::ResolutionTarget::default()
+        };
+        for scope in [ConfigScope::Extruder(1), ConfigScope::Tool(0)] {
+            let denied = ScopedConfig {
+                deltas: std::collections::BTreeMap::from([(
+                    scope.clone(),
+                    ScopeDelta {
+                        values: std::collections::BTreeMap::from([(
+                            "top_shell_thickness".to_owned(),
+                            ConfigValue::Float(1.2),
+                        )]),
+                    },
+                )]),
+                ..Default::default()
+            };
+            let error = resolve_scope_stack(
+                &outcome.registry,
+                &denied,
+                &scoped_target,
+                &ExpansionContext::default(),
+            )
+            .expect_err("top_shell_thickness must deny extruder and tool scopes");
+            assert!(
+                matches!(
+                    error,
+                    ResolutionError::ScopeDenied { ref key, .. } if key == "top_shell_thickness"
+                ),
+                "expected ScopeDenied naming top_shell_thickness, got {error:?}"
+            );
+        }
+    }
 }

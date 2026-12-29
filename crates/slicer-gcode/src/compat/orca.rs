@@ -188,6 +188,11 @@ pub const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     // pipeline, so it stays a residual padding row (packet 31, Rule 1/3).
     ("has_scarf_joint_seam", "0"),
     ("bridge_angle", "0"),
-    ("top_shell_thickness", "0.6"),
-    ("bottom_shell_thickness", "0"),
+    // Replaces the deleted `top_shell_thickness` / `bottom_shell_thickness`
+    // twins: both are now registry-declared `HOST_RUNTIME_KEYS` rows (packet
+    // orca-feature-gaps_46) and the registry emits their real effective
+    // values, so the padding table keeps 17 loadable rows for the pinned
+    // padding-break fixture without shadowing any registry key.
+    ("print_settings_id", "0"),
+    ("filament_settings_id", "0"),
 ];

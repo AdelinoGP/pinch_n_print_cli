@@ -12,10 +12,10 @@
 use std::sync::Arc;
 
 use slicer_ir::{
-    is_modifier_namespace_id, modifier_sub_region_id, ActiveRegion, BoundingBox3, ExPolygon,
-    GlobalLayer, IndexedTriangleSet, LayerPlanIR, MeshIR, ObjectMesh, Point2, Point3, Polygon,
-    RegionKey, RegionMapIR, RegionPlan, ResolvedConfig, SliceIR, SlicedRegion, Transform3d,
-    CURRENT_SLICE_IR_SCHEMA_VERSION,
+    is_modifier_namespace_id, modifier_sub_region_id, ActiveRegion, BoundingBox3, ConfigValue,
+    ExPolygon, GlobalLayer, IndexedTriangleSet, LayerPlanIR, MeshIR, ObjectMesh, Point2, Point3,
+    Polygon, RegionKey, RegionMapIR, RegionPlan, ResolvedConfig, SliceIR, SlicedRegion,
+    Transform3d, CURRENT_SLICE_IR_SCHEMA_VERSION,
 };
 use slicer_runtime::{
     commit_shell_classification_builtin, commit_slice_builtin, execute_prepass_slice_all_layers,
@@ -114,6 +114,21 @@ fn make_region_map(plan: &LayerPlanIR, top_layers: u32, bottom_layers: u32) -> R
             let mut config = active.resolved_config.clone();
             config.top_shell_layers = top_layers;
             config.bottom_shell_layers = bottom_layers;
+            // These fixtures assert the horizontal Pass-2 depth stamps, so pin
+            // `ensure_vertical_shell_thickness = none` (current default
+            // `ensure_all` bypasses horizontal scattering) and the P74
+            // thickness floors off (default top 0.6 would anchor a third shell
+            // layer on the 5-layer 0.2 mm cuboid).
+            config.extensions.insert(
+                "ensure_vertical_shell_thickness".to_owned(),
+                ConfigValue::String("none".to_owned()),
+            );
+            config
+                .extensions
+                .insert("top_shell_thickness".to_owned(), ConfigValue::Float(0.0));
+            config
+                .extensions
+                .insert("bottom_shell_thickness".to_owned(), ConfigValue::Float(0.0));
             let config_id = region_map.intern_config(config);
             region_map.entries.insert(
                 RegionKey {
