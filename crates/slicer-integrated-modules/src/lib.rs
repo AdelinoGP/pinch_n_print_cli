@@ -23,6 +23,8 @@ use hilbert_curve_infill::HilbertCurveInfill;
 use infill_gap_fill::InfillGapFill;
 #[cfg(feature = "infill-linker")]
 use infill_linker::InfillLinker;
+#[cfg(feature = "interlocking-beams")]
+use interlocking_beams::InterlockingBeams;
 #[cfg(feature = "lateral-honeycomb-infill")]
 use lateral_honeycomb_infill::LateralHoneycombInfill;
 #[cfg(feature = "lateral-lattice-infill")]
@@ -316,6 +318,11 @@ manifest_const!(
     SLICE_COMPENSATION_MANIFEST,
     "slice-compensation",
     "../../../modules/core-modules/slice-compensation/slice-compensation.toml"
+);
+manifest_const!(
+    INTERLOCKING_BEAMS_MANIFEST,
+    "interlocking-beams",
+    "../../../modules/core-modules/interlocking-beams/interlocking-beams.toml"
 );
 manifest_const!(
     POLYHOLE_MANIFEST,
@@ -708,6 +715,13 @@ integrated_registry!(
         "com.core.polyhole",
         "integrated://polyhole"
     ),
+    (
+        "interlocking-beams",
+        INTERLOCKING_BEAMS_MANIFEST,
+        InterlockingBeams,
+        "com.core.interlocking-beams",
+        "integrated://interlocking-beams"
+    ),
 );
 
 /// Return the generated prepared pair for every integrated module that declares
@@ -835,7 +849,8 @@ mod classic_perimeters_tests {
     not(feature = "z-anti-aliasing"),
     not(feature = "conical-overhang"),
     not(feature = "slice-compensation"),
-    not(feature = "polyhole")
+    not(feature = "polyhole"),
+    not(feature = "interlocking-beams")
 ))]
 #[test]
 fn integrated_registrations_are_empty_by_default() {
@@ -890,7 +905,8 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "z-anti-aliasing"),
     not(feature = "conical-overhang"),
     not(feature = "slice-compensation"),
-    not(feature = "polyhole")
+    not(feature = "polyhole"),
+    not(feature = "interlocking-beams")
 ))]
 mod hybrid_pilot_tests {
     use super::{integrated_registrations, native_entries};
@@ -996,7 +1012,8 @@ mod hybrid_pilot_tests {
     feature = "z-anti-aliasing",
     feature = "conical-overhang",
     feature = "slice-compensation",
-    feature = "polyhole"
+    feature = "polyhole",
+    feature = "interlocking-beams"
 ))]
 mod full_coverage_tests {
     use super::{integrated_registrations, native_entries};
@@ -1161,8 +1178,8 @@ mod full_coverage_tests {
         // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
         // + Packet 13 (3) + Packet 14 (6) + Packet 74 (1) + Packet 43 (1)
         // + Packet 53 (1) + Packet 49 (1) + Packet 36 (1) + Packet 50 (1)
-        // + Packet 63 (1) = 47.
-        assert_eq!(dependency_features.len(), 47);
+        // + Packet 63 (1) + Packet 52 (1) = 48.
+        assert_eq!(dependency_features.len(), 48);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

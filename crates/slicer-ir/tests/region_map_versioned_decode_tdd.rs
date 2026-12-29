@@ -196,7 +196,7 @@ impl From<LegacyResolvedConfig> for ResolvedConfig {
             enable_prime_tower: legacy.wipe_tower_enabled,
             mmu_segmented_region_max_width: legacy.mmu_segmented_region_max_width,
             mmu_segmented_region_interlocking_depth: legacy.mmu_segmented_region_interlocking_depth,
-            mmu_segmented_region_interlocking_beam: legacy.mmu_segmented_region_interlocking_beam,
+            interlocking_beam: legacy.mmu_segmented_region_interlocking_beam,
             machine_max_acceleration_extruding: legacy.machine_max_acceleration_extruding.map(
                 |value| MachineLimitPair {
                     normal: value,

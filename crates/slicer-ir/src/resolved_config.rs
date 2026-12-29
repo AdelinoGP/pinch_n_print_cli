@@ -415,7 +415,7 @@ impl ResolvedConfig {
             "filament_flush_volumetric_speed".into(),
             ConfigValue::Float(f64::from(self.filament_flush_volumetric_speed)),
         );
-        // mmu_segmented_region_{max_width,interlocking_depth,interlocking_beam} intentionally
+        // mmu_segmented_region_{max_width,interlocking_depth} and interlocking_beam intentionally
         // omitted — P96 AC-8: emitting these keys would change g-code CONFIG_BLOCK bytes for all
         // prints, breaking byte-identicality vs baseline.
         // `enable_pressure_advance` / `pressure_advance` intentionally omitted —
@@ -2424,8 +2424,9 @@ pub struct HostKeyMeta {
     /// Whether this key is excluded from the G-code `CONFIG_BLOCK`.
     ///
     /// Polarity-safe: `false` (the [`HostKeyMeta::NONE`] default) means the key
-    /// is emitted. Marked on the three `mmu_segmented_region_*` rows, whose
-    /// emission would change `CONFIG_BLOCK` bytes for every print (P96 AC-8),
+    /// is emitted. Marked on the two `mmu_segmented_region_*` rows and
+    /// `interlocking_beam`, whose emission would change `CONFIG_BLOCK` bytes
+    /// for every print (P96 AC-8),
     /// and on the fork-only `thumbnail_path` runtime row.
     pub omit_from_config_block: bool,
     /// Key supplying the absolute base for relative (`%`) values.
@@ -6947,9 +6948,9 @@ declare_resolved_config! {
     /// interlocking-beam parity). Default `false` matches single-material behaviour.
     ///
     /// `omit_from_config_block`: see `mmu_segmented_region_max_width`.
-    cli "mmu_segmented_region_interlocking_beam" mmu_segmented_region_interlocking_beam: bool = false => extract_bool @ {
-        display: Some("MMU segmented region interlocking beam"),
-        description: Some("Skip Phase 5 width limiting entirely (interlocking-beam behaviour)."),
+    cli "interlocking_beam" interlocking_beam: bool = false => extract_bool @ {
+        display: Some("Use beam interlocking"),
+        description: Some("Generate interlocking beam structure where different filaments touch (canonical OrcaSlicer `interlocking_beam`, coBool; also skips Phase 5 width limiting)."),
         group: Some("Multimaterial"),
         omit_from_config_block: true,
     };
@@ -7926,14 +7927,14 @@ mod config_map_parity_tests {
         // Representative rows the hand map never listed — one per declaration
         // form and per field type the generated map must now cover.
         for key in [
-            "filament_diameter",                      // cli @filament, f32
-            "printable_area",                         // cli, float-list
-            "fill_authored_coloring",                 // cli, string-list
-            "disable_m73",                            // cli, bool
-            "mmu_segmented_region_interlocking_beam", // cli, annotated bool
-            "gcode_resolution",                       // cli, annotated f32
-            "retract_length",                         // cli, f32
-            "enable_prime_tower",                     // cli, bool
+            "filament_diameter",      // cli @filament, f32
+            "printable_area",         // cli, float-list
+            "fill_authored_coloring", // cli, string-list
+            "disable_m73",            // cli, bool
+            "interlocking_beam",      // cli, annotated bool
+            "gcode_resolution",       // cli, annotated f32
+            "retract_length",         // cli, f32
+            "enable_prime_tower",     // cli, bool
         ] {
             assert!(
                 default_map.contains_key(key),
@@ -7962,7 +7963,7 @@ mod config_map_parity_tests {
             omitted,
             [
                 "belt_z_shift",
-                "mmu_segmented_region_interlocking_beam",
+                "interlocking_beam",
                 "mmu_segmented_region_interlocking_depth",
                 "mmu_segmented_region_max_width",
                 "model_rotation_deg",
@@ -8125,6 +8126,13 @@ mod scope_eligibility_tests {
         // Packet orca-feature-gaps_23: firmware retraction and Z offset.
         "use_firmware_retraction",
         "z_offset",
+        // Packet orca-feature-gaps_24: G-code output modes.
+        "exclude_object",
+        "gcode_label_objects",
+        "gcode_comments",
+        "gcode_skip_config_block",
+        // Packet orca-feature-gaps_37: first-layer speeds and slow-down ramp.
+        "slow_down_layers",
     ];
 
     /// AC-1 tool-capable host keys. `nozzle_diameter` and `extruder_offset`

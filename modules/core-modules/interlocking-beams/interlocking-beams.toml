@@ -1,0 +1,103 @@
+[module]
+id           = "com.core.interlocking-beams"
+version      = "0.1.0"
+display-name = "Interlocking Beams"
+description  = "Generates OrcaSlicer-compatible interlocking beams between adjacent differently-coloured printing regions on PrePass::SlicePostProcess"
+author       = "modular-slicer"
+license      = "MIT"
+priority     = 0
+
+[stage]
+id = "PrePass::SlicePostProcess"
+
+[ir-access]
+reads  = ["SliceIR"]
+writes = ["SliceIR.regions.polygons"]
+
+[claims]
+holds    = []
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+# Host-declared ResolvedConfig key (renamed to canonical interlocking_beam).
+# Deliberately NO `default =`:
+# a module default for a host key raises RegistryWarning::ModuleDefaultForHostKey.
+[config.schema.interlocking_beam]
+type        = "bool"
+display     = "Use beam interlocking"
+description = "Canonical OrcaSlicer `interlocking_beam` (coBool, default false): generate the alternating interlocking beam structure where two differently-assigned material regions touch; also suppresses Phase 5 width limiting at the host driver."
+group       = "Multimaterial"
+
+[config.schema.interlocking_beam_width]
+type        = "float"
+default     = 0.8
+unit        = "mm"
+display     = "Interlocking beam width"
+description = "Canonical OrcaSlicer `interlocking_beam_width` (coFloat, default 0.8 mm): width of each interlocking beam; the XY voxel cell pitch is twice this value."
+group       = "Multimaterial"
+
+[config.schema.interlocking_beam_layer_count]
+type        = "int"
+default     = 2
+display     = "Interlocking beam layers"
+description = "Canonical OrcaSlicer `interlocking_beam_layer_count` (coInt, default 2): number of layers in each beam; the beam orientation alternates 90 degrees every this many layers."
+group       = "Multimaterial"
+
+[config.schema.interlocking_depth]
+type        = "int"
+default     = 2
+display     = "Interlocking depth"
+description = "Canonical OrcaSlicer `interlocking_depth` (coInt, default 2): distance in beam cells from the shared interface to generate interlocking structure."
+group       = "Multimaterial"
+
+[config.schema.interlocking_orientation]
+type        = "float"
+default     = 22.5
+unit        = "deg"
+display     = "Interlocking direction"
+description = "Canonical OrcaSlicer `interlocking_orientation` (coFloat, default 22.5 degrees): rotation of the interlocking beam lattice."
+group       = "Multimaterial"
+
+[config.schema.interlocking_boundary_avoidance]
+type        = "int"
+default     = 2
+display     = "Interlocking boundary avoidance"
+description = "Canonical OrcaSlicer `interlocking_boundary_avoidance` (coInt, default 2): distance in cells from the outer model boundary where interlocking structure is suppressed; zero disables air filtering."
+group       = "Multimaterial"
+
+# Co-declared host-owned wall-width readers for resolve_role_width, with no
+# module defaults so the host defaults stay authoritative.
+[config.schema.line_width]
+type        = "float"
+display     = "Line width"
+description = "Host-declared base line width read through the module ConfigView for resolve_role_width."
+group       = "Multimaterial"
+
+[config.schema.nozzle_diameter]
+type          = "float"
+vector_scope  = "extruder"
+display       = "Nozzle diameter"
+description   = "Host-declared per-extruder nozzle diameter read through the module ConfigView for resolve_role_width."
+group         = "Multimaterial"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+[config.schema.outer_wall_line_width]
+type        = "float_or_percent"
+base_key    = "nozzle_diameter"
+default     = 0
+min         = 0.0
+max         = 2.0
+unit        = "mm"
+display     = "Outer Wall Line Width"
+description = "Outer-wall line width resolved through resolve_role_width for the thin-area expansion and gap closing radius (0 is the auto sentinel falling back to line_width)."
+group       = "Multimaterial"
+
+[hints]
+estimated-ms-per-layer = 10
+layer-parallel-safe    = false

@@ -2182,6 +2182,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "interlocking-beams"
+version = "0.1.0"
+dependencies = [
+ "slicer-config",
+ "slicer-core",
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "toml 0.8.23",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "interpol"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4360,6 +4373,7 @@ dependencies = [
  "hilbert-curve-infill",
  "infill-gap-fill",
  "infill-linker",
+ "interlocking-beams",
  "lateral-honeycomb-infill",
  "lateral-lattice-infill",
  "layer-planner-default",
@@ -4471,6 +4485,7 @@ dependencies = [
  "hilbert-curve-infill",
  "infill-gap-fill",
  "infill-linker",
+ "interlocking-beams",
  "lateral-honeycomb-infill",
  "lateral-lattice-infill",
  "layer-planner-default",

@@ -486,7 +486,7 @@ fn config_block_map_is_registry_driven() {
         "belt_z_shift",
         "mmu_segmented_region_max_width",
         "mmu_segmented_region_interlocking_depth",
-        "mmu_segmented_region_interlocking_beam",
+        "interlocking_beam",
         "thumbnail_path",
     ] {
         assert!(
@@ -519,7 +519,7 @@ fn config_block_map_is_registry_driven() {
             "belt_z_shift",
             "filament_flush_temp_fast",
             "flush_multiplier_fast",
-            "mmu_segmented_region_interlocking_beam",
+            "interlocking_beam",
             "mmu_segmented_region_interlocking_depth",
             "mmu_segmented_region_max_width",
             "model_rotation_deg",

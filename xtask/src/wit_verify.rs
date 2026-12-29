@@ -154,6 +154,20 @@ pub struct StageExpectation {
     pub qualified_export: String,
 }
 
+impl StageExpectation {
+    /// Two stage ids that share one WIT package/interface/world are
+    /// indistinguishable from a component's embedded WIT: the manifest
+    /// `[stage] id` selects between them (`PrePass::SliceTransform` and
+    /// `PrePass::SlicePostProcess` share `slicer:prepass-slice-postprocess`).
+    #[must_use]
+    pub fn wit_equivalent(&self, other: &Self) -> bool {
+        self.wit_package == other.wit_package
+            && self.wit_interface == other.wit_interface
+            && self.qualified_export == other.qualified_export
+            && self.wit_dir == other.wit_dir
+    }
+}
+
 pub fn stage_expectation(stage_id: &str) -> Option<StageExpectation> {
     let spec = slicer_schema::stage_by_id(stage_id)?;
     if spec.wit_package.is_empty() {

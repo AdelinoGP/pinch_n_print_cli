@@ -81,6 +81,7 @@ integrated-z-anti-aliasing = ["slicer-integrated-modules/z-anti-aliasing"]
 integrated-conical-overhang = ["slicer-integrated-modules/conical-overhang"]
 integrated-slice-compensation = ["slicer-integrated-modules/slice-compensation"]
 integrated-polyhole = ["slicer-integrated-modules/polyhole"]
+integrated-interlocking-beams = ["slicer-integrated-modules/interlocking-beams"]
 
 [dependencies]
 ctrlc = "3"

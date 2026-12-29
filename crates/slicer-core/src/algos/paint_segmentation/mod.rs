@@ -1909,7 +1909,7 @@ fn run_phase5_width_limit(
             (
                 slicer_ir::mm_to_units(cfg.mmu_segmented_region_max_width),
                 slicer_ir::mm_to_units(cfg.mmu_segmented_region_interlocking_depth),
-                cfg.mmu_segmented_region_interlocking_beam,
+                cfg.interlocking_beam,
             )
         }
         None => (0, 0, false),
@@ -3149,7 +3149,7 @@ mod driver_v2_tests {
     /// AC-N3: `interlocking_beam = true` with nonzero width/depth → Phase 5 skipped.
     ///
     /// Proves that `run_phase5_width_limit` returns `Ok(false)` and leaves
-    /// `working` unchanged when `mmu_segmented_region_interlocking_beam = true`.
+    /// `working` unchanged when `interlocking_beam = true`.
     #[test]
     #[cfg(feature = "host-algos")]
     fn interlocking_beam_true_skips_phase5_driver() {
@@ -3159,7 +3159,7 @@ mod driver_v2_tests {
         let cfg = slicer_ir::ResolvedConfig {
             mmu_segmented_region_max_width: 2.0,
             mmu_segmented_region_interlocking_depth: 0.5,
-            mmu_segmented_region_interlocking_beam: true,
+            interlocking_beam: true,
             ..slicer_ir::ResolvedConfig::default()
         };
 
