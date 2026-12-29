@@ -699,6 +699,7 @@ impl LayerModule for RectilinearInfill {
                             false,
                             0.0,
                             0,
+                            false,
                         );
                         for path in paths {
                             let _ = output.push_sparse_path(path);
@@ -744,6 +745,7 @@ impl LayerModule for RectilinearInfill {
                         true,
                         solid_layer_height,
                         0,
+                        false,
                     );
                     for path in paths {
                         let _ = output.push_solid_path(path);
@@ -787,6 +789,7 @@ impl LayerModule for RectilinearInfill {
                         true,
                         solid_layer_height,
                         0,
+                        false,
                     );
                     for path in paths {
                         let _ = output.push_solid_path(path);
@@ -840,6 +843,7 @@ impl LayerModule for RectilinearInfill {
                             true,
                             solid_layer_height,
                             0,
+                            false,
                         );
                         for path in paths {
                             let _ = output.push_solid_path(path);
@@ -892,6 +896,7 @@ impl LayerModule for RectilinearInfill {
                             true,
                             solid_layer_height,
                             0,
+                            false,
                         );
                         for path in paths {
                             let _ = output.push_solid_path(path);
@@ -1078,6 +1083,7 @@ impl LayerModule for RectilinearInfill {
                         false,
                         0.0,
                         0,
+                        true,
                     );
                     for path in paths {
                         let _ = output.push_solid_path(path);
@@ -1169,6 +1175,7 @@ fn scan_expolygon(
     adjust_for_solid: bool,
     solid_flow_height_mm: f32,
     x_shift: i64,
+    center_lines: bool,
 ) -> Vec<ExtrusionPath3D> {
     if line_spacing <= 0 {
         return Vec::new();
@@ -1258,7 +1265,17 @@ fn scan_expolygon(
     };
 
     let mut paths = Vec::new();
-    let mut scan_y = rmin_y;
+    // Canonical `FillRectilinear::fill_surface_by_lines` starts its scan grid
+    // at `bbox.min + line_spacing / 2` for full-infill surfaces (bridges set
+    // `params.density = 1.0`, so `params.full_infill()` is true) instead of on
+    // the boundary. Starting at `rmin_y` put the first row exactly on the
+    // polygon boundary, where the infill-linker's overlap clip discarded it
+    // and left the bridge fill one full row short of the inner walls.
+    let mut scan_y = if center_lines {
+        rmin_y + effective_spacing / 2
+    } else {
+        rmin_y
+    };
 
     while scan_y < rmax_y {
         let mut x_intersections: Vec<i64> = Vec::new();

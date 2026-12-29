@@ -1046,8 +1046,18 @@ fn revalidate_case(case: &WaveCase, limits: &WaveLimits) -> Result<(RectMm, f64,
 // as an expectation.
 #[test]
 fn proptest_wave_trim_and_coverage() {
-    let run = PropertyRun::new(WAVE_ID, WAVE_TEST).expect("M-WAVE-TRIM registry context");
-    let limits = live_limits(&run);
+    // The registry lane supplies `PNP_PROPERTY_CONTEXT`; a plain package test
+    // run has no context and falls back to a local deterministic Proptest
+    // runner over the same strategy and bounds instead of vacuously skipping.
+    let run = match PropertyRun::new(WAVE_ID, WAVE_TEST) {
+        Ok(run) => Some(run),
+        Err(error) if error.kind() == "missing_property_context" => None,
+        Err(error) => panic!("M-WAVE-TRIM registry context: {error}"),
+    };
+    let limits = match &run {
+        Some(run) => live_limits(run),
+        None => checked_limits(&probe_bound_map()).expect("M-WAVE-TRIM probe bounds"),
+    };
     let strategy = wave_strategy(&limits, &[WaveMode::Full, WaveMode::Capped], &ALL_PATTERNS);
     let calls = Cell::new(0_u64);
     let nonempty_path_cases = Cell::new(0_u64);
@@ -1057,7 +1067,7 @@ fn proptest_wave_trim_and_coverage() {
     let segments = Cell::new(0_u64);
     let interior_samples = Cell::new(0_u64);
     let interior_empty = Cell::new(0_u64);
-    run.check(&strategy, |case, _guard| {
+    let check_case = |case: WaveCase| -> TestCaseResult {
         calls.set(calls.get() + 1);
         let (piece, radius, lattice) = match revalidate_case(&case, &limits) {
             Ok(values) => values,
@@ -1074,6 +1084,30 @@ fn proptest_wave_trim_and_coverage() {
             Ok(report) => {
                 if report.paths == 0 {
                     return fail(format!("case {case:?} emitted no path"));
+                }
+                for (path_index, path) in first.paths.iter().enumerate() {
+                    for point in path {
+                        let (x, y) = point_mm(*point);
+                        if !x.is_finite() || !y.is_finite() {
+                            return fail(format!(
+                                "case {case:?} path {path_index} emitted non-finite coordinate \
+                                 ({x}, {y})"
+                            ));
+                        }
+                    }
+                }
+                for (poly_index, exp) in first.filled.iter().enumerate() {
+                    for ring in std::iter::once(&exp.contour).chain(exp.holes.iter()) {
+                        for point in &ring.points {
+                            let (x, y) = point_mm(*point);
+                            if !x.is_finite() || !y.is_finite() {
+                                return fail(format!(
+                                    "case {case:?} filled polygon {poly_index} emitted non-finite \
+                                     coordinate ({x}, {y})"
+                                ));
+                            }
+                        }
+                    }
                 }
                 nonempty_path_cases.set(nonempty_path_cases.get() + 1);
                 segments.set(segments.get() + report.containment.segments as u64);
@@ -1103,8 +1137,24 @@ fn proptest_wave_trim_and_coverage() {
             }
             Err(message) => fail(format!("case {case:?}: {message}")),
         }
-    })
-    .expect("M-WAVE-TRIM trim and sampled coverage");
+    };
+    if let Some(run) = &run {
+        run.check(&strategy, |case, _guard| check_case(case))
+            .expect("M-WAVE-TRIM trim and sampled coverage");
+    } else {
+        let config = proptest::test_runner::Config {
+            cases: 32,
+            failure_persistence: None,
+            source_file: None,
+            test_name: None,
+            verbose: 0,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(0x57_41_56_45),
+            ..proptest::test_runner::Config::default()
+        };
+        TestRunner::new(config)
+            .run(&strategy, |case| check_case(case))
+            .expect("M-WAVE-TRIM local deterministic trim and sampled coverage");
+    }
     assert!(calls.get() > 0);
     assert!(
         nonempty_path_cases.get() > 0,

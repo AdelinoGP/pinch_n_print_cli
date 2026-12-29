@@ -526,6 +526,12 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
     let mut unsupported_tallies: Vec<UnsupportedTally> = Vec::new();
 
     let mut current_layer_index: i64 = -1;
+    // Normalized OrcaSlicer artifacts carry BOTH PnP's `;LAYER_CHANGE`/`;Z:`
+    // pair and Orca's `; Z_HEIGHT:`/`; layer num/total_layer_count:` pair for
+    // the same physical layer. Track whether the current layer was opened by
+    // the PnP markers and has not seen any motion yet, so the trailing Orca
+    // layer marker reuses it instead of double-advancing the layer index.
+    let mut layer_opened_by_pnp_marker = false;
     let mut current_role: Option<String> = None;
     let mut mode = ExtrusionMode::Absolute;
     // The toolhead's XY position, per axis, `None` until the G-code actually
@@ -575,9 +581,22 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
             current_layer_index += 1;
             ensure_layer(&mut layers, &mut layer_map, current_layer_index);
             layer_base_z = None;
+            layer_opened_by_pnp_marker = true;
             continue;
         }
         if line.starts_with("; layer num/total_layer_count:") {
+            if layer_opened_by_pnp_marker {
+                // The same physical layer already opened by `;LAYER_CHANGE`
+                // (and its `;Z:` marker): consume the trailing Orca marker
+                // without advancing the layer index again.
+                let li = ensure_layer(&mut layers, &mut layer_map, current_layer_index);
+                if let Some(z) = pending_orca_z.take() {
+                    layers[li].layer_z = Some(z);
+                    layer_base_z = Some(z);
+                }
+                layer_opened_by_pnp_marker = false;
+                continue;
+            }
             current_layer_index += 1;
             let li = ensure_layer(&mut layers, &mut layer_map, current_layer_index);
             if let Some(z) = pending_orca_z.take() {
@@ -842,6 +861,7 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
                 };
 
                 if from.x != to.x || from.y != to.y {
+                    layer_opened_by_pnp_marker = false;
                     min_x = min_x.min(from.x);
                     min_y = min_y.min(from.y);
                     max_x = max_x.max(from.x);
@@ -2371,5 +2391,41 @@ G1 X10 Y10 E1.0
             vec![("Outer wall", 0), ("Inner wall", 1)],
             "Orca feature roles and tool changes must be preserved"
         );
+    }
+
+    /// Normalized OrcaSlicer references carry both PnP's
+    /// `;LAYER_CHANGE`/`;Z:` and Orca's `; layer num/total_layer_count:` for
+    /// one physical layer; the second marker must not advance the layer
+    /// index a second time.
+    #[test]
+    fn normalized_orca_dual_layer_markers_advance_once() {
+        let gcode = "\
+;LAYER_CHANGE
+;Z:0.2
+; layer num/total_layer_count: 1/2
+;TYPE:Outer wall
+G1 X100 Y100 F3000
+G1 X110 Y100 E1.0
+;LAYER_CHANGE
+;Z:0.4
+; layer num/total_layer_count: 2/2
+;TYPE:Outer wall
+G1 X100 Y100 F3000
+G1 X110 Y100 E1.0
+";
+        let parsed = parse_gcode(gcode);
+        assert_eq!(parsed.layers.len(), 2);
+        assert_eq!(
+            parsed
+                .layers
+                .iter()
+                .map(|layer| (layer.layer_index, layer.layer_z))
+                .collect::<Vec<_>>(),
+            vec![(0, Some(0.2)), (1, Some(0.4))]
+        );
+        assert!(parsed
+            .layers
+            .iter()
+            .all(|layer| layer.segments.iter().any(|segment| segment.is_extrusion)));
     }
 }

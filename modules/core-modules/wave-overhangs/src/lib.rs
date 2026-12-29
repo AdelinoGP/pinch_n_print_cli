@@ -553,8 +553,14 @@ impl LayerModule for WaveOverhangs {
             };
 
             // ---- Conventional bridge fill parameters (fallback). ------------
+            // A zero `bridge_line_width` is the unset sentinel, not a request
+            // for a zero-width (non-extruding) bead: canonical bridge fill
+            // falls back to a positive line width (`100%` of nozzle by
+            // default). With `line_width: 0.0` the internal-bridge fallback
+            // emitted paths whose every point carried width 0 and therefore
+            // produced G1 moves with no E extrusion at all.
             let width_ctx = RoleWidthContext {
-                line_width: 0.0,
+                line_width: self.nozzle_diameter,
                 nozzle_diameter: self.nozzle_diameter,
                 bridge_line_width: self.bridge_line_width,
                 initial_layer_line_width: 0.0,

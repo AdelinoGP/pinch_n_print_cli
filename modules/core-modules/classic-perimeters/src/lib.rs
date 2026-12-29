@@ -1459,12 +1459,18 @@ impl ClassicPerimeters {
             }
         }
 
-        // Only the inner/infill pass owns the infill region. Inset the innermost
-        // wall by Flow spacing (not raw line width) per canonical process_classic.
-        // Keep this final-boundary path spacing-derived.
+        // Only the inner/infill pass owns the infill region. Canonical
+        // `process_classic` insets the innermost wall *centerline* by half the
+        // perimeter flow spacing and then subtracts the wall-overlap (so the
+        // fill boundary lands inside the wall band by the overlap, not short
+        // of it): `inset = perimeter_spacing / 2 - overlap`. Using the full
+        // spacing here pushed every fill boundary half a bead inside the inner
+        // wall surface, leaving a visible air gap — most obvious on bridge
+        // fill, which has no sparse infill to mask it.
         if emit_inner && !current_polygons.is_empty() {
             let infill_inset = (line_width_to_spacing(inner_wall_line_width, layer_height)
                 .unwrap_or(inner_wall_line_width)
+                * 0.5
                 - infill_wall_overlap)
                 .max(0.0);
             // OrcaSlicer `resolution` (site 3): canonical simplifies the
