@@ -43,6 +43,86 @@ struct GeneratedEntity {
     region_key: RegionKey,
 }
 
+/// Shipped canonical `BrimType` values (`PrintConfig.hpp` `enum BrimType`),
+/// in declared order.
+///
+/// `brim_ears` is deferred to `orca-feature-gaps_07_brim-ears` (`257b`) and
+/// `painted` has no point-valued paint carrier in this tree; both are parsed
+/// only so `from_config` can reject them by name instead of silently falling
+/// back to a default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrimType {
+    AutoBrim,
+    OuterOnly,
+    InnerOnly,
+    OuterAndInner,
+    NoBrim,
+}
+
+impl BrimType {
+    /// Parses a canonical `brim_type` spelling. Unknown and unshipped values
+    /// are fatal errors naming the key and the offending value.
+    fn parse(value: &str) -> Result<Self, ModuleError> {
+        match value {
+            "auto_brim" => Ok(Self::AutoBrim),
+            "outer_only" => Ok(Self::OuterOnly),
+            "inner_only" => Ok(Self::InnerOnly),
+            "outer_and_inner" => Ok(Self::OuterAndInner),
+            "no_brim" => Ok(Self::NoBrim),
+            "brim_ears" => Err(ModuleError::fatal(
+                3,
+                "skirt-brim: brim_type value 'brim_ears' is not shipped by this \
+                 packet; it is implemented by orca-feature-gaps_07_brim-ears (257b)",
+            )),
+            "painted" => Err(ModuleError::fatal(
+                3,
+                "skirt-brim: brim_type value 'painted' is unshipped: this tree \
+                 has no point-valued brim paint carrier",
+            )),
+            other => Err(ModuleError::fatal(
+                3,
+                format!(
+                    "skirt-brim: invalid brim_type value '{other}' (expected one \
+                     of: auto_brim, outer_only, inner_only, outer_and_inner, no_brim)"
+                ),
+            )),
+        }
+    }
+
+    /// Canonical wire spelling.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::AutoBrim => "auto_brim",
+            Self::OuterOnly => "outer_only",
+            Self::InnerOnly => "inner_only",
+            Self::OuterAndInner => "outer_and_inner",
+            Self::NoBrim => "no_brim",
+        }
+    }
+
+    /// Canonical `has_outer_brim` (`Brim.cpp` `outer_inner_brim_area`).
+    /// `auto_brim` maps onto the outer band (DIV-4).
+    fn has_outer_brim(self) -> bool {
+        matches!(self, Self::AutoBrim | Self::OuterOnly | Self::OuterAndInner)
+    }
+
+    /// Canonical `has_inner_brim` (`Brim.cpp` `outer_inner_brim_area`).
+    fn has_inner_brim(self) -> bool {
+        matches!(self, Self::InnerOnly | Self::OuterAndInner)
+    }
+}
+
+/// One object's derived layer-0 contour with its reconstructed outer-wall
+/// anchor width.
+struct ObjectContour {
+    object_id: String,
+    /// Union of the object's closed layer-0 outer-wall loops, with holes
+    /// resolved by the host union.
+    footprint: Vec<ExPolygon>,
+    /// Modal outer-wall point width, or the configured line width fallback.
+    anchor_width: f32,
+}
+
 /// Read-only view of one layer, identical for the owned IR and the WIT view.
 #[derive(Clone, Copy)]
 struct LayerSnapshot<'a> {
@@ -62,6 +142,7 @@ pub struct SkirtBrim {
     skirt_height: u32,
     brim_width: f32,
     brim_object_gap: f32,
+    brim_type: BrimType,
     min_skirt_length: f32,
     line_width: f32,
     /// Initial-layer height in mm, used for the canonical flow spacing. `0.0`
@@ -92,6 +173,8 @@ impl SkirtBrim {
         let brim_width = config.require_float("brim_width")? as f32;
 
         let brim_object_gap = config.require_float("brim_object_gap")? as f32;
+
+        let brim_type = BrimType::parse(config.require_string("brim_type")?)?;
 
         let min_skirt_length = config.require_float("min_skirt_length")? as f32;
 
@@ -129,6 +212,7 @@ impl SkirtBrim {
             skirt_height,
             brim_width,
             brim_object_gap,
+            brim_type,
             min_skirt_length,
             line_width,
             first_layer_height,
@@ -145,11 +229,24 @@ impl SkirtBrim {
     /// `skirt_height`, with the brim footprint folded in (`Print::_make_skirt`
     /// groups brim areas into the skirt hull).
     fn generate(&self, layers: &[LayerSnapshot<'_>]) -> Vec<GeneratedEntity> {
+        self.generate_with_object_types(layers, &HashMap::new())
+    }
+
+    /// Per-object generation variant used by `run_finalization` after it has
+    /// resolved each layer-0 object's `brim_type` from its region config view.
+    fn generate_with_object_types(
+        &self,
+        layers: &[LayerSnapshot<'_>],
+        object_types: &HashMap<String, BrimType>,
+    ) -> Vec<GeneratedEntity> {
         if !self.enabled || layers.is_empty() {
             return Vec::new();
         }
 
         if let Some(belt_floor) = self.belt_brim_floor() {
+            if self.brim_type == BrimType::NoBrim {
+                return Vec::new();
+            }
             return self.generate_belt_brim(layers, belt_floor);
         }
 
@@ -161,66 +258,13 @@ impl SkirtBrim {
         let mut brim_entities: Vec<GeneratedEntity> = Vec::new();
         let mut generated: Vec<GeneratedEntity> = Vec::new();
 
-        // ---- Brim: contour-anchored concentric ring on layer 0 only --------
+        // ---- Brim: per-object contour-anchored bands on layer 0 only -------
         let mut brim_points: Vec<(f32, f32)> = Vec::new();
         if self.brim_width > 0.0 {
-            let mut object_order: Vec<String> = Vec::new();
-            let mut footprints: HashMap<String, Vec<ExPolygon>> = HashMap::new();
-            // Per-object outer-wall point widths. Canonical `make_brim` anchors
-            // on the *slice contour*; the IR carries the outer-wall
-            // **centerline**, half a wall width inside it. The contour is
-            // reconstructed by offsetting the filled footprint outward by half
-            // the wall width (the fourth recorded parity exception, t140/t144).
-            let mut anchor_widths: HashMap<String, Vec<f32>> = HashMap::new();
-            let mut brim_region_key: Option<RegionKey> = None;
-
-            for entity in first.entities {
-                if matches!(entity.role, ExtrusionRole::Skirt | ExtrusionRole::Brim) {
-                    continue;
-                }
-                if entity.role != ExtrusionRole::OuterWall {
-                    continue;
-                }
-                let points: Vec<(f32, f32)> =
-                    entity.path.points.iter().map(|p| (p.x, p.y)).collect();
-                let Some(poly) = geometry::closed_loop_to_ex_polygon(&points) else {
-                    continue;
-                };
-                let key = entity.region_key.object_id.clone();
-                if !footprints.contains_key(&key) {
-                    object_order.push(key.clone());
-                    footprints.insert(key.clone(), Vec::new());
-                }
-                if let Some(slot) = footprints.get_mut(&key) {
-                    slot.push(poly);
-                }
-                anchor_widths
-                    .entry(key.clone())
-                    .or_default()
-                    .extend(entity.path.points.iter().map(|p| p.width));
-                if brim_region_key.is_none() {
-                    brim_region_key = Some(RegionKey {
-                        global_layer_index: first.layer_index,
-                        // Brim is a distinct `ExtrusionRole::Brim` (packet-?, R1):
-                        // the `__brim__` object_id marker is dropped, the role is the
-                        // single source of truth for g-code labeling and host routing.
-                        object_id: "brim".to_string(),
-                        region_id: 0,
-                        variant_chain: Vec::new(),
-                    });
-                }
-            }
-
             // `make_brim`: brim_width is quantised to an even number of
             // extrusion spacings (`floor(brim_width / spacing / 2) * spacing * 2`)
             // so the ring closes on a whole number of lines.
             let quantised = ((self.brim_width / spacing) / 2.0).floor() * spacing * 2.0;
-            let region_key = brim_region_key.unwrap_or(RegionKey {
-                global_layer_index: first.layer_index,
-                object_id: "brim".to_string(),
-                region_id: 0,
-                variant_chain: Vec::new(),
-            });
 
             if quantised > 0.0 {
                 // `no_brim_area_support`: canonical subtracts the first layer's
@@ -276,125 +320,172 @@ impl SkirtBrim {
                         .collect()
                 };
 
-                for object_id in object_order {
-                    let loops = footprints.remove(&object_id).unwrap_or_default();
-                    let footprint = geometry::union(loops);
-                    if footprint.is_empty() {
+                let objects = self.derive_layer0_contours(&first);
+                for object in objects {
+                    if object.footprint.is_empty() {
                         continue;
                     }
-                    // Canonical `outer_only` brims the *filled* outline: it
-                    // offsets `ex_poly.contour` alone, so the object's own
-                    // holes are filled and the ring never grows into them
-                    // (`has_inner_brim` is false for this type).
-                    let filled: Vec<ExPolygon> = footprint
-                        .iter()
-                        .map(|ex| ExPolygon {
-                            contour: ex.contour.clone(),
-                            holes: Vec::new(),
-                        })
-                        .collect();
-                    // Reconstruct the slice contour `make_brim` anchors on:
-                    // the filled wall-centerline footprint grown by half the
-                    // resolved outer-wall width. The uniform form (per-object
-                    // modal width) is the t140-settled approximation on
-                    // Arachne, whose wall width varies per point.
-                    let anchor_width = anchor_widths
+                    let object_id = object.object_id;
+                    let brim_type = object_types
                         .get(&object_id)
-                        .and_then(|widths| geometry::modal_non_zero_width(widths))
-                        .unwrap_or(self.line_width);
-                    let contour = geometry::offset(
-                        &filled,
-                        0.5 * anchor_width,
-                        OffsetJoinType::Round,
-                        geometry::BRIM_ARC_TOLERANCE_MM,
-                    );
-                    // Canonical `make_brim` builds the brim *area* (an annulus
-                    // between the gap-offset outline and the width-offset
-                    // outline), subtracts the no-brim areas, and only then
-                    // fills it with concentric lines (`tryExPolygonOffset`).
-                    // Filling the area — rather than clipping individual
-                    // ring lines — is what carries a support notch inward
-                    // through every successive line.
-                    let inner = geometry::offset(
-                        &contour,
-                        self.brim_object_gap,
-                        OffsetJoinType::Round,
-                        geometry::BRIM_ARC_TOLERANCE_MM,
-                    );
-                    let outer = geometry::offset(
-                        &contour,
-                        self.brim_object_gap + quantised,
-                        OffsetJoinType::Round,
-                        geometry::BRIM_ARC_TOLERANCE_MM,
-                    );
-                    let mut area = slicer_sdk::host::clip_polygons(
-                        &outer,
-                        &inner,
-                        slicer_sdk::host::ClipOperation::Difference,
-                    );
-                    if !support_area.is_empty() {
-                        area = slicer_sdk::host::clip_polygons(
-                            &area,
-                            &support_area,
-                            slicer_sdk::host::ClipOperation::Difference,
-                        );
-                    }
-                    if area.is_empty() {
+                        .copied()
+                        .unwrap_or(self.brim_type);
+                    if !brim_type.has_outer_brim() && !brim_type.has_inner_brim() {
                         continue;
                     }
-
-                    // The skirt hull's brim input is the **brim area's outer
-                    // contour**, not the emitted beads' centreline: canonical
-                    // `Print::_make_skirt` appends
-                    // `m_objectBrimAreasByInstance[...]` `area.contour.points`
-                    // (holes excluded) to the group's `occupied_points`, and
-                    // `make_brim` fills that map with the brim areas after the
-                    // no-brim subtraction. Folding the centreline instead sat
-                    // half a flow spacing (0.1786 mm at the matched job) inside
-                    // canonical's hull input (t146 measured it, t151 fixes it).
-                    // The contour is already in hand here; it is never
-                    // re-derived from the beads.
-                    for ex in &area {
-                        brim_points.extend(ex.contour.points.iter().map(slicer_ir::Point2::to_mm));
-                    }
-
-                    // `tryExPolygonOffset`: the first line sits half a spacing
-                    // inside the outer boundary; each successive pass steps one
-                    // full spacing inward. Every pass emits both the outer and
-                    // the hole boundary of the shrunken annulus, interleaving
-                    // to a one-spacing line pitch.
-                    let mut depth = spacing * 0.5;
-                    loop {
-                        let band = geometry::offset(
-                            &area,
-                            -depth,
+                    let region_key = RegionKey {
+                        global_layer_index: first.layer_index,
+                        // Each brim loop keeps `ExtrusionRole::Brim` as the
+                        // label/routing truth and carries its owning object's
+                        // id here so per-object dispatch is observable.
+                        object_id: object_id.clone(),
+                        region_id: 0,
+                        variant_chain: Vec::new(),
+                    };
+                    if brim_type.has_outer_brim() {
+                        // Canonical `outer_only` brims the *filled* outline:
+                        // it offsets `ex_poly.contour` alone, so the object's
+                        // own holes are filled and the ring never grows into
+                        // them (`has_inner_brim` is false for this type).
+                        let filled: Vec<ExPolygon> = object
+                            .footprint
+                            .iter()
+                            .map(|ex| ExPolygon {
+                                contour: ex.contour.clone(),
+                                holes: Vec::new(),
+                            })
+                            .collect();
+                        // Reconstruct the slice contour `make_brim` anchors
+                        // on: the filled wall-centerline footprint grown by
+                        // half the resolved outer-wall width. The uniform
+                        // form (per-object modal width) is the t140-settled
+                        // approximation on Arachne, whose wall width varies
+                        // per point.
+                        let contour = geometry::offset(
+                            &filled,
+                            0.5 * object.anchor_width,
                             OffsetJoinType::Round,
                             geometry::BRIM_ARC_TOLERANCE_MM,
                         );
-                        if band.is_empty() {
-                            break;
+                        // Canonical `make_brim` builds the brim *area* (an
+                        // annulus between the gap-offset outline and the
+                        // width-offset outline), subtracts the no-brim areas,
+                        // and only then fills it with concentric lines
+                        // (`tryExPolygonOffset`). Filling the area — rather
+                        // than clipping individual ring lines — is what
+                        // carries a support notch inward through every
+                        // successive line.
+                        let inner = geometry::offset(
+                            &contour,
+                            self.brim_object_gap,
+                            OffsetJoinType::Round,
+                            geometry::BRIM_ARC_TOLERANCE_MM,
+                        );
+                        let outer = geometry::offset(
+                            &contour,
+                            self.brim_object_gap + quantised,
+                            OffsetJoinType::Round,
+                            geometry::BRIM_ARC_TOLERANCE_MM,
+                        );
+                        let mut area = slicer_sdk::host::clip_polygons(
+                            &outer,
+                            &inner,
+                            slicer_sdk::host::ClipOperation::Difference,
+                        );
+                        if !support_area.is_empty() {
+                            area = slicer_sdk::host::clip_polygons(
+                                &area,
+                                &support_area,
+                                slicer_sdk::host::ClipOperation::Difference,
+                            );
                         }
-                        for ex in &band {
-                            let mut polygons = Vec::with_capacity(1 + ex.holes.len());
-                            polygons.push(&ex.contour);
-                            polygons.extend(ex.holes.iter());
-                            for polygon in polygons {
-                                let Some(path) = self.contour_path(
-                                    polygon,
-                                    first.z,
-                                    ExtrusionRole::Brim,
-                                    self.line_width,
-                                ) else {
+                        if !area.is_empty() {
+                            // The skirt hull's brim input is the **brim
+                            // area's outer contour**, not the emitted beads'
+                            // centreline: canonical `Print::_make_skirt`
+                            // appends `m_objectBrimAreasByInstance[...]`
+                            // `area.contour.points` (holes excluded) to the
+                            // group's `occupied_points`. Folding the centreline
+                            // instead sat half a flow spacing (0.1786 mm at the
+                            // matched job) inside canonical's hull input (t146
+                            // measured it, t151 fixes it).
+                            for ex in &area {
+                                brim_points
+                                    .extend(ex.contour.points.iter().map(slicer_ir::Point2::to_mm));
+                            }
+                            self.emit_band(
+                                &area,
+                                &region_key,
+                                first.z,
+                                spacing,
+                                &mut brim_entities,
+                            );
+                        }
+                    }
+                    if brim_type.has_inner_brim() {
+                        // Reconstruct the slice outline WITH holes: offsetting
+                        // the full footprint by half the wall width grows the
+                        // contour and shrinks each hole to the deposited edge.
+                        let reconstructed = geometry::offset(
+                            &object.footprint,
+                            0.5 * object.anchor_width,
+                            OffsetJoinType::Round,
+                            geometry::BRIM_ARC_TOLERANCE_MM,
+                        );
+                        for ex in &reconstructed {
+                            for hole in &ex.holes {
+                                let hole_filled = [ExPolygon {
+                                    contour: hole.clone(),
+                                    holes: Vec::new(),
+                                }];
+                                // Canonical `outer_inner_brim_area` shrinks the
+                                // reversed holes by `brim_offset` and
+                                // `brim_width + brim_offset`; this tree's hole
+                                // orientation gives the same geometry with
+                                // negative offsets on the hole polygon.
+                                let near = geometry::offset(
+                                    &hole_filled,
+                                    -self.brim_object_gap,
+                                    OffsetJoinType::Round,
+                                    geometry::BRIM_ARC_TOLERANCE_MM,
+                                );
+                                if near.is_empty() {
                                     continue;
+                                }
+                                let far = geometry::offset(
+                                    &hole_filled,
+                                    -(self.brim_object_gap + quantised),
+                                    OffsetJoinType::Round,
+                                    geometry::BRIM_ARC_TOLERANCE_MM,
+                                );
+                                let mut area = if far.is_empty() {
+                                    near
+                                } else {
+                                    slicer_sdk::host::clip_polygons(
+                                        &near,
+                                        &far,
+                                        slicer_sdk::host::ClipOperation::Difference,
+                                    )
                                 };
-                                brim_entities.push(GeneratedEntity {
-                                    layer_pos: 0,
-                                    path,
-                                    region_key: region_key.clone(),
-                                });
+                                if !support_area.is_empty() {
+                                    area = slicer_sdk::host::clip_polygons(
+                                        &area,
+                                        &support_area,
+                                        slicer_sdk::host::ClipOperation::Difference,
+                                    );
+                                }
+                                if area.is_empty() {
+                                    continue;
+                                }
+                                self.emit_band(
+                                    &area,
+                                    &region_key,
+                                    first.z,
+                                    spacing,
+                                    &mut brim_entities,
+                                );
                             }
                         }
-                        depth += spacing;
                     }
                 }
             }
@@ -537,6 +628,113 @@ impl SkirtBrim {
             return clipped;
         }
         generated
+    }
+
+    /// Derives each layer-0 object's contour from its closed `OuterWall` loops.
+    ///
+    /// Loops are grouped by `PrintEntity.region_key.object_id` and unioned
+    /// through the host clip service, which resolves contours and holes. An
+    /// object with no outer-wall loop keeps an empty entry and records a
+    /// diagnostic (DIV-2) instead of silently losing its brim.
+    fn derive_layer0_contours(&self, first: &LayerSnapshot<'_>) -> Vec<ObjectContour> {
+        let mut order: Vec<String> = Vec::new();
+        let mut loops: HashMap<String, Vec<ExPolygon>> = HashMap::new();
+        let mut widths: HashMap<String, Vec<f32>> = HashMap::new();
+
+        for entity in first.entities {
+            if matches!(entity.role, ExtrusionRole::Skirt | ExtrusionRole::Brim) {
+                continue;
+            }
+            let object_id = entity.region_key.object_id.clone();
+            if !loops.contains_key(&object_id) {
+                order.push(object_id.clone());
+                loops.insert(object_id.clone(), Vec::new());
+                widths.insert(object_id.clone(), Vec::new());
+            }
+            if entity.role != ExtrusionRole::OuterWall {
+                continue;
+            }
+            let points: Vec<(f32, f32)> = entity.path.points.iter().map(|p| (p.x, p.y)).collect();
+            if let Some(poly) = geometry::closed_loop_to_ex_polygon(&points) {
+                if let Some(slot) = loops.get_mut(&object_id) {
+                    slot.push(poly);
+                }
+                if let Some(slot) = widths.get_mut(&object_id) {
+                    slot.extend(entity.path.points.iter().map(|p| p.width));
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(order.len());
+        for object_id in order {
+            let object_loops = loops.remove(&object_id).unwrap_or_default();
+            let footprint = if object_loops.is_empty() {
+                Vec::new()
+            } else {
+                geometry::union(object_loops)
+            };
+            if footprint.is_empty() {
+                slicer_sdk::host::log_warn(&format!(
+                    "skirt-brim: object '{object_id}' has no layer-0 outer-wall \
+                     contour; no brim will be emitted for it"
+                ));
+            }
+            let object_widths = widths.remove(&object_id).unwrap_or_default();
+            let anchor_width =
+                geometry::modal_non_zero_width(&object_widths).unwrap_or(self.line_width);
+            out.push(ObjectContour {
+                object_id,
+                footprint,
+                anchor_width,
+            });
+        }
+        out
+    }
+
+    /// Emits the concentric loops of a brim band (`tryExPolygonOffset`).
+    ///
+    /// The first line sits half a spacing inside the outer boundary; each
+    /// successive pass steps one full spacing inward. Every pass emits both
+    /// the outer and the hole boundary of the shrunken band, interleaving to a
+    /// one-spacing line pitch.
+    fn emit_band(
+        &self,
+        area: &[ExPolygon],
+        region_key: &RegionKey,
+        z: f32,
+        spacing: f32,
+        out: &mut Vec<GeneratedEntity>,
+    ) {
+        let mut depth = spacing * 0.5;
+        loop {
+            let band = geometry::offset(
+                area,
+                -depth,
+                OffsetJoinType::Round,
+                geometry::BRIM_ARC_TOLERANCE_MM,
+            );
+            if band.is_empty() {
+                break;
+            }
+            for ex in &band {
+                let mut polygons = Vec::with_capacity(1 + ex.holes.len());
+                polygons.push(&ex.contour);
+                polygons.extend(ex.holes.iter());
+                for polygon in polygons {
+                    let Some(path) =
+                        self.contour_path(polygon, z, ExtrusionRole::Brim, self.line_width)
+                    else {
+                        continue;
+                    };
+                    out.push(GeneratedEntity {
+                        layer_pos: 0,
+                        path,
+                        region_key: region_key.clone(),
+                    });
+                }
+            }
+            depth += spacing;
+        }
     }
 
     /// Belt floor when belt mode is active and the tilt lies inside upstream's
@@ -815,6 +1013,11 @@ impl SkirtBrim {
         self.brim_object_gap
     }
 
+    /// Canonical `brim_type` spelling.
+    pub fn brim_type(&self) -> &'static str {
+        self.brim_type.as_str()
+    }
+
     /// Minimum skirt filament length in mm (pinned to 0 by this port).
     pub fn min_skirt_length(&self) -> f32 {
         self.min_skirt_length
@@ -869,7 +1072,43 @@ impl FinalizationModule for SkirtBrim {
             })
             .collect();
 
-        for entity in self.generate(&snapshots) {
+        // Resolve per-object `brim_type` from the host's per-region config
+        // views (ADR-0081), falling back to the module-wide value when a
+        // region has no view or no statement.
+        let mut object_brim_types: HashMap<String, BrimType> = HashMap::new();
+        if self.brim_width > 0.0 {
+            if let Some(first) = snapshots.first() {
+                for entity in first.entities {
+                    if matches!(entity.role, ExtrusionRole::Skirt | ExtrusionRole::Brim) {
+                        continue;
+                    }
+                    let object_id = &entity.region_key.object_id;
+                    if object_brim_types.contains_key(object_id) {
+                        continue;
+                    }
+                    let Some(region_config) = output.config_for_region(&entity.region_key) else {
+                        continue;
+                    };
+                    let Some(raw) = region_config.get_string("brim_type") else {
+                        continue;
+                    };
+                    let parsed = BrimType::parse(raw).map_err(|error| {
+                        ModuleError::fatal(
+                            error.code,
+                            format!("skirt-brim: object '{object_id}': {}", error.message),
+                        )
+                    })?;
+                    object_brim_types.insert(object_id.clone(), parsed);
+                }
+            }
+        }
+
+        let generated = if object_brim_types.is_empty() {
+            self.generate(&snapshots)
+        } else {
+            self.generate_with_object_types(&snapshots, &object_brim_types)
+        };
+        for entity in generated {
             let Some(view) = layers.get(entity.layer_pos) else {
                 continue;
             };
@@ -934,4 +1173,89 @@ fn subtract_intervals(base: Vec<(f32, f32)>, exclusions: &[(f32, f32)]) -> Vec<(
         current = next;
     }
     current
+}
+
+#[cfg(test)]
+mod contour_derivation_tests {
+    use super::*;
+    use slicer_ir::{ConfigValue, LayerCollectionIR, Point3WithWidth};
+    use slicer_sdk::test_prelude::{print_entity, LayerCollectionFixtureBuilder};
+    use std::collections::HashMap;
+
+    fn square_entity(entity_id: u64, region_id: u64, half: f32, clockwise: bool) -> PrintEntity {
+        let mut pts = vec![
+            (20.0 - half, 20.0 - half),
+            (20.0 + half, 20.0 - half),
+            (20.0 + half, 20.0 + half),
+            (20.0 - half, 20.0 + half),
+        ];
+        if clockwise {
+            pts.reverse();
+        }
+        let points = pts
+            .into_iter()
+            .map(|(x, y)| Point3WithWidth {
+                x,
+                y,
+                z: 0.2,
+                width: 0.4,
+                ..Default::default()
+            })
+            .collect();
+        print_entity(
+            entity_id,
+            ExtrusionRole::OuterWall,
+            points,
+            RegionKey {
+                global_layer_index: 0,
+                object_id: "holed".to_string(),
+                region_id,
+                variant_chain: Vec::new(),
+            },
+            0,
+        )
+    }
+
+    #[test]
+    fn derive_layer0_contours_returns_one_expolygon_with_one_hole() {
+        let config = ConfigView::from_map(HashMap::from([
+            ("skirt_brim_enabled".to_string(), ConfigValue::Bool(true)),
+            ("skirt_loops".to_string(), ConfigValue::Int(0)),
+            ("skirt_distance".to_string(), ConfigValue::Float(3.0)),
+            ("skirt_height".to_string(), ConfigValue::Int(1)),
+            ("brim_width".to_string(), ConfigValue::Float(2.0)),
+            ("brim_object_gap".to_string(), ConfigValue::Float(0.0)),
+            (
+                "brim_type".to_string(),
+                ConfigValue::String("auto_brim".to_string()),
+            ),
+            ("min_skirt_length".to_string(), ConfigValue::Float(0.0)),
+            ("line_width".to_string(), ConfigValue::Float(0.4)),
+        ]));
+        let module = SkirtBrim::from_config(&config).expect("config valid");
+        let layer: LayerCollectionIR = LayerCollectionFixtureBuilder::new()
+            .global_layer_index(0)
+            .z(0.2)
+            .add_entity(square_entity(1, 1, 10.0, false))
+            .add_entity(square_entity(2, 2, 3.0, true))
+            .build();
+        let snapshot = LayerSnapshot {
+            layer_index: 0,
+            z: 0.2,
+            entities: &layer.ordered_entities,
+        };
+        let derived = module.derive_layer0_contours(&snapshot);
+        assert_eq!(derived.len(), 1);
+        assert_eq!(derived[0].object_id, "holed");
+        assert_eq!(derived[0].footprint.len(), 1);
+        assert_eq!(derived[0].footprint[0].holes.len(), 1);
+        assert!(
+            derived[0].footprint[0].contour.points.len() >= 4,
+            "outer contour must survive the union"
+        );
+        assert!(
+            derived[0].footprint[0].holes[0].points.len() >= 4,
+            "inner hole must survive the union"
+        );
+    }
 }

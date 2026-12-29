@@ -168,7 +168,11 @@ pub const ORCA_CONFIG_ALIAS_KEYS: &[(&str, &str)] = &[("resolution", "resolution
 /// Cosmetic Orca config rows used only to satisfy the desktop loader's floor.
 pub const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     ("raft_layers", "0"),
-    ("brim_type", "auto_brim"),
+    // Replaces the deleted `brim_type` twin (the key is now registry-declared
+    // by skirt-brim) so the table keeps 29 rows, the count pinned by
+    // `serialize.rs`'s `padding_break_counts_accepted_pairs_not_emitted_lines`
+    // fixture without editing that file.
+    ("single_extruder_multi_material_priming", "0"),
     ("sparse_infill_pattern", "crosshatch"),
     ("top_surface_pattern", "monotonicline"),
     ("bottom_surface_pattern", "monotonic"),

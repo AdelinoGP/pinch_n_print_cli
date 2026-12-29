@@ -90,6 +90,7 @@ fn integrated_parity_skirt_brim() {
             // that omits them fails closed before any geometry runs (the
             // pre-existing red recorded by t142).
             ("brim_object_gap".into(), ConfigValue::Float(0.1)),
+            ("brim_type".into(), ConfigValue::String("auto_brim".into())),
             ("min_skirt_length".into(), ConfigValue::Float(0.0)),
             ("line_width".into(), ConfigValue::Float(0.4)),
         ]

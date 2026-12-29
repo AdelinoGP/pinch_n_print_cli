@@ -1934,3 +1934,199 @@ fn p93_zaa_bounds() {
         Some(&ConfigValue::Float(0.05))
     );
 }
+
+/// AC-N2 (packet `orca-feature-gaps_06`): `brim_object_gap` bounds
+/// (`[0, 2]`, canonical default `0.0`) and `brim_type` enum domain / default
+/// (`auto_brim`) on the real `skirt-brim` manifest, plus object-scoped
+/// overrides and tool/extruder denials.
+#[test]
+fn p06_brim_type_and_gap_bounds() {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/skirt-brim/skirt-brim.toml");
+    let wasm = manifest.with_extension("wasm");
+    let module = load_module_from_paths(&manifest, &wasm)
+        .unwrap_or_else(|error| panic!("real skirt-brim manifest must load: {error:?}"));
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
+    let expansion = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    };
+    let resolve = |source: &HashMap<String, ConfigValue>,
+                   target: &ResolutionTarget|
+     -> Result<ResolvedConfig, ResolutionError> {
+        let scoped = ingest_resolution_config(source, &bounds)?;
+        resolve_scope_stack(bounds.registry(), &scoped, target, &expansion)
+    };
+
+    // Registry-seeded canonical defaults.
+    let defaults = resolve(&HashMap::new(), &ResolutionTarget::default())
+        .expect("skirt-brim defaults must resolve");
+    assert_eq!(
+        defaults.extensions.get("brim_type"),
+        Some(&ConfigValue::String("auto_brim".to_string())),
+        "brim_type canonical default is auto_brim"
+    );
+    assert_eq!(
+        defaults.extensions.get("brim_object_gap"),
+        Some(&ConfigValue::Float(0.0)),
+        "brim_object_gap canonical default is 0.0"
+    );
+
+    // AC-N2: 3.0 is above the canonical max 2 and must reject naming the key.
+    let over_max = HashMap::from([("brim_object_gap".to_string(), ConfigValue::Float(3.0))]);
+    let error = resolve(&over_max, &ResolutionTarget::default())
+        .expect_err("brim_object_gap = 3.0 must reject");
+    match error {
+        ResolutionError::Application(ConfigResolutionError::OutOfRange { key, value, .. }) => {
+            assert_eq!(key, "brim_object_gap");
+            assert_eq!(value, 3.0);
+        }
+        other => panic!("expected OutOfRange naming brim_object_gap, got {other:?}"),
+    }
+    let below_min = HashMap::from([("brim_object_gap".to_string(), ConfigValue::Float(-0.1))]);
+    let error = resolve(&below_min, &ResolutionTarget::default())
+        .expect_err("brim_object_gap = -0.1 must reject");
+    assert!(
+        matches!(
+            error,
+            ResolutionError::Application(ConfigResolutionError::OutOfRange { ref key, .. })
+                if key == "brim_object_gap"
+        ),
+        "expected OutOfRange naming brim_object_gap, got {error:?}"
+    );
+    for accepted in [0.0, 2.0] {
+        let source = HashMap::from([("brim_object_gap".to_string(), ConfigValue::Float(accepted))]);
+        let resolved = resolve(&source, &ResolutionTarget::default())
+            .unwrap_or_else(|e| panic!("brim_object_gap = {accepted} must accept: {e:?}"));
+        assert_eq!(
+            resolved.extensions.get("brim_object_gap"),
+            Some(&ConfigValue::Float(accepted))
+        );
+    }
+
+    // Manifest enum domain rejects an unknown value at the bounds layer.
+    let bad_enum = HashMap::from([(
+        "brim_type".to_string(),
+        ConfigValue::String("gyroid".to_string()),
+    )]);
+    let error = resolve(&bad_enum, &ResolutionTarget::default())
+        .expect_err("brim_type = gyroid must reject at the enum domain");
+    match error {
+        ResolutionError::Application(ConfigResolutionError::TypeMismatch {
+            key,
+            expected,
+            actual,
+        }) => {
+            assert_eq!(key, "brim_type");
+            assert_eq!(expected, "one of the manifest-declared enum values");
+            assert!(
+                actual.contains("gyroid"),
+                "enum rejection must name the offending value, got {actual}"
+            );
+        }
+        other => panic!("expected enum TypeMismatch naming brim_type, got {other:?}"),
+    }
+    for shipped in [
+        "auto_brim",
+        "outer_only",
+        "inner_only",
+        "outer_and_inner",
+        "no_brim",
+    ] {
+        let source = HashMap::from([(
+            "brim_type".to_string(),
+            ConfigValue::String(shipped.to_string()),
+        )]);
+        resolve(&source, &ResolutionTarget::default())
+            .unwrap_or_else(|e| panic!("brim_type = {shipped} must accept: {e:?}"));
+    }
+
+    // Per-object override: object A carries no_brim and gap 1.0; object B
+    // inherits the global outer_only and 0.0 gap.
+    let source = HashMap::from([
+        (
+            "brim_type".to_string(),
+            ConfigValue::String("outer_only".to_string()),
+        ),
+        (
+            "object_config:obj-A:brim_type".to_string(),
+            ConfigValue::String("no_brim".to_string()),
+        ),
+        (
+            "object_config:obj-A:brim_object_gap".to_string(),
+            ConfigValue::Float(1.0),
+        ),
+    ]);
+    let object_a = resolve(
+        &source,
+        &ResolutionTarget {
+            object_id: "obj-A".to_string(),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect("object-scoped brim overrides must be accepted");
+    assert_eq!(
+        object_a.extensions.get("brim_type"),
+        Some(&ConfigValue::String("no_brim".to_string()))
+    );
+    assert_eq!(
+        object_a.extensions.get("brim_object_gap"),
+        Some(&ConfigValue::Float(1.0))
+    );
+    let object_b = resolve(
+        &source,
+        &ResolutionTarget {
+            object_id: "obj-B".to_string(),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect("unoverridden object must inherit global brim values");
+    assert_eq!(
+        object_b.extensions.get("brim_type"),
+        Some(&ConfigValue::String("outer_only".to_string()))
+    );
+    assert_eq!(
+        object_b.extensions.get("brim_object_gap"),
+        Some(&ConfigValue::Float(0.0))
+    );
+
+    // Whole-print-ish scope denials: both keys deny tool and extruder scopes.
+    let tool_scope = HashMap::from([(
+        "tool_config:0:brim_type".to_string(),
+        ConfigValue::String("outer_only".to_string()),
+    )]);
+    let error = resolve(
+        &tool_scope,
+        &ResolutionTarget {
+            tool_index: Some(0),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect_err("brim_type at tool scope must be denied");
+    assert_eq!(
+        error,
+        ResolutionError::ScopeDenied {
+            key: "brim_type".to_owned(),
+            scope: slicer_config::ConfigScope::Tool(0),
+        }
+    );
+    let extruder_scope = HashMap::from([(
+        "extruder_config:0:brim_object_gap".to_string(),
+        ConfigValue::Float(0.5),
+    )]);
+    let error = resolve(
+        &extruder_scope,
+        &ResolutionTarget {
+            extruder_index: Some(0),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect_err("brim_object_gap at extruder scope must be denied");
+    assert_eq!(
+        error,
+        ResolutionError::ScopeDenied {
+            key: "brim_object_gap".to_owned(),
+            scope: slicer_config::ConfigScope::Extruder(0),
+        }
+    );
+}
