@@ -653,10 +653,10 @@ findings (the one flagged row was a stale-asset artifact).
 | `symmetric_infill_y_axis` | A | infill modules |
 
 ### Strength / Top/bottom shells
-| `bottom_shell_thickness` | B | object-level solid-fill planning (PrintObject.cpp) |
+| `bottom_shell_thickness` | B | object-level solid-fill planning (PrintObject.cpp); wired in packet orca-feature-gaps_46 via host ShellClassification prepass |
 | `bottom_surface_density` | A | infill modules |
 | `bottom_surface_pattern` | A | infill modules |
-| `top_shell_thickness` | B | object-level solid-fill planning (PrintObject.cpp) |
+| `top_shell_thickness` | B | object-level solid-fill planning (PrintObject.cpp); wired in packet orca-feature-gaps_46 via host ShellClassification prepass |
 | `top_surface_density` | A | infill modules |
 | `top_surface_pattern` | A | infill modules |
 

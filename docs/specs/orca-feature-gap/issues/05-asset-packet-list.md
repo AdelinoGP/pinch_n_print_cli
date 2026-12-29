@@ -754,6 +754,8 @@ Owner: `com.core.conical-overhang` (`PrePass::SliceTransform`).
 
 ### P74 — Strength / Top/bottom shells — object-level planning (2 keys, Tier B)
 
+**Implemented (2026-12-28) in packet `orca-feature-gaps_46_top-bottom-shell-thickness`:** all 2 keys in, none shed — both are `HOST_RUNTIME_KEYS` (`ResolvedConfig::extensions`) extension accessors driving the host `PrePass::ShellClassification` shell-projection thickness arms (`discover_horizontal_shells` Pass-2 walks and `discover_vertical_shells` projection); declaration-only keys 0; `DEV-249`; no queue-count change.
+
 `bottom_shell_thickness`, `top_shell_thickness`
 
 ### P75 — Quality / Bridging — bridge-over-infill (3 keys, Tier B; already live, no packet)

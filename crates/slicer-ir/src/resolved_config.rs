@@ -556,6 +556,64 @@ impl ResolvedConfig {
         }
     }
 
+    /// Top shell thickness in millimetres (`top_shell_thickness`, canonical
+    /// `coFloat`, default `0.6`, min `0`; `PrintConfig.cpp`
+    /// `PrintConfigDef::init_fff_params`).
+    ///
+    /// Carried in [`ResolvedConfig::extensions`] rather than as a typed field
+    /// so the frozen `RegionMapIR` Postcard layout is untouched. An absent,
+    /// non-finite or malformed value reads as the canonical default; a
+    /// negative value saturates to `0.0` (disabled) for direct fixtures.
+    #[must_use]
+    pub fn top_shell_thickness(&self) -> f32 {
+        match self.extensions.get("top_shell_thickness") {
+            Some(ConfigValue::Float(value)) if value.is_finite() => {
+                if *value <= 0.0 {
+                    0.0
+                } else {
+                    *value as f32
+                }
+            }
+            Some(ConfigValue::Int(value)) => {
+                if *value <= 0 {
+                    0.0
+                } else {
+                    *value as f32
+                }
+            }
+            _ => DEFAULT_TOP_SHELL_THICKNESS_MM,
+        }
+    }
+
+    /// Bottom shell thickness in millimetres (`bottom_shell_thickness`,
+    /// canonical `coFloat`, default `0.0`, min `0`; `PrintConfig.cpp`
+    /// `PrintConfigDef::init_fff_params`).
+    ///
+    /// Carried in [`ResolvedConfig::extensions`] rather than as a typed field
+    /// so the frozen `RegionMapIR` Postcard layout is untouched. An absent,
+    /// non-finite or malformed value reads as the canonical default; a
+    /// negative value saturates to `0.0` (disabled).
+    #[must_use]
+    pub fn bottom_shell_thickness(&self) -> f32 {
+        match self.extensions.get("bottom_shell_thickness") {
+            Some(ConfigValue::Float(value)) if value.is_finite() => {
+                if *value <= 0.0 {
+                    0.0
+                } else {
+                    *value as f32
+                }
+            }
+            Some(ConfigValue::Int(value)) => {
+                if *value <= 0 {
+                    0.0
+                } else {
+                    *value as f32
+                }
+            }
+            _ => DEFAULT_BOTTOM_SHELL_THICKNESS_MM,
+        }
+    }
+
     /// Module ID holding `claim:internal-solid-fill` (ADR-0076).
     ///
     /// The internal-solid fill axis is an extension holder key declared as a
@@ -5613,6 +5671,44 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: &["extruder", "tool"],
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_46: top/bottom shell thickness (`coFloat`,
+    // default top 0.6 / bottom 0.0, min 0; `PrintConfig.cpp`
+    // `PrintConfigDef::init_fff_params`). Object/region-level scalars carried
+    // in `ResolvedConfig::extensions` so `RegionMapIR`'s postcard layout stays
+    // unchanged; extruder/tool scopes are denied (explicitly not ticket 125's
+    // per-tool axis).
+    HostRuntimeKey {
+        key: "top_shell_thickness",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("0.6"),
+        meta: HostKeyMeta {
+            display: Some("Top shell thickness"),
+            group: Some("Strength"),
+            unit: Some("mm"),
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &["extruder", "tool"],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "bottom_shell_thickness",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            display: Some("Bottom shell thickness"),
+            group: Some("Strength"),
+            unit: Some("mm"),
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &["extruder", "tool"],
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -7016,6 +7112,14 @@ macro_rules! __drc {
 }
 
 // ── Field declarations: the single source of truth ─────────────────────────
+
+/// Canonical default of `top_shell_thickness` in millimetres (`coFloat`,
+/// default `0.6`; `PrintConfig.cpp` `PrintConfigDef::init_fff_params`).
+pub const DEFAULT_TOP_SHELL_THICKNESS_MM: f32 = 0.6;
+
+/// Canonical default of `bottom_shell_thickness` in millimetres (`coFloat`,
+/// default `0` = disabled).
+pub const DEFAULT_BOTTOM_SHELL_THICKNESS_MM: f32 = 0.0;
 
 /// Canonical default of OrcaSlicer's `resolution` key, in millimetres.
 ///
@@ -8705,10 +8809,15 @@ mod scope_eligibility_tests {
     /// (`object` stays statable so the host can publish there).
     const MODEL_ROTATION_HOST_KEYS: &[&str] = &["model_rotation_deg"];
 
-    /// Packet 31, 42 & 47: object/region-capable host keys denied at extruder
-    /// and tool scopes (`["extruder", "tool"]`).
-    const EXTRUDER_AND_TOOL_DENIED_HOST_KEYS: &[&str] =
-        &["seam_gap", "slicing_mode", "interface_shells"];
+    /// Packet 31, 42, 46 & 47: object/region-capable host keys denied at
+    /// extruder and tool scopes (`["extruder", "tool"]`).
+    const EXTRUDER_AND_TOOL_DENIED_HOST_KEYS: &[&str] = &[
+        "seam_gap",
+        "slicing_mode",
+        "interface_shells",
+        "top_shell_thickness",
+        "bottom_shell_thickness",
+    ];
 
     #[test]
     fn host_declaration_channels_carry_exactly_the_ac1_policies() {

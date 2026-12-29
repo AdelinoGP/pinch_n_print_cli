@@ -12,12 +12,16 @@
 //!    `opening_ex(diff, external_perimeter_width / 10)` with `jtMiter` and miter
 //!    limit 3, which strips the slivers that coincident-edge subtraction
 //!    produces without deleting real narrow surfaces.
-//! 2. **Pass 2 (depths 1..k-1)** — shrinking-shadow projection. For each
-//!    region layer marked as depth-0, walk outward through the region's
-//!    timeline (backward for top, forward for bottom) and `intersection` the
-//!    accumulated shadow with each neighbor's polygons. Each non-empty
-//!    intersection stamps that neighbor with the minimum reached depth and
-//!    unions the shadow into its solid-fill.
+//! 2. **Pass 2 (depths 1..k-1 or until the configured thickness floor)** —
+//!    shadow projection. For each region layer marked as depth-0, walk
+//!    outward through the region's timeline (backward for top, forward for
+//!    bottom) and `intersection` the seed shadow with each neighbor's
+//!    polygons. Each non-empty intersection stamps that neighbor with the
+//!    minimum reached depth and unions the shadow into its solid-fill.
+//!    Canonical `discover_horizontal_shells` keeps its `solid` seed unchanged
+//!    across the walk (the chained `solid = new_internal_solid` line is
+//!    commented out upstream and the only write-back is the thin-wall trim),
+//!    so the walk does not shrink the shadow by a line width per layer.
 //!
 //! # Where the parallelism is, and where it is not
 //!
@@ -225,8 +229,7 @@ pub fn commit_shell_classification_builtin(
     let per_region_updates: Vec<Vec<RegionEdit>> = timelines
         .iter()
         .map(|(source_key, timeline)| {
-            let (k_top, k_bot) =
-                resolve_shell_counts(region_map.as_ref(), source_key, timeline, &new_vec);
+            let shell = resolve_shell_counts(region_map.as_ref(), source_key, timeline, &new_vec);
             let params =
                 resolve_opening_params(region_map.as_ref(), source_key, timeline, &new_vec);
             let mode = resolve_shell_mode(region_map.as_ref(), source_key, timeline, &new_vec)?;
@@ -240,8 +243,11 @@ pub fn commit_shell_classification_builtin(
                 region_map.as_ref(),
                 source_key,
                 timeline,
-                k_top,
-                k_bot,
+                shell.k_top,
+                shell.k_bot,
+                shell.top_thickness_mm,
+                shell.bottom_thickness_mm,
+                shell.layer_height_mm,
                 params,
                 mode,
                 vertical.as_ref(),
@@ -448,18 +454,23 @@ where
         .collect()
 }
 
-/// Walk one seed's shrinking shadow along `steps`, an iterator of
+/// Walk one seed's shadow along `steps`, an iterator of
 /// `(depth, neighbour_position)` pairs ordered outward from the seed.
 ///
 /// Reads only the immutable `snapshot`, so chains from different seeds are
 /// independent and may run concurrently. Stops at the first empty intersection,
 /// matching the sequential `break`.
+///
+/// Canonical `discover_horizontal_shells` does **not** shrink `solid` by one
+/// extrusion line width per neighbour (`solid = new_internal_solid` is
+/// commented out upstream; only thin-wall trimming writes back). Offsetting
+/// each step here would make thickness-extended shells at depth 3+ visibly
+/// smaller than OrcaSlicer's, so the projection carries the un-shrunk seed.
 fn project_shadow<I>(
     seed_fill: &[ExPolygon],
     snapshot: &[SliceIR],
     source_key: &SupportSourceKey,
     timeline: &[usize],
-    shrink_mm: f32,
     steps: I,
 ) -> Vec<ShadowContribution>
 where
@@ -473,12 +484,7 @@ where
             .find_region(source_key)
             .map(|region| region.polygons.clone())
             .unwrap_or_default();
-        let intersected = intersection(&shadow, &neighbor_polys);
-        let new_shadow = if shrink_mm > 0.0 {
-            offset(&intersected, -shrink_mm, OffsetJoinType::Miter, 0.0)
-        } else {
-            intersected
-        };
+        let new_shadow = intersection(&shadow, &neighbor_polys);
         if new_shadow.is_empty() {
             break;
         }
@@ -747,6 +753,9 @@ fn compute_region_updates(
         timeline,
         k_top,
         k_bot,
+        0.0,
+        0.0,
+        0.2,
         params,
         EnsureVerticalShellMode::None,
         None,
@@ -766,20 +775,19 @@ fn compute_region_updates_for_mode(
     timeline: &[usize],
     k_top: u8,
     k_bot: u8,
+    top_thickness_mm: f32,
+    bottom_thickness_mm: f32,
+    layer_height_mm: f32,
     params: ShellClassificationParams,
     mode: EnsureVerticalShellMode,
     vertical_params: Option<&VerticalShellParams>,
     interface_shells: bool,
     collective_polys: &[Vec<ExPolygon>],
 ) -> Result<Vec<RegionEdit>, ShellClassificationError> {
-    // Pass 2 shrinks the shell shadow by one complete extrusion line width.
-    // That width and Pass 1's opening radius are two different canonical
-    // quantities (see `ShellClassificationParams`) and are resolved
-    // separately so this parity fix cannot move the shadow cascade.
-    let ShellClassificationParams {
-        opening_radius_mm,
-        shell_width_mm,
-    } = params;
+    // Pass 1's canonical anti-sliver opening radius; Pass 2 carries the
+    // un-shrunk seed shadow (canonical `discover_horizontal_shells` does not
+    // shrink `solid` per neighbour).
+    let ShellClassificationParams { opening_radius_mm } = params;
     // Pass 1: depth-0 classification.
     //
     // A pure map over the timeline: position `pos` reads only the immutable
@@ -927,13 +935,22 @@ fn compute_region_updates_for_mode(
             }
         };
         apply_vertical_shell_projection(
-            snapshot, source_key, timeline, k_top, k_bot, vertical, &mut local,
+            snapshot,
+            source_key,
+            timeline,
+            k_top,
+            k_bot,
+            top_thickness_mm,
+            bottom_thickness_mm,
+            layer_height_mm,
+            vertical,
+            &mut local,
         );
     } else {
         // Slices that received at least one top Pass-2 shadow. Every other
         // slice's `top_solid_fill` is still the Pass-1 seed clone.
         let mut top_received: HashSet<usize> = HashSet::new();
-        // Pass 2: shrinking-shadow projection for top (walk backward).
+        // Pass 2: seed-shadow projection for top (walk backward).
         //
         // Seeds are gathered from `local` *before* any Pass-2 write lands, so
         // each seed's shadow starts from its own Pass-1 depth-0 fill — the
@@ -942,27 +959,34 @@ fn compute_region_updates_for_mode(
         // `solid` seed from the layer's own `slices`/`fill_surfaces` of the
         // target type rather than from whatever a previous seed projected onto
         // it. See the bottom walk below for why this matters there.
-        if k_top > 1 {
+        //
+        // The count floor (`d < k_top`) ORs with the canonical thickness arm
+        // (`seed print_z - neighbour print_z < top_shell_thickness - EPSILON`),
+        // so a thin-layer print keeps walking past the count cap until the
+        // configured shell thickness is reached; `k_top == 0` still disables
+        // the arm entirely, matching `num_solid_layers == 0` in canonical.
+        if k_top > 0 {
             let seeds = gather_seeds(timeline, &local, |u| {
                 (u.top_shell_index, u.top_solid_fill.as_ref())
             });
             let contributions: Vec<Vec<ShadowContribution>> = seeds
                 .par_iter()
                 .map(|(pos, seed_fill)| {
+                    let max_depth =
+                        top_shell_walk_depth(snapshot, timeline, *pos, k_top, top_thickness_mm);
                     project_shadow(
                         seed_fill,
                         snapshot,
                         source_key,
                         timeline,
-                        shell_width_mm,
-                        (1..k_top.min((*pos + 1) as u8)).map(|d| (d, *pos - d as usize)),
+                        (1..=max_depth as u8).map(|d| (d, *pos - usize::from(d))),
                     )
                 })
                 .collect();
             top_received = merge_shadow_contributions(&mut local, contributions, ShellSide::Top);
         }
 
-        // Pass 2: shrinking-shadow projection for bottom (walk forward).
+        // Pass 2: seed-shadow projection for bottom (walk forward).
         //
         // Unlike the top walk, this one projects *forward*, so it writes into
         // positions the sequential version had not visited yet. Seeding each
@@ -975,22 +999,33 @@ fn compute_region_updates_for_mode(
         // target type, and only the *scatter target* is mutated. Gathering
         // seeds up front restores that, and makes the chains independent as a
         // side effect. See `docs/DEVIATION_LOG.md`.
-        if k_bot > 1 {
+        //
+        // Bottom distance is canonical `neighbour.bottom_z() - seed.bottom_z()`
+        // with `bottom_z() = print_z - layer_height`, strict `< thickness -
+        // EPSILON`; again the count floor ORs with the thickness arm and
+        // `k_bot == 0` disables the walk.
+        if k_bot > 0 {
             let seeds = gather_seeds(timeline, &local, |u| {
                 (u.bottom_shell_index, u.bottom_solid_fill.as_ref())
             });
             let contributions: Vec<Vec<ShadowContribution>> = seeds
                 .par_iter()
                 .map(|(pos, seed_fill)| {
-                    let remaining = timeline.len() - pos - 1;
+                    let max_depth = bottom_shell_walk_depth(
+                        snapshot,
+                        timeline,
+                        source_key,
+                        *pos,
+                        k_bot,
+                        bottom_thickness_mm,
+                        layer_height_mm,
+                    );
                     project_shadow(
                         seed_fill,
                         snapshot,
                         source_key,
                         timeline,
-                        shell_width_mm,
-                        (1..k_bot.min(remaining.saturating_add(1) as u8))
-                            .map(|d| (d, *pos + d as usize)),
+                        (1..=max_depth as u8).map(|d| (d, *pos + usize::from(d))),
                     )
                 })
                 .collect();
@@ -1040,12 +1075,16 @@ fn compute_region_updates_for_mode(
 /// intersection of the gathered layers' fill domains (the sloping-wall
 /// guarantee), regularizes it exactly as canonical does, and unions the
 /// resulting `stInternalSolid` polygons into `internal_solid_fill`.
+#[allow(clippy::too_many_arguments)]
 fn apply_vertical_shell_projection(
     snapshot: &[SliceIR],
     source_key: &SupportSourceKey,
     timeline: &[usize],
     k_top: u8,
     k_bot: u8,
+    top_thickness_mm: f32,
+    bottom_thickness_mm: f32,
+    fallback_layer_height_mm: f32,
     params: &VerticalShellParams,
     local: &mut HashMap<usize, RegionUpdate>,
 ) {
@@ -1053,6 +1092,17 @@ fn apply_vertical_shell_projection(
     if len == 0 {
         return;
     }
+    let layer_height_at = |timeline_pos: usize| -> f32 {
+        let slice_idx = timeline[timeline_pos];
+        snapshot[slice_idx]
+            .find_region(source_key)
+            .map(|region| region.effective_layer_height)
+            .filter(|height| height.is_finite() && *height > 0.0)
+            .unwrap_or(fallback_layer_height_mm)
+    };
+    let bottom_z_at = |timeline_pos: usize| -> f32 {
+        snapshot[timeline[timeline_pos]].z - layer_height_at(timeline_pos)
+    };
     let top_surfaces: Vec<Vec<ExPolygon>> = timeline
         .iter()
         .map(|slice_idx| {
@@ -1153,11 +1203,19 @@ fn apply_vertical_shell_projection(
 
         let mut shell: Vec<ExPolygon> = Vec::new();
         let mut holes = holes_by_pos[pos].clone();
+        // Canonical `PrintObject::discover_vertical_shells` first/last-layer
+        // loops carry the same count-OR-thickness condition as the horizontal
+        // pass: a candidate neighbour is gathered while `i < itop` (top) /
+        // `i > ibottom` (bottom) OR its print-z / bottom-z distance from the
+        // seed stays below `thickness - EPSILON`. `k == 0` still skips the
+        // block entirely (canonical `n_*_layers > 0` guard).
         if k_top > 0 {
             let mut i = pos + 1;
             let itop = pos + k_top as usize;
+            let seed_print_z = slice.z;
+            let top_limit = top_thickness_mm - SHELL_THICKNESS_EPSILON_MM;
             let mut at_least_one = false;
-            while i < len && i < itop {
+            while i < len && (i < itop || snapshot[timeline[i]].z - seed_print_z < top_limit) {
                 at_least_one = true;
                 combine_holes(&mut holes, &holes_by_pos[i]);
                 combine_shell(&mut shell, &top_surfaces[i]);
@@ -1179,8 +1237,11 @@ fn apply_vertical_shell_projection(
         if k_bot > 0 {
             let mut i = pos as isize - 1;
             let ibottom = pos as isize - k_bot as isize;
+            let seed_bottom_z = bottom_z_at(pos);
+            let bottom_limit = bottom_thickness_mm - SHELL_THICKNESS_EPSILON_MM;
             let mut at_least_one = false;
-            while i >= 0 && i > ibottom {
+            while i >= 0 && (i > ibottom || seed_bottom_z - bottom_z_at(i as usize) < bottom_limit)
+            {
                 at_least_one = true;
                 let index = i as usize;
                 combine_holes(&mut holes, &holes_by_pos[index]);
@@ -1694,30 +1755,22 @@ const OPENING_RADIUS_DIVISOR: f32 = 10.0;
 /// bridge opening in `classify_unsupported_bridge_areas`.
 const OPENING_MITER_LIMIT: f64 = 3.0;
 
-/// The two widths Pass 1 and Pass 2 consume, both in millimetres.
+/// Pass-1 opening radius in millimetres.
 ///
-/// They are **not** the same quantity, and the pre-t166 code happened to make
-/// them equal (`opening_radius = line_width / 2`, `shell_width = 2 × that`):
-///
-/// * `opening_radius_mm` is canonical `PrintObject::detect_surfaces_type`'s
-///   `opening_ex(diff, flow(frExternalPerimeter).scaled_width() / 10)` — a
-///   tenth of the external-perimeter width, i.e. an anti-sliver opening that
-///   strips features narrower than a fifth of an extrusion line.
-/// * `shell_width_mm` is canonical `discover_horizontal_shells`' shrinking-shadow
-///   step, one full extrusion line width.
-///
-/// Splitting them is deliberate: t166 ports only the Pass-1 opening, so the
-/// Pass-2 cascade keeps the width it had (`line_width`).
+/// `opening_radius_mm` is canonical `PrintObject::detect_surfaces_type`'s
+/// `opening_ex(diff, flow(frExternalPerimeter).scaled_width() / 10)` — a
+/// tenth of the external-perimeter width, an anti-sliver opening that strips
+/// features narrower than a fifth of an extrusion line. Pass 2 carries the
+/// un-shrunk seed shadow (canonical `discover_horizontal_shells` keeps
+/// `solid` constant across the scatter loop; see `project_shadow`).
 struct ShellClassificationParams {
     opening_radius_mm: f32,
-    shell_width_mm: f32,
 }
 
 impl Default for ShellClassificationParams {
     fn default() -> Self {
         Self {
             opening_radius_mm: FALLBACK_LINE_WIDTH_MM / OPENING_RADIUS_DIVISOR,
-            shell_width_mm: FALLBACK_LINE_WIDTH_MM,
         }
     }
 }
@@ -1757,10 +1810,9 @@ fn resolve_shell_external_width_mm(config: &ResolvedConfig) -> f32 {
     slicer_core::algos::prepass_slice::resolve_external_perimeter_width_mm(config)
 }
 
-/// Resolve both widths from the region's `ResolvedConfig`. The opening radius
-/// is a tenth of the external-perimeter width; the shadow width is the typed
-/// `line_width` with the same 0.4 mm fallback. A region with no `RegionPlan`
-/// entry takes both fallbacks.
+/// Resolve the Pass-1 opening radius from the region's `ResolvedConfig`: a
+/// tenth of the external-perimeter width. A region with no `RegionPlan` entry
+/// takes the default fallback (`FALLBACK_LINE_WIDTH_MM / 10`).
 fn resolve_opening_params(
     region_map: &RegionMapIR,
     source_key: &SupportSourceKey,
@@ -1781,14 +1833,8 @@ fn resolve_opening_params(
     }
     let config = region_map.config_for(&key);
     let external_width_mm = resolve_shell_external_width_mm(config);
-    let shell_width_mm = if config.line_width > 0.0 {
-        config.line_width as f32
-    } else {
-        FALLBACK_LINE_WIDTH_MM
-    };
     ShellClassificationParams {
         opening_radius_mm: external_width_mm / OPENING_RADIUS_DIVISOR,
-        shell_width_mm,
     }
 }
 
@@ -3186,12 +3232,24 @@ fn resolve_interface_shells(
     config.interface_shells() && !spiral_mode
 }
 
+/// Resolved shell-projection inputs for one region timeline: the layer-count
+/// caps, the two thickness floors in millimetres, and the config-level layer
+/// height used only when a slice lacks a positive `effective_layer_height`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShellCounts {
+    k_top: u8,
+    k_bot: u8,
+    top_thickness_mm: f32,
+    bottom_thickness_mm: f32,
+    layer_height_mm: f32,
+}
+
 fn resolve_shell_counts(
     region_map: &slicer_ir::RegionMapIR,
     source_key: &SupportSourceKey,
     timeline: &[usize],
     slices: &[SliceIR],
-) -> (u8, u8) {
+) -> ShellCounts {
     // Use the first timeline entry's RegionKey to pick up the per-region
     // resolved config. Saturating cast u32 → u8 captures pathological shell
     // counts > 255 without overflow.
@@ -3206,11 +3264,107 @@ fn resolve_shell_counts(
             let resolved = region_map.config_for(&key);
             let k_top: u8 = resolved.top_shell_layers.try_into().unwrap_or(u8::MAX);
             let k_bot: u8 = resolved.bottom_shell_layers.try_into().unwrap_or(u8::MAX);
-            return (k_top, k_bot);
+            let layer_height_mm = read_extension_float(resolved, "layer_height")
+                .map(|value| value as f32)
+                .filter(|height| height.is_finite() && *height > 0.0)
+                .unwrap_or(0.2);
+            return ShellCounts {
+                k_top,
+                k_bot,
+                top_thickness_mm: resolved.top_shell_thickness(),
+                bottom_thickness_mm: resolved.bottom_shell_thickness(),
+                layer_height_mm,
+            };
         }
     }
-    // OrcaSlicer default fallback: 3/3 shell layers when no plan entry exists.
-    (3, 3)
+    // OrcaSlicer default fallback: 3/3 shell layers and canonical thickness
+    // defaults when no plan entry exists.
+    ShellCounts {
+        k_top: 3,
+        k_bot: 3,
+        top_thickness_mm: slicer_ir::resolved_config::DEFAULT_TOP_SHELL_THICKNESS_MM,
+        bottom_thickness_mm: slicer_ir::resolved_config::DEFAULT_BOTTOM_SHELL_THICKNESS_MM,
+        layer_height_mm: 0.2,
+    }
+}
+
+/// Canonical `EPSILON` margin (`libslic3r.h`) subtracted from the configured
+/// shell thickness before the strict `<` distance comparison in
+/// `discover_horizontal_shells` / `discover_vertical_shells`.
+const SHELL_THICKNESS_EPSILON_MM: f32 = 1e-4;
+
+/// Maximum Pass-2 top walk depth for one seed, mirroring canonical
+/// `discover_horizontal_shells`: visit depth `d` while `d < k_top` OR
+/// `seed.print_z - neighbour.print_z < top_thickness - EPSILON`.
+fn top_shell_walk_depth(
+    snapshot: &[SliceIR],
+    timeline: &[usize],
+    seed_pos: usize,
+    k_top: u8,
+    top_thickness_mm: f32,
+) -> usize {
+    if k_top == 0 {
+        return 0;
+    }
+    let seed_print_z = snapshot[timeline[seed_pos]].z;
+    let limit = top_thickness_mm - SHELL_THICKNESS_EPSILON_MM;
+    let mut depth = 0usize;
+    let mut d = 1usize;
+    while d <= seed_pos && d <= usize::from(u8::MAX) {
+        let neighbour_z = snapshot[timeline[seed_pos - d]].z;
+        let count_arm = d < usize::from(k_top);
+        let thickness_arm = seed_print_z - neighbour_z < limit;
+        if !(count_arm || thickness_arm) {
+            break;
+        }
+        depth = d;
+        d += 1;
+    }
+    depth
+}
+
+/// Maximum Pass-2 bottom walk depth for one seed, mirroring canonical
+/// `discover_horizontal_shells`: visit depth `d` while `d < k_bot` OR
+/// `neighbour.bottom_z() - seed.bottom_z() < bottom_thickness - EPSILON`,
+/// with `bottom_z() = print_z - layer_height`.
+fn bottom_shell_walk_depth(
+    snapshot: &[SliceIR],
+    timeline: &[usize],
+    source_key: &SupportSourceKey,
+    seed_pos: usize,
+    k_bot: u8,
+    bottom_thickness_mm: f32,
+    fallback_layer_height_mm: f32,
+) -> usize {
+    if k_bot == 0 {
+        return 0;
+    }
+    let layer_height_at = |timeline_pos: usize| -> f32 {
+        let slice_idx = timeline[timeline_pos];
+        snapshot[slice_idx]
+            .find_region(source_key)
+            .map(|region| region.effective_layer_height)
+            .filter(|height| height.is_finite() && *height > 0.0)
+            .unwrap_or(fallback_layer_height_mm)
+    };
+    let seed_idx = timeline[seed_pos];
+    let seed_bottom_z = snapshot[seed_idx].z - layer_height_at(seed_pos);
+    let limit = bottom_thickness_mm - SHELL_THICKNESS_EPSILON_MM;
+    let mut depth = 0usize;
+    let mut d = 1usize;
+    while seed_pos + d < timeline.len() && d <= usize::from(u8::MAX) {
+        let neighbour_pos = seed_pos + d;
+        let neighbour_idx = timeline[neighbour_pos];
+        let neighbour_bottom_z = snapshot[neighbour_idx].z - layer_height_at(neighbour_pos);
+        let count_arm = d < usize::from(k_bot);
+        let thickness_arm = neighbour_bottom_z - seed_bottom_z < limit;
+        if !(count_arm || thickness_arm) {
+            break;
+        }
+        depth = d;
+        d += 1;
+    }
+    depth
 }
 
 /// Upper-layer surfaces canonical's extra-bridge-layer pass may convert:
@@ -3433,7 +3587,6 @@ mod tests {
             3,
             ShellClassificationParams {
                 opening_radius_mm: 0.0,
-                shell_width_mm: 0.0,
             },
         )
         .expect("region updates resolve");
@@ -3996,11 +4149,6 @@ mod tests {
             "auto sentinel must resolve to line_width / 10 = 0.04, got {}",
             auto_params.opening_radius_mm
         );
-        assert!(
-            (auto_params.shell_width_mm - 0.4).abs() < 1e-6,
-            "Pass 2's shadow width is line_width, got {}",
-            auto_params.shell_width_mm
-        );
 
         let explicit_params = resolve_opening_params(
             &region_map,
@@ -4012,11 +4160,6 @@ mod tests {
             (explicit_params.opening_radius_mm - 0.062).abs() < 1e-6,
             "an absolute outer_wall_line_width must win, got {}",
             explicit_params.opening_radius_mm
-        );
-        assert!(
-            (explicit_params.shell_width_mm - 0.4).abs() < 1e-6,
-            "the opening radius must not leak into Pass 2, got {}",
-            explicit_params.shell_width_mm
         );
     }
 
@@ -4058,11 +4201,19 @@ mod tests {
         // The timeline's first entry is the Vec POSITION of the index-9 slice.
         let timeline = [1usize];
         let key = source_key("o", region_id, Vec::new());
-        let (k_top, k_bot) = resolve_shell_counts(&region_map, &key, &timeline, &slices);
+        let shell = resolve_shell_counts(&region_map, &key, &timeline, &slices);
         assert_eq!(
-            (k_top, k_bot),
+            (shell.k_top, shell.k_bot),
             (5, 2),
             "the RegionMapIR entry keyed 9 must win over the 3/3 fallback"
+        );
+        assert_eq!(
+            (shell.top_thickness_mm, shell.bottom_thickness_mm),
+            (
+                slicer_ir::resolved_config::DEFAULT_TOP_SHELL_THICKNESS_MM,
+                slicer_ir::resolved_config::DEFAULT_BOTTOM_SHELL_THICKNESS_MM,
+            ),
+            "the entry's thickness pair must resolve to the canonical defaults"
         );
 
         let params = resolve_opening_params(&region_map, &key, &timeline, &slices);
@@ -4070,11 +4221,6 @@ mod tests {
             (params.opening_radius_mm - 0.08).abs() < 1e-6,
             "opening radius must come from the entry keyed 9, got {}",
             params.opening_radius_mm
-        );
-        assert!(
-            (params.shell_width_mm - 0.8).abs() < 1e-6,
-            "shell width must come from the entry keyed 9, got {}",
-            params.shell_width_mm
         );
     }
 
@@ -4133,24 +4279,23 @@ mod tests {
         let key_a = source_key("o", region_id, chain_a.clone());
         let key_b = source_key("o", region_id, chain_b.clone());
         // The chain-a region takes the fallbacks.
-        let (k_top_a, k_bot_a) = resolve_shell_counts(&region_map, &key_a, &timeline, &slices);
+        let shell_a = resolve_shell_counts(&region_map, &key_a, &timeline, &slices);
         assert_eq!(
-            (k_top_a, k_bot_a),
+            (shell_a.k_top, shell_a.k_bot),
             (3, 3),
             "the chain-a region must take the 3/3 fallback"
         );
         let params_a = resolve_opening_params(&region_map, &key_a, &timeline, &slices);
         let default = ShellClassificationParams::default();
         assert!(
-            (params_a.opening_radius_mm - default.opening_radius_mm).abs() < 1e-6
-                && (params_a.shell_width_mm - default.shell_width_mm).abs() < 1e-6,
+            (params_a.opening_radius_mm - default.opening_radius_mm).abs() < 1e-6,
             "the chain-a region must take the default opening params"
         );
 
         // The chain-b region resolves the entry keyed with its own chain.
-        let (k_top_b, k_bot_b) = resolve_shell_counts(&region_map, &key_b, &timeline, &slices);
+        let shell_b = resolve_shell_counts(&region_map, &key_b, &timeline, &slices);
         assert_eq!(
-            (k_top_b, k_bot_b),
+            (shell_b.k_top, shell_b.k_bot),
             (5, 2),
             "the chain-b region must resolve the entry keyed with its chain"
         );
@@ -4159,11 +4304,6 @@ mod tests {
             (params_b.opening_radius_mm - 0.08).abs() < 1e-6,
             "chain-b opening radius must come from the entry, got {}",
             params_b.opening_radius_mm
-        );
-        assert!(
-            (params_b.shell_width_mm - 0.8).abs() < 1e-6,
-            "chain-b shell width must come from the entry, got {}",
-            params_b.shell_width_mm
         );
     }
 
@@ -4573,7 +4713,6 @@ mod tests {
             0,
             ShellClassificationParams {
                 opening_radius_mm: 0.0,
-                shell_width_mm: 0.0,
             },
         )
         .expect("region updates resolve");
@@ -4761,21 +4900,42 @@ mod tests {
     /// `internal_solid_fill` on slope-adjacent layers).
     #[test]
     fn vertical_shell_mode_drives_solid_fill() {
+        // 45-degree slope (0.2 mm inset per 0.2 mm layer): Mode `none` keeps
+        // the horizontal scatter (count floor pinned with thickness 0) while
+        // `ensure_all` switches to vertical-shell projection. Canonical
+        // OrcaSlicer 2.5.1 measures `ensure_all` ≈ `none` in total internal
+        // solid on a steep wedge, so the distinguishing observable is the
+        // projected solid geometry itself, not a strict total-area inequality.
         let make_wedge = || -> Vec<SliceIR> {
             (0..8u32)
                 .map(|index| {
-                    let x_max = 20.0 - index as f32;
+                    let x_max = 20.0 - 0.2 * index as f32;
                     let footprint = vec![rect_box(0.0, 0.0, x_max, 10.0)];
                     slice_with(index, footprint)
                 })
                 .collect()
         };
-        let default_run =
-            commit_with_config(make_wedge(), shell_test_config(None, 2, 1)).expect("default");
-        let all_run = commit_with_config(make_wedge(), shell_test_config(Some("ensure_all"), 2, 1))
-            .expect("ensure_all");
-        let none_run =
-            commit_with_config(make_wedge(), shell_test_config(Some("none"), 2, 1)).expect("none");
+        // Pin the P74 thickness floors off so this packet-45 check isolates
+        // the vertical-vs-horizontal mode difference at the count floor.
+        let default_run = commit_with_config(
+            make_wedge(),
+            with_shell_thickness(shell_test_config(None, 2, 1), Some(0.0), Some(0.0)),
+        )
+        .expect("default");
+        let all_run = commit_with_config(
+            make_wedge(),
+            with_shell_thickness(
+                shell_test_config(Some("ensure_all"), 2, 1),
+                Some(0.0),
+                Some(0.0),
+            ),
+        )
+        .expect("ensure_all");
+        let none_run = commit_with_config(
+            make_wedge(),
+            with_shell_thickness(shell_test_config(Some("none"), 2, 1), Some(0.0), Some(0.0)),
+        )
+        .expect("none");
 
         assert_eq!(
             serde_json::to_vec(&default_run).unwrap(),
@@ -4791,21 +4951,24 @@ mod tests {
                 .sum()
         };
         let all_total = total(&all_run);
-        let none_total = total(&none_run);
         assert!(
-            all_total > none_total + 1.0,
-            "ensure_all ({all_total} mm2) must add strictly more internal_solid_fill \
-             than none ({none_total} mm2) on a sloping wedge"
+            all_total > 1.0,
+            "ensure_all vertical-shell projection must populate internal_solid_fill on a slope (got {all_total} mm2)"
         );
-        let mut strictly_more_on_slope_layers = 0usize;
+        assert_ne!(
+            serde_json::to_vec(&all_run).unwrap(),
+            serde_json::to_vec(&none_run).unwrap(),
+            "ensure_all must not fall back to the horizontal-scatter `none` output"
+        );
+        let mut differing_slope_layers = 0usize;
         for layer in 1..7u32 {
-            if internal_area(&all_run, layer) > internal_area(&none_run, layer) + 1e-6 {
-                strictly_more_on_slope_layers += 1;
+            if (internal_area(&all_run, layer) - internal_area(&none_run, layer)).abs() > 1e-6 {
+                differing_slope_layers += 1;
             }
         }
         assert!(
-            strictly_more_on_slope_layers >= 1,
-            "no slope-adjacent layer gained internal solid area under ensure_all"
+            differing_slope_layers >= 1,
+            "no slope-adjacent layer's internal solid geometry differed between ensure_all and none"
         );
     }
 
@@ -4836,7 +4999,11 @@ mod tests {
         assert!(check_layer_id_pattern("1x,bad,4#2", 3));
 
         let converted_layers = |pattern: &str| -> Vec<u32> {
-            let mut config = shell_test_config(None, 1, 1);
+            // Pin the shell-thickness floor disabled so this test isolates
+            // `extra_solid_infills` (the canonical default 0.6 mm would
+            // otherwise add vertical-shell solid fill below the top layer).
+            let mut config =
+                with_shell_thickness(shell_test_config(None, 1, 1), Some(0.0), Some(0.0));
             config.extensions.insert(
                 "extra_solid_infills".to_owned(),
                 ConfigValue::String(pattern.to_owned()),
@@ -4918,7 +5085,9 @@ mod tests {
     }
 
     fn combination_config(enabled: bool, max_height: ConfigValue, density: f32) -> ResolvedConfig {
-        let mut config = shell_test_config(None, 1, 1);
+        // Pin both shell-thickness floors disabled: these fixtures isolate
+        // infill-combination geometry, not the P74 thickness extension.
+        let mut config = with_shell_thickness(shell_test_config(None, 1, 1), Some(0.0), Some(0.0));
         config.sparse_infill_density = density;
         config
             .extensions
@@ -4935,7 +5104,11 @@ mod tests {
     /// before the `evstAll` continue).
     #[test]
     fn shell_classification_extra_solid_runs_before_evst_all_skip() {
-        let mut config = shell_test_config(Some("ensure_all"), 1, 1);
+        let mut config = with_shell_thickness(
+            shell_test_config(Some("ensure_all"), 1, 1),
+            Some(0.0),
+            Some(0.0),
+        );
         config.extensions.insert(
             "extra_solid_infills".to_owned(),
             ConfigValue::String("2#2".to_owned()),
@@ -5016,8 +5189,14 @@ mod tests {
             combination_config(false, hundred.clone(), 15.0),
         )
         .expect("baseline combination=false");
-        let no_key = commit_with_config(flat_box_slices(4, 20.0), shell_test_config(None, 1, 1))
-            .expect("pre-packet baseline");
+        // Both sides pin the P74 thickness floors disabled: the canonical 0.6
+        // default now extends vertical-shell solid fill on this 4-layer box,
+        // which is outside what this combination-isolation test compares.
+        let no_key = commit_with_config(
+            flat_box_slices(4, 20.0),
+            with_shell_thickness(shell_test_config(None, 1, 1), Some(0.0), Some(0.0)),
+        )
+        .expect("pre-packet baseline");
         assert_eq!(
             serde_json::to_vec(&baseline).unwrap(),
             serde_json::to_vec(&no_key).unwrap(),
@@ -5126,6 +5305,309 @@ mod tests {
                 "void mask must not overlap the locked bridge carrier"
             );
         }
+    }
+
+    fn box_slices_with_layer_height(layers: u32, side: f32, layer_height: f32) -> Vec<SliceIR> {
+        let mut slices = flat_box_slices(layers, side);
+        for slice in &mut slices {
+            for region in &mut slice.regions {
+                region.effective_layer_height = layer_height;
+            }
+        }
+        slices
+    }
+
+    fn with_shell_thickness(
+        mut config: ResolvedConfig,
+        top: Option<f32>,
+        bottom: Option<f32>,
+    ) -> ResolvedConfig {
+        if let Some(top) = top {
+            config.extensions.insert(
+                "top_shell_thickness".to_owned(),
+                ConfigValue::Float(f64::from(top)),
+            );
+        }
+        if let Some(bottom) = bottom {
+            config.extensions.insert(
+                "bottom_shell_thickness".to_owned(),
+                ConfigValue::Float(f64::from(bottom)),
+            );
+        }
+        config
+    }
+
+    fn top_stamped_layers(slices: &[SliceIR]) -> Vec<u32> {
+        slices
+            .iter()
+            .filter(|slice| slice.regions[0].top_shell_index.is_some())
+            .map(|slice| slice.global_layer_index)
+            .collect()
+    }
+
+    fn bottom_stamped_layers(slices: &[SliceIR]) -> Vec<u32> {
+        slices
+            .iter()
+            .filter(|slice| slice.regions[0].bottom_shell_index.is_some())
+            .map(|slice| slice.global_layer_index)
+            .collect()
+    }
+
+    /// AC-2: with `top_shell_layers = 1` and `bottom_shell_layers = 1` on a
+    /// 6-layer 0.2 mm box, the canonical `||` thickness arm
+    /// (`distance < thickness - EPSILON`) keeps the Pass-2 projection walking
+    /// past the count floor: thickness 0.6 stamps three top and three bottom
+    /// layers versus one each at thickness 0.0. Top and bottom extend
+    /// independently (no print-z / bottom-z swap), and count 0 disables both
+    /// arms even with non-zero thickness.
+    ///
+    /// `ensure_vertical_shell_thickness = none` selects the horizontal Pass-2
+    /// scatter path under current master's default `ensure_all` mode; the
+    /// vertical-projection thickness arms are asserted separately below.
+    #[test]
+    fn shell_thickness_extends_projection_past_count() {
+        let run = |top: f32, bottom: f32| {
+            commit_with_config(
+                box_slices_with_layer_height(6, 20.0, 0.2),
+                with_shell_thickness(
+                    shell_test_config(Some("none"), 1, 1),
+                    Some(top),
+                    Some(bottom),
+                ),
+            )
+            .expect("shell thickness commit")
+        };
+
+        let disabled = run(0.0, 0.0);
+        let extended = run(0.6, 0.6);
+        let top_only = run(0.6, 0.0);
+        let bottom_only = run(0.0, 0.6);
+
+        assert_eq!(
+            top_stamped_layers(&disabled),
+            vec![5],
+            "thickness 0 must keep the top count floor (seed only at top_shell_layers=1)"
+        );
+        assert_eq!(
+            bottom_stamped_layers(&disabled),
+            vec![0],
+            "thickness 0 must keep the bottom count floor (seed only at bottom_shell_layers=1)"
+        );
+        assert_eq!(
+            top_stamped_layers(&extended),
+            vec![3, 4, 5],
+            "top thickness 0.6 on 0.2 mm layers must reach layers at 0.2/0.4 mm and stop at 0.6 mm"
+        );
+        assert_eq!(
+            bottom_stamped_layers(&extended),
+            vec![0, 1, 2],
+            "bottom thickness 0.6 on 0.2 mm layers must reach layers at 0.2/0.4 mm and stop at 0.6 mm"
+        );
+        assert!(
+            top_stamped_layers(&extended).len() > top_stamped_layers(&disabled).len(),
+            "0.6 mm run must stamp strictly more top layers than the 0.0 mm run"
+        );
+        assert!(
+            bottom_stamped_layers(&extended).len() > bottom_stamped_layers(&disabled).len(),
+            "0.6 mm run must stamp strictly more bottom layers than the 0.0 mm run"
+        );
+
+        // Independent arms: a top-only override must not move bottom stamps,
+        // and a bottom-only override must not move top stamps.
+        assert_eq!(top_stamped_layers(&top_only), vec![3, 4, 5]);
+        assert_eq!(bottom_stamped_layers(&top_only), vec![0]);
+        assert_eq!(top_stamped_layers(&bottom_only), vec![5]);
+        assert_eq!(bottom_stamped_layers(&bottom_only), vec![0, 1, 2]);
+
+        // Canonical `num_solid_layers == 0` skips the whole arm: thickness
+        // alone never seeds a shell.
+        let zero_count = commit_with_config(
+            box_slices_with_layer_height(6, 20.0, 0.2),
+            with_shell_thickness(shell_test_config(Some("none"), 0, 0), Some(0.6), Some(0.6)),
+        )
+        .expect("zero-count commit");
+        assert!(top_stamped_layers(&zero_count).is_empty());
+        assert!(bottom_stamped_layers(&zero_count).is_empty());
+
+        // Default `ensure_all` vertical-shell projection carries the same
+        // thickness arms (`discover_vertical_shells`): on a sloping 8-layer
+        // wedge with count floor 1, top thickness 0.6 grows the internal-solid
+        // shell band even though horizontal scatter is bypassed.
+        let wedge = || -> Vec<SliceIR> {
+            (0..8u32)
+                .map(|index| {
+                    let x_max = 20.0 - index as f32;
+                    let mut slice = slice_with(index, vec![rect_box(0.0, 0.0, x_max, 10.0)]);
+                    slice.regions[0].effective_layer_height = 0.2;
+                    slice
+                })
+                .collect()
+        };
+        let internal_total = |slices: &[SliceIR]| -> f64 {
+            slices
+                .iter()
+                .map(|slice| area_mm2(&slice.regions[0].internal_solid_fill))
+                .sum()
+        };
+        let vertical_disabled = commit_with_config(
+            wedge(),
+            with_shell_thickness(
+                shell_test_config(Some("ensure_all"), 1, 1),
+                Some(0.0),
+                Some(0.0),
+            ),
+        )
+        .expect("vertical shell disabled commit");
+        let vertical_enabled = commit_with_config(
+            wedge(),
+            with_shell_thickness(
+                shell_test_config(Some("ensure_all"), 1, 1),
+                Some(0.6),
+                Some(0.0),
+            ),
+        )
+        .expect("vertical shell enabled commit");
+        let enabled_total = internal_total(&vertical_enabled);
+        let disabled_total = internal_total(&vertical_disabled);
+        assert!(
+            enabled_total > disabled_total + 1.0,
+            "ensure_all top thickness 0.6 must grow internal_solid_fill beyond count-only \
+             ({enabled_total} vs {disabled_total} mm2)"
+        );
+    }
+
+    /// AC-3: with default layer counts (3 top / 3 bottom) on a 6-layer 0.2 mm
+    /// box, the canonical default `top_shell_thickness = 0.6` already matches
+    /// the 3 count layers exactly; the `EPSILON` margin admits no fourth layer
+    /// and bottom stays disabled at `0.0`. The default run is byte-identical
+    /// to the thickness-disabled baseline.
+    #[test]
+    fn shell_thickness_defaults_are_identity() {
+        for mode in [Some("none"), None] {
+            let unset = commit_with_config(
+                box_slices_with_layer_height(6, 20.0, 0.2),
+                shell_test_config(mode, 3, 3),
+            )
+            .expect("default thickness commit");
+            let disabled = commit_with_config(
+                box_slices_with_layer_height(6, 20.0, 0.2),
+                with_shell_thickness(shell_test_config(mode, 3, 3), Some(0.0), Some(0.0)),
+            )
+            .expect("thickness-disabled baseline");
+            assert_eq!(
+                serde_json::to_vec(&unset).expect("serialize default run"),
+                serde_json::to_vec(&disabled).expect("serialize baseline"),
+                "mode {mode:?}: default thickness must be byte-identical to the pre-packet baseline"
+            );
+            if mode.is_some() {
+                // Horizontal Pass-2 scatter stamps shell indices; the count
+                // floor covers seed + two projected layers.
+                assert_eq!(
+                    top_stamped_layers(&unset).len(),
+                    3,
+                    "mode {mode:?}: default top shell covers exactly the 3 count layers"
+                );
+                assert_eq!(
+                    bottom_stamped_layers(&unset).len(),
+                    3,
+                    "mode {mode:?}: default bottom shell covers exactly the 3 count layers"
+                );
+            }
+            assert_eq!(
+                unset
+                    .iter()
+                    .map(|s| area_mm2(&s.regions[0].internal_solid_fill))
+                    .sum::<f64>(),
+                disabled
+                    .iter()
+                    .map(|s| area_mm2(&s.regions[0].internal_solid_fill))
+                    .sum::<f64>(),
+                "mode {mode:?}: default internal-solid area must match the disabled baseline"
+            );
+        }
+    }
+
+    /// AC-N1 (ADR-0062/0063 conformance): locked order/infill path carriers
+    /// on the sparse domain are neither clipped nor merged when
+    /// `top_shell_thickness = 2.0` extends the projection onto their layer.
+    /// The locked carriers are byte-identical to the thickness-disabled run's
+    /// locked subset; growth only unions its shadow into `top_solid_fill`.
+    #[test]
+    fn shell_thickness_bypasses_locked_paths() {
+        let locked_internal = vec![rect_box(2.0, 2.0, 5.0, 8.0)];
+        let locked_angles = vec![42.0_f32];
+        let make_fixture = || -> Vec<SliceIR> {
+            let mut slices: Vec<SliceIR> = (0..8u32)
+                .map(|index| {
+                    let x_max = if index < 5 {
+                        20.0
+                    } else {
+                        20.0 - 2.0 * (index - 4) as f32
+                    };
+                    let mut slice = slice_with(index, vec![rect_box(0.0, 0.0, x_max, 10.0)]);
+                    slice.regions[0].effective_layer_height = 0.2;
+                    slice
+                })
+                .collect();
+            // Layer 3 carries the locked carriers; it is not a depth-0 top
+            // seed (covered by layer 4) and thickness 2.0 is what projects
+            // onto it.
+            slices[3].regions[0].internal_bridge_areas = locked_internal.clone();
+            slices[3].regions[0].internal_bridge_angles_deg = locked_angles.clone();
+            slices
+        };
+        // 100% dense lower layers keep the internal-bridge gate from
+        // overwriting the pre-authored carriers, isolating the thickness arm.
+        let config_for = |top_thickness: f32| {
+            let mut config = with_shell_thickness(
+                shell_test_config(Some("none"), 1, 1),
+                Some(top_thickness),
+                Some(0.0),
+            );
+            config.sparse_infill_density = 100.0;
+            config
+        };
+
+        let disabled = commit_with_config(make_fixture(), config_for(0.0))
+            .expect("thickness-disabled locked-path commit");
+        let enabled = commit_with_config(make_fixture(), config_for(2.0))
+            .expect("thickness-grown locked-path commit");
+
+        assert!(
+            disabled[3].regions[0].top_shell_index.is_none(),
+            "fixture precondition: layer 3 must lie outside the count-only top shell"
+        );
+        assert!(
+            enabled[3].regions[0].top_shell_index.is_some()
+                && !enabled[3].regions[0].top_solid_fill.is_empty(),
+            "fixture precondition: top_shell_thickness=2.0 must extend the projection onto layer 3"
+        );
+        assert!(
+            top_stamped_layers(&enabled).len() > top_stamped_layers(&disabled).len(),
+            "thickness growth must stamp strictly more top layers than the count-only run"
+        );
+
+        assert_eq!(
+            enabled[3].regions[0].internal_bridge_areas, locked_internal,
+            "thickness growth must not clip or merge the locked internal-bridge carriers"
+        );
+        assert_eq!(
+            enabled[3].regions[0].internal_bridge_areas, disabled[3].regions[0].internal_bridge_areas,
+            "locked carrier subset must be byte-identical between thickness-on and thickness-off runs"
+        );
+        assert_eq!(
+            enabled[3].regions[0].internal_bridge_angles_deg, locked_angles,
+            "locked bridge angles must stay unchanged"
+        );
+        assert_eq!(
+            enabled[3].regions[0].internal_bridge_angles_deg,
+            disabled[3].regions[0].internal_bridge_angles_deg,
+            "locked angle subset must match the locks-off-shape run"
+        );
+        assert_eq!(
+            enabled[3].regions[0].bridge_areas, disabled[3].regions[0].bridge_areas,
+            "thickness growth must not add to or remove from locked bridge footprints"
+        );
     }
 }
 
