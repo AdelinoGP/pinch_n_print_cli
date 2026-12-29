@@ -71,6 +71,27 @@ const PLACEHOLDER_ALIASES: &[(&str, &str)] = &[
     ("temperature", "nozzle_temperature"),
 ];
 
+/// Raw adaptive bed-mesh config keys owned by this module.
+///
+/// Canonical `GCode::_do_export` reads these inputs to derive the adaptive mesh
+/// placeholders but never exposes the raw keys themselves; the generic
+/// `config.keys()` placeholder sweep therefore skips them so a template cannot
+/// resolve `[bed_mesh_min]` / `[bed_mesh_max]` / `[bed_mesh_probe_distance]` /
+/// `[adaptive_bed_mesh_margin]`.
+const BED_MESH_RAW_KEYS: &[&str] = &[
+    "bed_mesh_min",
+    "bed_mesh_max",
+    "bed_mesh_probe_distance",
+    "adaptive_bed_mesh_margin",
+];
+
+/// Canonical `PrintConfig.cpp` `init_fff_params` defaults for the bed-mesh
+/// point inputs (`coPoint`), used when a minimal `ConfigView::from_map` fixture
+/// omits the declared keys.
+const DEFAULT_BED_MESH_MIN: [f64; 2] = [-99999.0, -99999.0];
+const DEFAULT_BED_MESH_MAX: [f64; 2] = [99999.0, 99999.0];
+const DEFAULT_BED_MESH_PROBE_DISTANCE: [f64; 2] = [50.0, 50.0];
+
 /// Config keys declared with `vector_scope = "tool"` in
 /// `machine-gcode-emit.toml`; exposed as `[key[i]]` / scalar `[key]`
 /// placeholders (index 0) plus per-tool emission gates.
@@ -238,7 +259,12 @@ const ERR_MALFORMED_LAYER_MARKER: u32 = 12;
 
 #[slicer_module]
 impl PostpassModule for MachineGcodeEmit {
-    fn from_config(_config: &ConfigView) -> Result<Self, ModuleError> {
+    fn from_config(config: &ConfigView) -> Result<Self, ModuleError> {
+        // Validate the four typed bed-mesh inputs at construction so malformed
+        // point lists / margins reject before the post-pass runs (the shared
+        // resolver validates manifest bounds/types; this enforces the
+        // two-element shape the resolver's float-list arm leaves to consumers).
+        let _ = parse_bed_mesh_inputs(config)?;
         Ok(Self)
     }
 
@@ -305,6 +331,20 @@ impl PostpassModule for MachineGcodeEmit {
                 (legacy, legacy, false)
             };
 
+        // `gcode_flavor` is host-owned with no module default; an absent value
+        // means Marlin, matching `run_slice_shared`'s fallback. Only Klipper
+        // (bed start-sync gate and adaptive bed-mesh probe floor) and
+        // RepRapFirmware (`G10` spelling and `include_g10`) change behaviour
+        // here.
+        let flavor = match config.get("gcode_flavor") {
+            Some(ConfigValue::String(s)) => match s.as_str() {
+                "klipper" => FlavorClass::Klipper,
+                "reprapfirmware" => FlavorClass::RepRapFirmware,
+                _ => FlavorClass::Other,
+            },
+            _ => FlavorClass::Other,
+        };
+
         // Step 2: Build the base substitution lookup.
         let mut base_lookup: HashMap<String, String> = HashMap::new();
         base_lookup.insert(
@@ -335,9 +375,45 @@ impl PostpassModule for MachineGcodeEmit {
                 }
             }
         }
+        // Canonical `GCode::_do_export` adaptive bed-mesh placeholders: derive
+        // bounds, probe counts, and interpolation algorithm from the XY bounds
+        // of every `Move` carrying both coordinates, then publish the derived
+        // scalars in the module site-variable map. Raw inputs stay raw config
+        // values and are never published (see `BED_MESH_RAW_KEYS`).
+        let bed_mesh_inputs = parse_bed_mesh_inputs(config)?;
+        let bed_mesh = compute_adaptive_bed_mesh(
+            &bed_mesh_inputs,
+            commands,
+            matches!(flavor, FlavorClass::Klipper),
+        );
+        base_lookup.insert(
+            "adaptive_bed_mesh_min_x".to_string(),
+            format_bed_mesh_scalar(bed_mesh.min[0]),
+        );
+        base_lookup.insert(
+            "adaptive_bed_mesh_min_y".to_string(),
+            format_bed_mesh_scalar(bed_mesh.min[1]),
+        );
+        base_lookup.insert(
+            "adaptive_bed_mesh_max_x".to_string(),
+            format_bed_mesh_scalar(bed_mesh.max[0]),
+        );
+        base_lookup.insert(
+            "adaptive_bed_mesh_max_y".to_string(),
+            format_bed_mesh_scalar(bed_mesh.max[1]),
+        );
+        base_lookup.insert(
+            "bed_mesh_probe_count_x".to_string(),
+            bed_mesh.probe_count[0].to_string(),
+        );
+        base_lookup.insert(
+            "bed_mesh_probe_count_y".to_string(),
+            bed_mesh.probe_count[1].to_string(),
+        );
+        base_lookup.insert("bed_mesh_algo".to_string(), bed_mesh.algo.to_string());
         // Also include all other string/int/float keys from config for completeness.
         for key in config.keys() {
-            if base_lookup.contains_key(&key) {
+            if base_lookup.contains_key(&key) || BED_MESH_RAW_KEYS.contains(&key.as_str()) {
                 continue;
             }
             let val_str = match config.get(&key).and_then(format_placeholder_value) {
@@ -574,18 +650,6 @@ impl PostpassModule for MachineGcodeEmit {
         let multi_extruder = commands.iter().any(
             |cmd| matches!(cmd, GCodeCommand::ToolChange { from, to, .. } if *from > 0 || *to > 0),
         );
-        // `gcode_flavor` is host-owned with no module default; an absent value
-        // means Marlin, matching `run_slice_shared`'s fallback. Only Klipper
-        // (bed start-sync gate) and RepRapFirmware (`G10` spelling and
-        // `include_g10`) change behaviour here.
-        let flavor = match config.get("gcode_flavor") {
-            Some(ConfigValue::String(s)) => match s.as_str() {
-                "klipper" => FlavorClass::Klipper,
-                "reprapfirmware" => FlavorClass::RepRapFirmware,
-                _ => FlavorClass::Other,
-            },
-            _ => FlavorClass::Other,
-        };
         let is_rrf = matches!(flavor, FlavorClass::RepRapFirmware);
         // SEMM unload/cooling/park/load choreography: gated on
         // `enable_prime_tower && single_extruder_multi_material &&
@@ -1312,6 +1376,287 @@ fn collect_stream_tools(commands: &[GCodeCommand]) -> StreamToolUsage {
         usage.first_extruder_id = 0;
     }
     usage
+}
+
+/// Validated adaptive bed-mesh inputs read from the module `ConfigView`.
+struct BedMeshInputs {
+    min: [f64; 2],
+    max: [f64; 2],
+    probe_distance: [f64; 2],
+    margin: f64,
+}
+
+/// Derived adaptive bed-mesh placeholder values.
+struct AdaptiveBedMesh {
+    min: [f64; 2],
+    max: [f64; 2],
+    probe_count: [i64; 2],
+    algo: &'static str,
+}
+
+/// Canonical `GCode::_do_export` adaptive-mesh interpolation selector.
+///
+/// Canonical `GCode.cpp` selects `"lagrange"` when
+/// `probe_count_x * probe_count_y <= 6` and `"bicubic"` otherwise. Because the
+/// same block floors each axis at 3 probes, emitted products are at least 9 and
+/// the `lagrange` branch is unreachable through placeholder emission; the
+/// selector is kept exact and pinned directly by the boundary test.
+#[must_use]
+pub fn bed_mesh_algorithm(probe_count_x: i64, probe_count_y: i64) -> &'static str {
+    if probe_count_x.saturating_mul(probe_count_y) <= 6 {
+        "lagrange"
+    } else {
+        "bicubic"
+    }
+}
+
+/// Canonical `ConfigOptionFloats` serialization for adaptive-mesh bounds:
+/// stream-default double formatting (`%.6g` — six significant digits, general
+/// notation, trailing zeros trimmed).
+fn format_bed_mesh_scalar(value: f64) -> String {
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let scientific = format!("{value:.5e}");
+    let (mantissa, exponent_text) = scientific
+        .split_once('e')
+        .expect("Rust scientific formatting always contains 'e'");
+    let exponent: i32 = exponent_text
+        .parse()
+        .expect("Rust scientific exponent parses as i32");
+    let negative = mantissa.starts_with('-');
+    let digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
+    if (-4..6).contains(&exponent) {
+        let mut rendered = String::new();
+        if negative {
+            rendered.push('-');
+        }
+        if exponent >= 0 {
+            let integer_digits = exponent as usize + 1;
+            if integer_digits >= digits.len() {
+                rendered.push_str(&digits);
+                for _ in digits.len()..integer_digits {
+                    rendered.push('0');
+                }
+            } else {
+                rendered.push_str(&digits[..integer_digits]);
+                rendered.push('.');
+                rendered.push_str(&digits[integer_digits..]);
+            }
+        } else {
+            rendered.push_str("0.");
+            for _ in 0..(-exponent - 1) {
+                rendered.push('0');
+            }
+            rendered.push_str(&digits);
+        }
+        if rendered.contains('.') {
+            while rendered.ends_with('0') {
+                rendered.pop();
+            }
+            if rendered.ends_with('.') {
+                rendered.pop();
+            }
+        }
+        return rendered;
+    }
+    let trimmed = digits.trim_end_matches('0');
+    let trimmed = if trimmed.is_empty() { "0" } else { trimmed };
+    let mantissa_out = if trimmed.len() > 1 {
+        format!("{}.{}", &trimmed[..1], &trimmed[1..])
+    } else {
+        trimmed.to_string()
+    };
+    let sign = if exponent < 0 { '-' } else { '+' };
+    let magnitude = exponent.unsigned_abs();
+    let exponent_out = if magnitude < 10 {
+        format!("0{magnitude}")
+    } else {
+        magnitude.to_string()
+    };
+    format!(
+        "{}{}e{}{}",
+        if negative { "-" } else { "" },
+        mantissa_out,
+        sign,
+        exponent_out
+    )
+}
+
+fn bed_mesh_type_error(key: &str, detail: impl std::fmt::Display) -> ModuleError {
+    ModuleError::fatal(
+        20,
+        format!("TypeMismatch: {key} must be a two-element float-list ({detail})"),
+    )
+}
+
+/// Read one canonical `coPoint` input (`bed_mesh_min`, `bed_mesh_max`,
+/// `bed_mesh_probe_distance`) as a two-element float pair. Absent keys use the
+/// canonical manifest default so minimal `ConfigView::from_map` fixtures keep
+/// working; present values must be exactly two finite numeric elements.
+fn read_bed_mesh_point(
+    config: &ConfigView,
+    key: &str,
+    default: [f64; 2],
+) -> Result<[f64; 2], ModuleError> {
+    let Some(value) = config.get(key) else {
+        return Ok(default);
+    };
+    let ConfigValue::List(items) = value else {
+        return Err(bed_mesh_type_error(key, "expected a list"));
+    };
+    if items.len() != 2 {
+        return Err(bed_mesh_type_error(
+            key,
+            format!("got {} element(s)", items.len()),
+        ));
+    }
+    let mut point = [0.0_f64; 2];
+    for (index, item) in items.iter().enumerate() {
+        let coordinate = match item {
+            ConfigValue::Float(value) => *value,
+            ConfigValue::Int(value) => *value as f64,
+            _ => {
+                return Err(bed_mesh_type_error(
+                    key,
+                    format!("element {index} is not numeric"),
+                ))
+            }
+        };
+        if !coordinate.is_finite() {
+            return Err(bed_mesh_type_error(
+                key,
+                format!("element {index} is not finite"),
+            ));
+        }
+        point[index] = coordinate;
+    }
+    Ok(point)
+}
+
+/// Parse and validate the four bed-mesh config inputs.
+fn parse_bed_mesh_inputs(config: &ConfigView) -> Result<BedMeshInputs, ModuleError> {
+    let min = read_bed_mesh_point(config, "bed_mesh_min", DEFAULT_BED_MESH_MIN)?;
+    let max = read_bed_mesh_point(config, "bed_mesh_max", DEFAULT_BED_MESH_MAX)?;
+    let probe_distance = read_bed_mesh_point(
+        config,
+        "bed_mesh_probe_distance",
+        DEFAULT_BED_MESH_PROBE_DISTANCE,
+    )?;
+    if probe_distance[0] < 0.0 || probe_distance[1] < 0.0 {
+        return Err(ModuleError::fatal(
+            20,
+            format!(
+                "bed_mesh_probe_distance must be >= 0.0 per component, got [{}, {}]",
+                probe_distance[0], probe_distance[1]
+            ),
+        ));
+    }
+    let margin = match config.get("adaptive_bed_mesh_margin") {
+        None => 0.0,
+        Some(ConfigValue::Float(value)) => *value,
+        Some(ConfigValue::Int(value)) => *value as f64,
+        Some(_) => {
+            return Err(ModuleError::fatal(
+                20,
+                "TypeMismatch: adaptive_bed_mesh_margin must be a float",
+            ))
+        }
+    };
+    if !margin.is_finite() || margin < 0.0 {
+        return Err(ModuleError::fatal(
+            20,
+            format!("adaptive_bed_mesh_margin must be a finite value >= 0.0, got {margin}"),
+        ));
+    }
+    Ok(BedMeshInputs {
+        min,
+        max,
+        probe_distance,
+        margin,
+    })
+}
+
+/// Canonical per-axis probe count: floor the configured distance at `1.0` mm,
+/// then `max(3, ceil(size / distance) + 1)`.
+fn bed_mesh_probe_count(size: f64, distance: f64) -> i64 {
+    let effective_distance = distance.max(1.0);
+    let steps = (size / effective_distance).ceil();
+    if !steps.is_finite() {
+        return i64::MAX;
+    }
+    let whole = steps as i64;
+    whole.saturating_add(1).max(3)
+}
+
+/// Compute the canonical `GCode::_do_export` adaptive bed-mesh placeholders.
+///
+/// The bbox spans every `GCodeCommand::Move` carrying both `x` and `y`
+/// (including custom-G-code moves). Bounds expand by `margin`, then clamp to
+/// `bed_mesh_min` / `bed_mesh_max`; probe counts use the distance floor and
+/// minimum 3; the algorithm is chosen before the Klipper-only 4-per-axis floor.
+fn compute_adaptive_bed_mesh(
+    inputs: &BedMeshInputs,
+    commands: &[GCodeCommand],
+    klipper: bool,
+) -> AdaptiveBedMesh {
+    let mut bounds: Option<([f64; 2], [f64; 2])> = None;
+    for command in commands {
+        let GCodeCommand::Move {
+            x: Some(x),
+            y: Some(y),
+            ..
+        } = command
+        else {
+            continue;
+        };
+        let x = f64::from(*x);
+        let y = f64::from(*y);
+        if !x.is_finite() || !y.is_finite() {
+            continue;
+        }
+        match &mut bounds {
+            Some((min, max)) => {
+                min[0] = min[0].min(x);
+                min[1] = min[1].min(y);
+                max[0] = max[0].max(x);
+                max[1] = max[1].max(y);
+            }
+            None => bounds = Some(([x, y], [x, y])),
+        }
+    }
+    // Canonical `BoundingBoxf` on an empty point list leaves min = max = (0, 0)
+    // with no early-out; the same degenerate box feeds the bounds and clamps.
+    let (bbox_min, bbox_max) = bounds.unwrap_or(([0.0, 0.0], [0.0, 0.0]));
+    let min = [
+        inputs.min[0].max(bbox_min[0] - inputs.margin),
+        inputs.min[1].max(bbox_min[1] - inputs.margin),
+    ];
+    let max = [
+        inputs.max[0].min(bbox_max[0] + inputs.margin),
+        inputs.max[1].min(bbox_max[1] + inputs.margin),
+    ];
+    let size = [max[0] - min[0], max[1] - min[1]];
+    let mut probe_count = [
+        bed_mesh_probe_count(size[0], inputs.probe_distance[0]),
+        bed_mesh_probe_count(size[1], inputs.probe_distance[1]),
+    ];
+    let algo = bed_mesh_algorithm(probe_count[0], probe_count[1]);
+    // Canonical `GCode::_do_export` raises each axis to at least 4 only in the
+    // `bicubic` (`product > 6`) branch; `lagrange` keeps the minimum-3 counts.
+    if algo == "bicubic" && klipper {
+        probe_count[0] = probe_count[0].max(4);
+        probe_count[1] = probe_count[1].max(4);
+    }
+    AdaptiveBedMesh {
+        min,
+        max,
+        probe_count,
+        algo,
+    }
 }
 
 /// Read an `int` config value from `tool`'s child view, falling back to the
