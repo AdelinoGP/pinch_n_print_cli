@@ -598,6 +598,27 @@ fn constant_arm_when_no_distances() {
         point_annotations_for(&output, 0),
         vec![(1, 1, "M106 S255".to_string())]
     );
+
+    // Canonical `check_overhang_fan`: `erOverhangPerimeter` is always on,
+    // independent of `overhang_fan_threshold` and even with no distance stamps.
+    let views = vec![view(
+        0,
+        vec![entity(1, ExtrusionRole::OverhangPerimeter, plain_points())],
+    )];
+    let output = run(&threshold_50, &views);
+    assert_eq!(
+        point_annotations_for(&output, 0),
+        vec![(1, 1, "M106 S255".to_string())],
+        "OverhangPerimeter must always request the overhang fan (threshold 50%)"
+    );
+    let mut threshold_95 = pairs.clone();
+    threshold_95.push(("overhang_fan_threshold", ConfigValue::String("95%".into())));
+    let output = run(&threshold_95, &views);
+    assert_eq!(
+        point_annotations_for(&output, 0),
+        vec![(1, 1, "M106 S255".to_string())],
+        "OverhangPerimeter must always request the overhang fan (threshold 95%)"
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -395,9 +395,9 @@ fn gated_role_ratios_require_master_gate_and_match_only_their_role() {
         ),
         (
             "overhang_flow_ratio",
+            ExtrusionRole::OverhangPerimeter,
             ExtrusionRole::OuterWall,
-            ExtrusionRole::OuterWall,
-            true,
+            false,
         ),
         (
             "sparse_infill_flow_ratio",
@@ -582,10 +582,11 @@ fn first_layer_flow_ratio_compounds_and_excludes_brim_and_skirt() {
     }
 }
 
-/// AC-5: overhang-marked wall points take `overhang_flow_ratio` ahead of the
-/// wall ratio, while unmarked points on the same entity keep the wall ratio.
+/// Issue 189: `overhang_flow_ratio` belongs to the `OverhangPerimeter` role
+/// after the geometric split; classifier marks on OuterWall do not override
+/// `outer_wall_flow_ratio`.
 #[test]
-fn overhang_marked_vertices_take_overhang_flow_ratio() {
+fn overhang_perimeter_role_takes_overhang_flow_ratio_over_wall_ratios() {
     let config = config_with(&[
         bool_value("set_other_flow_ratios", true),
         float("overhang_flow_ratio", 0.5),
@@ -594,28 +595,42 @@ fn overhang_marked_vertices_take_overhang_flow_ratio() {
     ]);
     let layer = layer(
         0,
-        vec![entity(
-            1,
-            0,
-            ExtrusionRole::OuterWall,
-            vec![
-                point(0.0, 0.0, None),
-                point(10.0, 0.0, Some(1)),
-                point(20.0, 0.0, None),
-                point(30.0, 0.0, Some(3)),
-            ],
-            None,
-        )],
+        vec![
+            entity(
+                1,
+                0,
+                ExtrusionRole::OverhangPerimeter,
+                two_point_path(SEGMENT_MM, None),
+                None,
+            ),
+            entity(
+                2,
+                0,
+                ExtrusionRole::OuterWall,
+                vec![
+                    point(0.0, 10.0, None),
+                    point(10.0, 10.0, Some(1)),
+                    point(20.0, 10.0, Some(3)),
+                ],
+                None,
+            ),
+        ],
     );
     let gcode = emit_default(config, &[layer]).expect("overhang fixture must emit");
     let deltas = extrusion_deltas(&gcode);
-    assert_eq!(deltas.len(), 3, "four points must yield three segments");
-    let expected_factors = [0.5, 1.0, 0.5];
-    for (delta, factor) in deltas.iter().zip(expected_factors) {
+    assert_eq!(deltas.len(), 3, "one overhang + two outer segments");
+    assert_eq!(deltas[0].role, ExtrusionRole::OverhangPerimeter);
+    assert_close(
+        f64::from(deltas[0].e),
+        expected_e(f64::from(SEGMENT_MM), 0.5),
+        "OverhangPerimeter takes overhang_flow_ratio 0.5",
+    );
+    for (index, delta) in deltas[1..].iter().enumerate() {
+        assert_eq!(delta.role, ExtrusionRole::OuterWall);
         assert_close(
             f64::from(delta.e),
-            expected_e(10.0, factor),
-            "overhang/unmarked vertex factor",
+            expected_e(10.0, 1.0),
+            &format!("marked OuterWall segment {index} keeps outer_wall_flow_ratio"),
         );
     }
 }

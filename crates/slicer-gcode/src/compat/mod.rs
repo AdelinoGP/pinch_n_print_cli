@@ -225,6 +225,7 @@ pub fn neutral_type_label(role: &ExtrusionRole) -> &'static str {
         ExtrusionRole::OuterWall => ";TYPE:OuterWall",
         ExtrusionRole::InnerWall => ";TYPE:InnerWall",
         ExtrusionRole::ThinWall => ";TYPE:ThinWall",
+        ExtrusionRole::OverhangPerimeter => ";TYPE:OverhangPerimeter",
         ExtrusionRole::TopSolidInfill => ";TYPE:TopSolidInfill",
         ExtrusionRole::BottomSolidInfill => ";TYPE:BottomSolidInfill",
         ExtrusionRole::InternalSolidInfill => ";TYPE:InternalSolidInfill",

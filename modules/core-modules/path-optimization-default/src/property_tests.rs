@@ -444,7 +444,7 @@ fn characterized_group(role: &ExtrusionRole) -> u32 {
     match role {
         ExtrusionRole::Skirt => 0,
         ExtrusionRole::InnerWall => 1,
-        ExtrusionRole::OuterWall => 2,
+        ExtrusionRole::OuterWall | ExtrusionRole::OverhangPerimeter => 2,
         ExtrusionRole::ThinWall => 3,
         ExtrusionRole::BottomSolidInfill
         | ExtrusionRole::TopSolidInfill
@@ -482,7 +482,9 @@ fn role_group_is_documented(role: &ExtrusionRole) -> bool {
 fn segment_key(role: &ExtrusionRole) -> SegmentKey {
     match role {
         ExtrusionRole::Skirt => SegmentKey::Skirt,
-        ExtrusionRole::InnerWall | ExtrusionRole::OuterWall => SegmentKey::Wall,
+        ExtrusionRole::InnerWall | ExtrusionRole::OuterWall | ExtrusionRole::OverhangPerimeter => {
+            SegmentKey::Wall
+        }
         other => SegmentKey::Group(characterized_group(other)),
     }
 }
@@ -502,6 +504,7 @@ fn ordinary_roles() -> Vec<ExtrusionRole> {
         ExtrusionRole::Skirt,
         ExtrusionRole::InnerWall,
         ExtrusionRole::OuterWall,
+        ExtrusionRole::OverhangPerimeter,
         ExtrusionRole::ThinWall,
         ExtrusionRole::SparseInfill,
         ExtrusionRole::TopSolidInfill,

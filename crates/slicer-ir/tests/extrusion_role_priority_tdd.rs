@@ -22,6 +22,7 @@ fn default_priority_orders_correctly() {
     let all_variants: &[(ExtrusionRole, &str)] = &[
         (ExtrusionRole::Skirt, "Skirt"),
         (ExtrusionRole::OuterWall, "OuterWall"),
+        (ExtrusionRole::OverhangPerimeter, "OverhangPerimeter"),
         (ExtrusionRole::InnerWall, "InnerWall"),
         (ExtrusionRole::ThinWall, "ThinWall"),
         (ExtrusionRole::SparseInfill, "SparseInfill"),

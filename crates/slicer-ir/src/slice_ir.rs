@@ -3470,6 +3470,11 @@ pub enum ExtrusionRole {
     InnerWall,
     /// Thin wall
     ThinWall,
+    /// Overhang wall — canonical `erOverhangPerimeter` (`PerimeterGenerator.cpp`):
+    /// the wall span lying outside the previous-layer footprint grown by
+    /// `nozzle_diameter / 2`. Emitted as `;TYPE:Overhang wall` under Orca
+    /// compatibility and carries the canonical overhang flow/speed.
+    OverhangPerimeter,
     /// Top solid infill
     TopSolidInfill,
     /// Bottom solid infill
@@ -3529,6 +3534,7 @@ impl ExtrusionRole {
             Self::Skirt => 0,
             Self::Brim => 110,
             Self::OuterWall => 1000,
+            Self::OverhangPerimeter => 1250,
             Self::InnerWall => 1500,
             Self::ThinWall => 1700,
             Self::SparseInfill => 3000,
@@ -3567,6 +3573,9 @@ impl ExtrusionRole {
     /// post-process step dropped the closing repeat.
     ///
     /// Returns `true` for: `OuterWall`, `InnerWall`, `ThinWall`, `Skirt`, `Brim`.
+    /// `OverhangPerimeter` is deliberately excluded: a canonical overhang
+    /// split emits open sub-spans of a loop with that role, so an open
+    /// overhang path is legitimate rather than a dropped closing repeat.
     /// `Custom(_)` is conservatively treated as `false` — a custom-role path
     /// could be a polyline or a loop; the consumer should classify.
     pub const fn is_loop(&self) -> bool {

@@ -286,7 +286,7 @@ impl PathOptimizationDefault {
         match role {
             ExtrusionRole::Skirt => 0,
             ExtrusionRole::InnerWall => 1,
-            ExtrusionRole::OuterWall => 2,
+            ExtrusionRole::OuterWall | ExtrusionRole::OverhangPerimeter => 2,
             ExtrusionRole::ThinWall => 3,
             ExtrusionRole::BottomSolidInfill
             | ExtrusionRole::TopSolidInfill
@@ -303,7 +303,10 @@ impl PathOptimizationDefault {
     }
 
     fn is_wall(role: &ExtrusionRole) -> bool {
-        matches!(role, ExtrusionRole::InnerWall | ExtrusionRole::OuterWall)
+        matches!(
+            role,
+            ExtrusionRole::InnerWall | ExtrusionRole::OuterWall | ExtrusionRole::OverhangPerimeter
+        )
     }
 
     fn group_then_nearest_neighbor(
@@ -433,7 +436,10 @@ impl PathOptimizationDefault {
         }
         if matches!(
             destination_role,
-            ExtrusionRole::OuterWall | ExtrusionRole::InnerWall | ExtrusionRole::ThinWall
+            ExtrusionRole::OuterWall
+                | ExtrusionRole::InnerWall
+                | ExtrusionRole::ThinWall
+                | ExtrusionRole::OverhangPerimeter
         ) {
             return false;
         }

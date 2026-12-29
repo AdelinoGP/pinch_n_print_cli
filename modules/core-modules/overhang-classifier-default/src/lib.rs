@@ -52,6 +52,7 @@ fn base_speed(role: &ExtrusionRole, config: &ConfigView) -> Result<f32, ModuleEr
         ExtrusionRole::OuterWall => speed(config, "outer_wall_speed"),
         ExtrusionRole::InnerWall => speed(config, "inner_wall_speed"),
         ExtrusionRole::ThinWall => speed(config, "thin_wall_speed"),
+        ExtrusionRole::OverhangPerimeter => speed(config, "bridge_speed"),
         _ => Ok(0.0),
     }
 }
@@ -787,6 +788,42 @@ impl FinalizationModule for OverhangClassifierDefault {
 #[cfg(test)]
 mod tests {
     use super::{discrete_curvature, estimate_curled_up_height};
+
+    /// Issue 189: `erOverhangPerimeter` uses `bridge_speed` as its base speed
+    /// in canonical `GCode::_extrude`; wall roles keep their configured speeds.
+    #[test]
+    fn base_speed_maps_overhang_perimeter_to_bridge_speed() {
+        use super::{base_speed, speed};
+        use slicer_ir::{ConfigView, ExtrusionRole};
+        use std::collections::HashMap;
+
+        let config = ConfigView::from_map(HashMap::from([
+            (
+                "outer_wall_speed".to_string(),
+                slicer_ir::ConfigValue::Float(60.0),
+            ),
+            (
+                "inner_wall_speed".to_string(),
+                slicer_ir::ConfigValue::Float(55.0),
+            ),
+            (
+                "thin_wall_speed".to_string(),
+                slicer_ir::ConfigValue::Float(30.0),
+            ),
+            (
+                "bridge_speed".to_string(),
+                slicer_ir::ConfigValue::Float(25.0),
+            ),
+        ]));
+        assert_eq!(
+            base_speed(&ExtrusionRole::OverhangPerimeter, &config).unwrap(),
+            speed(&config, "bridge_speed").unwrap()
+        );
+        assert!(
+            (base_speed(&ExtrusionRole::OverhangPerimeter, &config).unwrap() - 25.0).abs() < 1e-6
+        );
+        assert!((base_speed(&ExtrusionRole::OuterWall, &config).unwrap() - 60.0).abs() < 1e-6);
+    }
 
     /// Packet 05 (MX-011, AC-7): discrete curvature keeps its sign. For
     /// consecutive directions d1 = curr - prev and d2 = next - curr a left

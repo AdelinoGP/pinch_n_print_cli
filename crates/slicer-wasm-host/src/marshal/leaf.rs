@@ -10,8 +10,8 @@ use crate::host::{
     ExPolygon, ExtrusionPath3d, ExtrusionRole, PaintSemantic, PaintValue, Point2, Point3WithWidth,
     Polygon, WallFeatureFlag, WallLoopType, WallLoopView, WitMaterialBoundarySegment,
     WitRetractMode, WitWallBoundaryType, BUILTIN_EXTRUSION_ROLE_BRIM_TAG,
-    BUILTIN_EXTRUSION_ROLE_INTERNAL_SOLID_TAG, BUILTIN_EXTRUSION_ROLE_PRIME_TOWER_TAG,
-    BUILTIN_EXTRUSION_ROLE_SKIRT_TAG,
+    BUILTIN_EXTRUSION_ROLE_INTERNAL_SOLID_TAG, BUILTIN_EXTRUSION_ROLE_OVERHANG_PERIMETER_TAG,
+    BUILTIN_EXTRUSION_ROLE_PRIME_TOWER_TAG, BUILTIN_EXTRUSION_ROLE_SKIRT_TAG,
 };
 
 // postpass type alias used by convert_postpass_retract_mode.
@@ -213,6 +213,9 @@ pub fn ir_to_wit_extrusion_role(role: &slicer_ir::ExtrusionRole) -> ExtrusionRol
         slicer_ir::ExtrusionRole::InternalSolidInfill => {
             ExtrusionRole::Custom(BUILTIN_EXTRUSION_ROLE_INTERNAL_SOLID_TAG.to_string())
         }
+        slicer_ir::ExtrusionRole::OverhangPerimeter => {
+            ExtrusionRole::Custom(BUILTIN_EXTRUSION_ROLE_OVERHANG_PERIMETER_TAG.to_string())
+        }
         slicer_ir::ExtrusionRole::GapFill => ExtrusionRole::GapFill,
         _ => ExtrusionRole::OuterWall,
     }
@@ -393,6 +396,9 @@ pub fn convert_extrusion_role(role: &ExtrusionRole) -> slicer_ir::ExtrusionRole 
         }
         ExtrusionRole::Custom(s) if s == BUILTIN_EXTRUSION_ROLE_INTERNAL_SOLID_TAG => {
             slicer_ir::ExtrusionRole::InternalSolidInfill
+        }
+        ExtrusionRole::Custom(s) if s == BUILTIN_EXTRUSION_ROLE_OVERHANG_PERIMETER_TAG => {
+            slicer_ir::ExtrusionRole::OverhangPerimeter
         }
         ExtrusionRole::Custom(s) => slicer_ir::ExtrusionRole::Custom(s.clone()),
         ExtrusionRole::GapFill => slicer_ir::ExtrusionRole::GapFill,
@@ -598,6 +604,10 @@ mod tests {
             (
                 slicer_ir::ExtrusionRole::InternalSolidInfill,
                 BUILTIN_EXTRUSION_ROLE_INTERNAL_SOLID_TAG,
+            ),
+            (
+                slicer_ir::ExtrusionRole::OverhangPerimeter,
+                BUILTIN_EXTRUSION_ROLE_OVERHANG_PERIMETER_TAG,
             ),
         ] {
             let wit = ir_to_wit_extrusion_role(&role);

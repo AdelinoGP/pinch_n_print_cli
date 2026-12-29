@@ -17,7 +17,8 @@
 use slicer_wasm_host::host::finalization_types as fm;
 use slicer_wasm_host::host::{
     ExtrusionPath3d, ExtrusionRole, FinalizationBuilderPush, HostExecutionContextBuilder,
-    Point3WithWidth, BUILTIN_EXTRUSION_ROLE_PRIME_TOWER_TAG, BUILTIN_EXTRUSION_ROLE_SKIRT_TAG,
+    Point3WithWidth, BUILTIN_EXTRUSION_ROLE_OVERHANG_PERIMETER_TAG,
+    BUILTIN_EXTRUSION_ROLE_PRIME_TOWER_TAG, BUILTIN_EXTRUSION_ROLE_SKIRT_TAG,
 };
 
 fn make_finalization_path(role_tag: &str) -> ExtrusionPath3d {
@@ -58,6 +59,10 @@ fn finalization_role_round_trip() {
         (
             BUILTIN_EXTRUSION_ROLE_PRIME_TOWER_TAG,
             slicer_ir::ExtrusionRole::PrimeTower,
+        ),
+        (
+            BUILTIN_EXTRUSION_ROLE_OVERHANG_PERIMETER_TAG,
+            slicer_ir::ExtrusionRole::OverhangPerimeter,
         ),
     ];
 

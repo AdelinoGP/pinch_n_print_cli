@@ -66,4 +66,25 @@ reversal decision.
 
 ## Answer
 
-_(unresolved — decide and implement, or record the superseding divergence.)_
+**Implemented.** The geometric split is required for canonical printed
+geometry: the port now splits wall loops in both holders under
+`detect_overhang_wall && layer_index > support_raft_layers` against the
+previous-layer footprint grown by `nozzle_diameter / 2` (sparse-boundary
+contract skips layers with empty `overhang_areas`). Supported spans retain the
+wall role/width/flow; spans outside the grown footprint become
+`ExtrusionRole::OverhangPerimeter` (reserved WIT tag
+`slicer.builtin/overhang-perimeter@1`) with the canonical `overhang_flow`
+resolved from `LayerRegion::bridging_flow` (`CanonicalFlow` width/height/area,
+plus arachne's `thick_polyline_to_multi_path` per-vertex width rule). Split
+pieces are emitted as separate open `WallLoop`s (or a whole closed loop when
+entirely supported/overhang), preserving parallel arrays and closing-repeat
+invariants; splitting runs after steep reversal so reversed loops' split parts
+follow the loop direction. The emitter labels the role `;TYPE:Overhang wall`
+under Orca compatibility, uses `bridge_speed` as its base speed, uses
+`bridge_acceleration`, takes role-based `overhang_flow_ratio`, and part-cooling
+treats it as always-overhang-fan; pressure-equalizer's external-only gate
+admits it. The obsolete point-level `overhang_flow_ratio` / acceleration
+substitute is removed from canonical selection, and `overhang-classifier` maps
+the role to `bridge_speed` for dynamic bands. Rule 8 visual review against
+installed OrcaSlicer is recorded in the implementation handoff (stepped
+cantilever `pkt55-overhang-on` compare).

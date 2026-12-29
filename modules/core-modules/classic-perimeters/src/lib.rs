@@ -26,15 +26,16 @@ use slicer_core::algos::top_surface_expansion::{
     TopOverlap, TopRegionQuery,
 };
 use slicer_core::flow::{
-    bridging_flow, line_width_to_spacing, resolve_role_width, RoleWidthContext,
+    bridging_flow, line_width_to_spacing, overhang_flow_point, resolve_overhang_flow,
+    resolve_role_width, RoleWidthContext,
 };
 use slicer_core::perimeter_spatial::{
     expolygon_to_path3d_indexed, PathAnnotationMode, PerimeterSpatialContext,
 };
 use slicer_core::perimeter_utils::{
     apply_seam_paint_bias, build_wall_flags, generate_sharp_corner_seam_candidates, island_of,
-    reorient_steep_walls, seam_paint_boxes, wall_sequence_reorder, LowerFootprint,
-    SteepOverhangParams, SteepWallMeta, WallSequence, NO_ISLAND,
+    reorient_steep_walls, seam_paint_boxes, split_wall_loop_overhang, wall_sequence_reorder,
+    LowerFootprint, OverhangWallSpec, SteepOverhangParams, SteepWallMeta, WallSequence, NO_ISLAND,
 };
 use slicer_core::polygon_ops::{
     difference, offset2_ex, opening_ex, opening_is_empty, remove_small_and_small_holes, union,
@@ -164,6 +165,8 @@ impl LayerModule for ClassicPerimeters {
         // which returns `1.125 * nozzle_diameter` for both `frExternalPerimeter`
         // and `frPerimeter`. `resolve_role_width` implements that fallback; a
         // zero `legacy_line_width` is the auto sentinel, not a literal width.
+        let bridge_line_width =
+            _config.require_abs_value("bridge_line_width", nozzle_diameter as f64)? as f32;
         let width_context = RoleWidthContext {
             line_width: legacy_line_width,
             nozzle_diameter,
@@ -171,9 +174,7 @@ impl LayerModule for ClassicPerimeters {
             // `base_key = "nozzle_diameter"` in the manifest: read with
             // `require_abs_value` against the nozzle base, NOT `require_float`
             // (packet 06 locked assumption, mirrors arachne-perimeters).
-            bridge_line_width: _config
-                .require_abs_value("bridge_line_width", nozzle_diameter as f64)?
-                as f32,
+            bridge_line_width,
             initial_layer_line_width: _config
                 .require_abs_value("initial_layer_line_width", nozzle_diameter as f64)?
                 as f32,
@@ -381,6 +382,23 @@ impl LayerModule for ClassicPerimeters {
         // invocation, applied per-vertex in emit_walls wherever is_bridge is true.
         let bridge_flow_ratio = _config.require_float("bridge_flow")? as f32;
         let thick_bridges = _config.require_bool("thick_bridges")?;
+        // Canonical overhang flow (`LayerRegion::bridging_flow(frPerimeter,
+        // thick_bridges)`) used for every `ExtrusionRole::OverhangPerimeter`
+        // span produced by the geometric split below.
+        let overhang_flow = resolve_overhang_flow(
+            bridge_flow_ratio,
+            thick_bridges,
+            nozzle_diameter,
+            bridge_line_width,
+            inner_wall_line_width,
+            layer_height,
+        );
+        let (overhang_width_mm, overhang_flow_factor) =
+            overhang_flow_point(&overhang_flow, inner_wall_line_width, layer_height, false);
+        let overhang_spec = OverhangWallSpec::Constant {
+            width_mm: overhang_width_mm,
+            flow_factor: overhang_flow_factor,
+        };
 
         // Consume-only-when-read (t20): the per-vertex overhang stamps are
         // read only by overhang-classifier-default, and only when its own
@@ -410,7 +428,15 @@ impl LayerModule for ClassicPerimeters {
                 continue;
             }
             let prev_layer_boundary = region.prev_layer_boundary();
-            let lower_footprint = if steep_params.eligible {
+            // Canonical `detect_overhang_wall && layer_id > raft_layers`
+            // geometric split runs only when the layer actually carries an
+            // overhang area (PnP's sparse boundary contract: empty
+            // `overhang_areas()` means every wall lies inside the previous
+            // footprint).
+            let split_overhang_wall = detect_overhang_wall
+                && layer_index > raft_layers
+                && !region.overhang_areas().is_empty();
+            let lower_footprint = if steep_params.eligible || split_overhang_wall {
                 LowerFootprint::new(
                     prev_layer_boundary,
                     !region.overhang_areas().is_empty(),
@@ -421,6 +447,7 @@ impl LayerModule for ClassicPerimeters {
                 // entirely; `reorient_steep_walls` returns immediately.
                 LowerFootprint::new(&[], false, nozzle_diameter as f64)
             };
+            let overhang_split = split_overhang_wall.then_some(&overhang_spec);
             let spatial_context = PerimeterSpatialContext::new(
                 prev_layer_boundary,
                 region.overhang_band_width_mm(),
@@ -555,6 +582,7 @@ impl LayerModule for ClassicPerimeters {
                         planar_annotation_mode,
                         &steep_params,
                         &lower_footprint,
+                        overhang_split,
                         None,
                     )?;
                 }
@@ -587,6 +615,7 @@ impl LayerModule for ClassicPerimeters {
                         planar_annotation_mode,
                         &steep_params,
                         &lower_footprint,
+                        overhang_split,
                         None,
                     )?;
                 }
@@ -634,6 +663,7 @@ impl LayerModule for ClassicPerimeters {
                     planar_annotation_mode,
                     &steep_params,
                     &lower_footprint,
+                    overhang_split,
                     Some(mode),
                 )?;
             } else if only_one_wall_top && top_shell == Some(0) && !is_topmost_top_region {
@@ -676,6 +706,7 @@ impl LayerModule for ClassicPerimeters {
                     planar_annotation_mode,
                     &steep_params,
                     &lower_footprint,
+                    overhang_split,
                     Some(mode),
                 )?;
             } else if only_one_wall_top && matches!(top_shell, Some(n) if n > 0) {
@@ -713,6 +744,7 @@ impl LayerModule for ClassicPerimeters {
                         planar_annotation_mode,
                         &steep_params,
                         &lower_footprint,
+                        overhang_split,
                         None,
                     )?;
                 }
@@ -745,6 +777,7 @@ impl LayerModule for ClassicPerimeters {
                         planar_annotation_mode,
                         &steep_params,
                         &lower_footprint,
+                        overhang_split,
                         None,
                     )?;
                 }
@@ -777,6 +810,7 @@ impl LayerModule for ClassicPerimeters {
                     planar_annotation_mode,
                     &steep_params,
                     &lower_footprint,
+                    overhang_split,
                     None,
                 )?;
             }
@@ -852,6 +886,7 @@ impl ClassicPerimeters {
         annotation_mode: PathAnnotationMode,
         steep_params: &SteepOverhangParams,
         lower_footprint: &LowerFootprint,
+        overhang_split: Option<&OverhangWallSpec>,
         one_wall_top_mode: Option<OneWallTopMode<'_>>,
     ) -> Result<(), ModuleError> {
         // P109 degeneracy guard: a contour needs >=3 non-collinear vertices
@@ -1238,6 +1273,19 @@ impl ClassicPerimeters {
             let mut wall_refs: Vec<&mut WallLoop> = walls.iter_mut().collect();
             reorient_steep_walls(&mut wall_refs, &metas, lower_footprint, steep_params);
         }
+
+        // Canonical overhang-wall geometric split (ticket 189): runs after the
+        // steep reversal so split spans follow the closed loop's direction.
+        let mut walls = if let Some(spec) = overhang_split {
+            walls
+                .into_iter()
+                .flat_map(|wall| {
+                    split_wall_loop_overhang(&wall, &lower_footprint.grown_half_nozzle, spec)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            walls
+        };
 
         // R1 (P105 AC-7): precise mode reorders inner walls before outer.
         // When precise_outer_wall is active (gated on InnerOuter), emit inner

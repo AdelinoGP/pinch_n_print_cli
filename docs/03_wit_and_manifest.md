@@ -611,6 +611,7 @@ losslessly through reserved `custom(string)` tags:
 - `Skirt` maps to `custom("slicer.builtin/skirt@1")`
 - `Brim` maps to `custom("slicer.builtin/brim@1")`
 - `InternalSolidInfill` maps to `custom("slicer.builtin/internal-solid-infill@1")`
+- `OverhangPerimeter` maps to `custom("slicer.builtin/overhang-perimeter@1")`
 - `InternalBridgeInfill` maps to the dedicated `internal-bridge-infill` WIT variant.
 - Third-party modules must not mint any reserved `slicer.builtin/…` tag.
 

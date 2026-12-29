@@ -56,12 +56,6 @@ fn entity(id: u64, role: ExtrusionRole, tool: u32) -> PrintEntity {
     }
 }
 
-fn overhang_marked_entity(id: u64, role: ExtrusionRole, tool: u32) -> PrintEntity {
-    let mut entity = entity(id, role, tool);
-    entity.path.points[0].overhang_quartile = Some(1);
-    entity
-}
-
 fn travel(entity_id: u64, x: f32, y: f32) -> TravelMove {
     // exhaustive: fixture pins every TravelMove field.
     TravelMove {
@@ -231,8 +225,8 @@ fn default_config_marlin2_emits_canonical_acceleration_sequence() {
 }
 
 /// AC-2: canonical 8-step print precedence with distinct values per role,
-/// including `ThinWall -> inner`, `BridgeInfill`/`InternalBridgeInfill` and an
-/// overhang-marked wall -> bridge, `BottomSolidInfill`/`GapFill`/support/
+/// including `ThinWall -> inner`, `BridgeInfill`/`InternalBridgeInfill` and
+/// `OverhangPerimeter -> bridge` (canonical `is_bridge`), `BottomSolidInfill`/`GapFill`/support/
 /// `Skirt`/`Brim` -> default; layer-0 print uses `initial_layer_acceleration`;
 /// layer-0 travel uses `initial_layer_travel_acceleration` (50% -> 5000) and
 /// layer-1 travel uses `travel_acceleration` (9000).
@@ -272,7 +266,7 @@ fn role_precedence_and_travel_selection_match_canonical_order() {
                 entity(12, ExtrusionRole::SupportMaterial, 0),
                 entity(13, ExtrusionRole::Skirt, 0),
                 entity(14, ExtrusionRole::Brim, 0),
-                overhang_marked_entity(15, ExtrusionRole::OuterWall, 0),
+                entity(15, ExtrusionRole::OverhangPerimeter, 0),
             ],
             vec![travel(15, 25.0, 25.0)],
         ),
@@ -321,7 +315,7 @@ fn zero_role_acceleration_arms_fall_through_to_default() {
                 entity(3, ExtrusionRole::TopSolidInfill, 0),
                 entity(4, ExtrusionRole::SparseInfill, 0),
                 entity(5, ExtrusionRole::InternalSolidInfill, 0),
-                overhang_marked_entity(6, ExtrusionRole::OuterWall, 0),
+                entity(6, ExtrusionRole::OverhangPerimeter, 0),
             ],
             Vec::new(),
         ),

@@ -388,7 +388,13 @@ pub fn contour_path_with_hits(
     }
 
     let mut output: Vec<Point3WithWidth> = contoured.into_iter().map(|(_, p)| p).collect();
-    if role.is_loop() {
+    let input_closed = points.len() >= 2
+        && points.first().is_some_and(|first| {
+            points
+                .last()
+                .is_some_and(|last| first.x == last.x && first.y == last.y)
+        });
+    if role.is_loop() && input_closed {
         if let (Some(first), Some(last)) = (output.first().copied(), output.last().copied()) {
             if let Some(last_mut) = output.last_mut() {
                 last_mut.x = first.x;

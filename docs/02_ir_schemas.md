@@ -1591,7 +1591,7 @@ mirrors that exactly.
 Invariants:
 
 - `overhang_quartile` is populated ONLY for roles in
-  `{OuterWall, InnerWall, ThinWall}`. All other roles remain `None`
+  `{OuterWall, InnerWall, ThinWall, OverhangPerimeter}`. All other roles remain `None`
   even when overhanging — bridge-family, infill, supports, and ironing
   use their own role base speeds; overhang modulation applies to walls
   only.
@@ -2446,6 +2446,7 @@ Values below are ordered as they print (lowest first) and mirror
 | `Skirt`               | 0    |
 | `Brim`                | 110  |
 | `OuterWall`           | 1000 |
+| `OverhangPerimeter`   | 1250 |
 | `InnerWall`           | 1500 |
 | `ThinWall`            | 1700 |
 | `GapFill`             | 2000 |
@@ -2841,7 +2842,7 @@ Per-role tolerance dispatch (consumed by `tolerance_for_role` in
 
 | `ExtrusionRole`                                                                  | Tolerance source     |
 |----------------------------------------------------------------------------------|----------------------|
-| `OuterWall`, `InnerWall`, `ThinWall`, `Skirt`, `Brim`, `GapFill`, `RaftInfill`    | `gcode_resolution`   |
+| `OuterWall`, `InnerWall`, `ThinWall`, `OverhangPerimeter`, `Skirt`, `Brim`, `GapFill`, `RaftInfill` | `gcode_resolution` |
 | `SparseInfill`, `TopSolidInfill`, `BottomSolidInfill`, `InternalSolidInfill`, `BridgeInfill`, `Ironing`, `WipeTower`, `PrimeTower` | `infill_resolution`  |
 | `SupportMaterial`, `SupportInterface`                                            | `support_resolution` |
 | Travel (synthetic — no `ExtrusionRole`), `Custom(_)` (unknown)                   | `0.0` (no D-P)       |

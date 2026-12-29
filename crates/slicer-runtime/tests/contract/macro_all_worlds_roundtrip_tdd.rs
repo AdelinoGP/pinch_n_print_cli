@@ -860,6 +860,11 @@ fn extrusion_role_builtin_tags_roundtrip() {
             BUILTIN_EXTRUSION_ROLE_SKIRT_TAG,
             slicer_ir::ExtrusionRole::Skirt,
         ),
+        (
+            slicer_ir::ExtrusionRole::OverhangPerimeter,
+            "slicer.builtin/overhang-perimeter@1",
+            slicer_ir::ExtrusionRole::OverhangPerimeter,
+        ),
     ];
 
     for (ir_role, expected_tag, expected_ir) in cases {
@@ -869,6 +874,9 @@ fn extrusion_role_builtin_tags_roundtrip() {
             }
             slicer_ir::ExtrusionRole::Skirt => {
                 WitExtrusionRole::Custom(BUILTIN_EXTRUSION_ROLE_SKIRT_TAG.to_string())
+            }
+            slicer_ir::ExtrusionRole::OverhangPerimeter => {
+                WitExtrusionRole::Custom("slicer.builtin/overhang-perimeter@1".to_string())
             }
             _ => unreachable!("test only covers built-in reserved roles"),
         };

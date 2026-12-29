@@ -19,48 +19,20 @@ pub fn required_percent_magnitude(config: &ConfigView, key: &str) -> Result<f32,
     }
 }
 
-/// Whether `set_other_flow_ratios && overhang_flow_ratio != 1.0` makes the
-/// emitter consume the per-vertex overhang stamps (`GCode::_extrude`'s
-/// overhang flow-ratio branch, ticket 142).
-///
-/// Read leniently: manifests that predate the flow-ratio keys (and fixture
-/// `ConfigView`s) omit them, which reads as the canonical inactive default
-/// (`false` / `1.0`).
-fn overhang_flow_ratio_active(config: &ConfigView) -> bool {
-    let enabled = match config.get("set_other_flow_ratios") {
-        Some(ConfigValue::Bool(value)) => *value,
-        Some(ConfigValue::Int(value)) => *value != 0,
-        _ => false,
-    };
-    if !enabled {
-        return false;
-    }
-    let ratio = match config.get("overhang_flow_ratio") {
-        Some(ConfigValue::Float(value)) => *value,
-        Some(ConfigValue::Int(value)) => *value as f64,
-        Some(ConfigValue::String(text)) => text.trim().parse::<f64>().unwrap_or(1.0),
-        _ => 1.0,
-    };
-    ratio != 1.0
-}
-
 /// Whether this slice's config makes any consumer read the per-vertex
 /// overhang annotations (`overhang_quartile` / `overhang_distance_mm`).
 ///
 /// True when the overhang-classifier speed path is live
 /// (`enable_overhang_speed` on and at least one `overhang_{1..4}_4_speed` band
-/// non-zero) or when `set_other_flow_ratios && overhang_flow_ratio != 1.0`
-/// makes the emitter's `_extrude` flow-ratio block read the stamps. The
-/// classifier calls this same helper, so the producer (`classic-perimeters` /
-/// `arachne-perimeters`) and the consumer cannot disagree.
+/// non-zero). The classifier calls this same helper, so the producer
+/// (`classic-perimeters` / `arachne-perimeters`) and the consumer cannot
+/// disagree. `overhang_flow_ratio` is role-based (`erOverhangPerimeter`) after
+/// the ticket-189 geometric split, so it no longer requires point stamps.
 ///
 /// The bands are `float_or_percent` and are host-expanded to absolute values
 /// before a module's `ConfigView` is bound, so `require_float` is the same
 /// read the classifier has always performed.
 pub fn overhang_annotations_consumed(config: &ConfigView) -> Result<bool, ConfigReadError> {
-    if overhang_flow_ratio_active(config) {
-        return Ok(true);
-    }
     if !config.require_bool("enable_overhang_speed")? {
         return Ok(false);
     }
@@ -193,13 +165,13 @@ mod tests {
     }
 
     #[test]
-    fn overhang_flow_ratio_activates_annotations_when_speed_is_off() {
+    fn overhang_flow_ratio_does_not_activate_stamps_after_role_split() {
+        // Issue 189 made `overhang_flow_ratio` role-based
+        // (`erOverhangPerimeter`), so it no longer reads per-vertex stamps.
         let speed_off = with_flow_ratio(view(false, [0.0; 4]), true, 0.5);
-        assert!(overhang_annotations_consumed(&speed_off).unwrap());
-        assert!(overhang_annotations_consumed_or_inactive(&speed_off));
+        assert!(!overhang_annotations_consumed(&speed_off).unwrap());
+        assert!(!overhang_annotations_consumed_or_inactive(&speed_off));
 
-        // Gate off, ratio 1.0, or only the overhang-ratio keys active with
-        // the speed bands non-zero must reflect the speed predicate.
         assert!(!overhang_annotations_consumed(&with_flow_ratio(
             view(false, [0.0; 4]),
             false,
@@ -210,6 +182,7 @@ mod tests {
             !overhang_annotations_consumed(&with_flow_ratio(view(false, [0.0; 4]), true, 1.0))
                 .unwrap()
         );
+        // The speed predicate still drives stamps when bands are non-zero.
         assert!(overhang_annotations_consumed(&with_flow_ratio(
             view(true, [0.0, 0.0, 30.0, 0.0]),
             false,

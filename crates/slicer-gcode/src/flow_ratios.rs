@@ -266,15 +266,15 @@ impl FlowRatioConfig {
     ///
     /// Mirrors canonical `GCode::_extrude`'s mutually exclusive
     /// unconditional branch (`TopSolidInfill` / `BottomSolidInfill` / `Brim`),
-    /// the `set_other_flow_ratios`-gated role branch (where an overhang-marked
-    /// wall point takes `overhang_flow_ratio` ahead of the wall ratios), and
-    /// the first-layer modifier (layer 0, excluding `Brim` and `Skirt`,
-    /// including `WipeTower`).
+    /// the `set_other_flow_ratios`-gated role branch (where
+    /// `OverhangPerimeter` takes `overhang_flow_ratio` and wall roles take
+    /// their wall ratios), and the first-layer modifier (layer 0, excluding
+    /// `Brim` and `Skirt`, including `WipeTower`).
     pub fn role_flow_multiplier(
         &self,
         role: &ExtrusionRole,
         tool_filament_flow_ratio: f64,
-        is_overhang_point: bool,
+        _is_overhang_point: bool,
         is_first_layer: bool,
     ) -> f64 {
         let unconditional_role_ratio = match role {
@@ -284,28 +284,22 @@ impl FlowRatioConfig {
             _ => 1.0,
         };
         let gated_role_ratio = if self.set_other_flow_ratios {
-            if is_overhang_point
-                && matches!(
-                    role,
-                    ExtrusionRole::OuterWall | ExtrusionRole::InnerWall | ExtrusionRole::ThinWall
-                )
-            {
-                self.overhang_flow_ratio
-            } else {
-                match role {
-                    ExtrusionRole::OuterWall => self.outer_wall_flow_ratio,
-                    ExtrusionRole::InnerWall | ExtrusionRole::ThinWall => {
-                        self.inner_wall_flow_ratio
-                    }
-                    ExtrusionRole::SparseInfill => self.sparse_infill_flow_ratio,
-                    ExtrusionRole::InternalSolidInfill => self.internal_solid_infill_flow_ratio,
-                    ExtrusionRole::GapFill => self.gap_fill_flow_ratio,
-                    ExtrusionRole::SupportMaterial => self.support_flow_ratio,
-                    ExtrusionRole::SupportInterface | ExtrusionRole::SupportBaseInterface => {
-                        self.support_interface_flow_ratio
-                    }
-                    _ => 1.0,
+            match role {
+                // Canonical `GCode::_extrude`: `erOverhangPerimeter` takes
+                // `overhang_flow_ratio`. Selection is role-based after the
+                // ticket-189 geometric split; wall roles never take the
+                // overhang ratio from per-point classifier marks.
+                ExtrusionRole::OverhangPerimeter => self.overhang_flow_ratio,
+                ExtrusionRole::OuterWall => self.outer_wall_flow_ratio,
+                ExtrusionRole::InnerWall | ExtrusionRole::ThinWall => self.inner_wall_flow_ratio,
+                ExtrusionRole::SparseInfill => self.sparse_infill_flow_ratio,
+                ExtrusionRole::InternalSolidInfill => self.internal_solid_infill_flow_ratio,
+                ExtrusionRole::GapFill => self.gap_fill_flow_ratio,
+                ExtrusionRole::SupportMaterial => self.support_flow_ratio,
+                ExtrusionRole::SupportInterface | ExtrusionRole::SupportBaseInterface => {
+                    self.support_interface_flow_ratio
                 }
+                _ => 1.0,
             }
         } else {
             1.0
@@ -656,11 +650,15 @@ mod tests {
             ratios.role_flow_multiplier(&ExtrusionRole::Skirt, 0.9, false, true),
             0.8 * 0.9,
         );
-        // Overhang-marked wall point takes overhang_flow_ratio over the wall
-        // ratio; an unmarked point takes the wall ratio.
+        // OverhangPerimeter takes overhang_flow_ratio; a point-level
+        // classifier mark on OuterWall does not override the role ratio.
+        close(
+            ratios.role_flow_multiplier(&ExtrusionRole::OverhangPerimeter, 0.9, false, false),
+            0.8 * 0.9 * 0.2,
+        );
         close(
             ratios.role_flow_multiplier(&ExtrusionRole::OuterWall, 0.9, true, false),
-            0.8 * 0.9 * 0.2,
+            0.8 * 0.9 * 0.4,
         );
         close(
             ratios.role_flow_multiplier(&ExtrusionRole::OuterWall, 0.9, false, false),

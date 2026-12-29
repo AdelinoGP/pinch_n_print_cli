@@ -331,14 +331,22 @@ fn internal_only_supported_portion() {
         outer_wall(&on).path.points,
         "supported outer loop skipped with internal_only"
     );
-    let mut saw_inner_reversed = false;
-    for (before, after) in off.iter().zip(on.iter()) {
-        if before.perimeter_index > 0 {
-            assert_reversed_wall(before, after, "steep inner loop");
-            saw_inner_reversed = true;
-        }
+    let off_inner: Vec<_> = off.iter().filter(|wall| wall.perimeter_index > 0).collect();
+    let on_inner: Vec<_> = on.iter().filter(|wall| wall.perimeter_index > 0).collect();
+    assert_eq!(
+        off_inner.len(),
+        on_inner.len(),
+        "reversal must not change the split inner piece count"
+    );
+    assert!(!off_inner.is_empty(), "fixture must emit inner loops");
+    for (before, after) in off_inner.iter().zip(on_inner.iter().rev()) {
+        let mut expected = before.path.points.clone();
+        expected.reverse();
+        assert_eq!(
+            after.path.points, expected,
+            "steep inner loop: split piece must follow the reversed loop direction"
+        );
     }
-    assert!(saw_inner_reversed, "fixture must emit inner loops");
 
     // Fully unsupported outer loop: prev central square 2 mm; outer reverses.
     let regions = vec![square_region(Some(2.0), true)];
@@ -629,8 +637,10 @@ fn feature_off_is_inert() {
         let walls = run_walls(&variant, &regions, 1);
         assert_eq!(baseline.len(), walls.len());
         for (base, got) in baseline.iter().zip(walls.iter()) {
+            let base_positions: Vec<_> = base.path.points.iter().map(|p| (p.x, p.y, p.z)).collect();
+            let got_positions: Vec<_> = got.path.points.iter().map(|p| (p.x, p.y, p.z)).collect();
             assert_eq!(
-                base.path.points, got.path.points,
+                base_positions, got_positions,
                 "with overhang_reverse=false, other keys must not change point order"
             );
         }
@@ -656,7 +666,9 @@ fn even_raft_and_supported_layers_never_reverse() {
         .build();
     let walls = run_walls(&on_no_detect, &regions, 2);
     for (before, after) in base.iter().zip(walls.iter()) {
-        assert_eq!(before.path.points, after.path.points);
+        let before_positions: Vec<_> = before.path.points.iter().map(|p| (p.x, p.y, p.z)).collect();
+        let after_positions: Vec<_> = after.path.points.iter().map(|p| (p.x, p.y, p.z)).collect();
+        assert_eq!(before_positions, after_positions);
     }
 
     // Raft layer never reverses (odd layer 1 with raft 1).
