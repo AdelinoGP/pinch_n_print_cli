@@ -148,6 +148,49 @@ fn expected_width(input_width: f32, sample: f32) -> f32 {
 }
 
 // ============================================================================
+// AC-8 (packet orca-feature-gaps_10): classic provably ignores the three
+// coherent-noise parameters
+// ============================================================================
+
+#[test]
+fn classic_output_is_byte_identical_across_all_three_noise_parameters() {
+    let base_config = config_for("external", true, "displacement");
+    let input = gate_walls();
+    let baseline = run_once(&base_config, 1, input.clone());
+    assert!(
+        baseline[0].path.points.len() > input[0].path.points.len(),
+        "fixture must actually perturb the outer loop"
+    );
+
+    let with_params = |scale: f64, octaves: i64, persistence: f64| {
+        base_config_builder()
+            .string("fuzzy_skin", "external")
+            .bool("fuzzy_skin_first_layer", true)
+            .string("fuzzy_skin_mode", "displacement")
+            .float("fuzzy_skin_scale", scale)
+            .int("fuzzy_skin_octaves", octaves)
+            .float("fuzzy_skin_persistence", persistence)
+            .build()
+    };
+
+    for config in [
+        with_params(0.1, 4, 0.5),
+        with_params(500.0, 4, 0.5),
+        with_params(1.0, 1, 0.5),
+        with_params(1.0, 10, 0.5),
+        with_params(1.0, 4, 0.01),
+        with_params(1.0, 4, 1.0),
+    ] {
+        let output = run_once(&config, 1, input.clone());
+        assert_eq!(
+            output, baseline,
+            "classic (UniformNoise) takes no frequency/octave/persistence \
+             setter; output must be byte-identical across noise parameter values"
+        );
+    }
+}
+
+// ============================================================================
 // AC-2: canonical `should_fuzzify` six-value loop-selection gate
 // ============================================================================
 

@@ -39,14 +39,18 @@ pub use dag_cli::{
     DependsOut, GlobalEdgeOut, ModuleOut, StageEdgeOut, StageOut, StageSummary, StagesOut,
 };
 pub use execution_plan::{
-    bind_module_config_view, build_execution_plan, dedup_same_claim_modules_for_test,
-    dedup_same_claim_modules_with_lifecycle, dedup_same_claim_modules_with_typed_wall_generator,
-    dedup_same_claim_modules_with_wall_generator, parse_cli_config_source, select_support_family,
-    validate_support_family_pairing, CompiledModuleBuilder, CompiledModuleStatic, CompiledStage,
-    ConfigSourceParseError, ExecutionModuleBinding, ExecutionPlan, ExecutionPlanError,
-    ExecutionPlanRequest, IrAccessMask, RegionMapContributor, SortedStageModules,
-    SupportFamilyPairingError, DEFAULT_REGION_MAP_CAP, DEFAULT_WALL_GENERATOR, MAX_LAYER_INDEX,
-    REGION_MAP_TOP_CONTRIBUTORS, STAGE_ORDER, SUPPORT_FAMILY_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
+    bind_module_config_view, build_execution_plan, claim_selector_rule_for_claim,
+    dedup_same_claim_modules_for_test, dedup_same_claim_modules_with_lifecycle,
+    dedup_same_claim_modules_with_selectors, dedup_same_claim_modules_with_typed_wall_generator,
+    dedup_same_claim_modules_with_wall_generator, parse_cli_config_source,
+    resolve_claim_selector_value, select_support_family, validate_support_family_pairing,
+    ClaimSelectionError, ClaimSelectorOption, ClaimSelectorRule, CompiledModuleBuilder,
+    CompiledModuleStatic, CompiledStage, ConfigSourceParseError, ExecutionModuleBinding,
+    ExecutionPlan, ExecutionPlanError, ExecutionPlanRequest, IrAccessMask, RegionMapContributor,
+    SortedStageModules, SupportFamilyPairingError, UnknownSelectorPolicy, CLAIM_SELECTOR_RULES,
+    DEFAULT_FUZZY_SKIN_NOISE_TYPE, DEFAULT_REGION_MAP_CAP, DEFAULT_WALL_GENERATOR,
+    FUZZY_SKIN_NOISE_TYPE_CONFIG_KEY, MAX_LAYER_INDEX, REGION_MAP_TOP_CONTRIBUTORS, STAGE_ORDER,
+    SUPPORT_FAMILY_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
 };
 pub use instrumentation::{compute_serial_edges_for_stage, EdgeReason, SerialEdge};
 pub use lifecycle::{

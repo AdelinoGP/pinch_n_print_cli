@@ -1,0 +1,16 @@
+[package]
+name = "billow-fuzzy-skin-guest"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+billow-fuzzy-skin = { path = "..", default-features = false }
+
+[workspace]
+
+[features]
+default = []
+wasm-guest = ["billow-fuzzy-skin/wasm-guest"]

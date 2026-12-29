@@ -520,6 +520,13 @@ fn config_block_map_is_registry_driven() {
             "belt_z_shift",
             "filament_flush_temp_fast",
             "flush_multiplier_fast",
+            "fuzzy_skin_layers_between_ripple_offset",
+            "fuzzy_skin_noise_type",
+            "fuzzy_skin_octaves",
+            "fuzzy_skin_persistence",
+            "fuzzy_skin_ripple_offset",
+            "fuzzy_skin_ripples_per_layer",
+            "fuzzy_skin_scale",
             "interlocking_beam",
             "mmu_segmented_region_interlocking_depth",
             "mmu_segmented_region_max_width",
@@ -537,7 +544,7 @@ fn config_block_map_is_registry_driven() {
         ]
         .into_iter()
         .collect::<BTreeSet<_>>(),
-        "exactly the eighteen declared keys carry config_block = false"
+        "exactly the twenty-five declared keys carry config_block = false"
     );
 
     assert!(

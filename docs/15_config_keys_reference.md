@@ -129,6 +129,14 @@ is the authoritative catalog of their defaults and ranges.
 | `solid_infill_direction` | float | `45.0` | [0.0, 360.0] | — | `archimedean-chords-infill` |
 | `top_surface_fill_order` | enum | `"default"` | — (values: default|outward|inward) | — | `archimedean-chords-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `archimedean-chords-infill` |
+| `fuzzy_skin` | enum | `"disabled_fuzzy"` | — (values: none|external|hole|all|allwalls|disabled_fuzzy) | — | `billow-fuzzy-skin` |
+| `fuzzy_skin_first_layer` | bool | `false` | — | — | `billow-fuzzy-skin` |
+| `fuzzy_skin_mode` | enum | `"displacement"` | — (values: displacement|extrusion|combined) | — | `billow-fuzzy-skin` |
+| `fuzzy_skin_octaves` | int | `4` | [1.0, 10.0] | — | `billow-fuzzy-skin` |
+| `fuzzy_skin_persistence` | float | `0.5` | [0.01, 1.0] | — | `billow-fuzzy-skin` |
+| `fuzzy_skin_point_distance` | float | `0.3` | [0.01, 5.0] | — | `billow-fuzzy-skin` |
+| `fuzzy_skin_scale` | float | `1.0` | [0.1, 500.0] | — | `billow-fuzzy-skin` |
+| `fuzzy_skin_thickness` | float | `0.2` | [0.0, 2.0] | — | `billow-fuzzy-skin` |
 | `alternate_extra_wall` | bool | `false` | — | — | `classic-perimeters` |
 | `bridge_flow` | float | `1.0` | >= 0.0 | — | `classic-perimeters` |
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `classic-perimeters` |
@@ -500,6 +508,14 @@ is the authoritative catalog of their defaults and ranges.
 | `retraction_speed` | float | `30.0` | — | — | `path-optimization-default` |
 | `sparse_infill_density` | float | `—` | [0.0, 100.0] | — | `path-optimization-default` |
 | `z_hop` | float | `0.4` | [0.0, 5.0] | — | `path-optimization-default` |
+| `fuzzy_skin` | enum | `"disabled_fuzzy"` | — (values: none|external|hole|all|allwalls|disabled_fuzzy) | — | `perlin-fuzzy-skin` |
+| `fuzzy_skin_first_layer` | bool | `false` | — | — | `perlin-fuzzy-skin` |
+| `fuzzy_skin_mode` | enum | `"displacement"` | — (values: displacement|extrusion|combined) | — | `perlin-fuzzy-skin` |
+| `fuzzy_skin_octaves` | int | `4` | [1.0, 10.0] | — | `perlin-fuzzy-skin` |
+| `fuzzy_skin_persistence` | float | `0.5` | [0.01, 1.0] | — | `perlin-fuzzy-skin` |
+| `fuzzy_skin_point_distance` | float | `0.3` | [0.01, 5.0] | — | `perlin-fuzzy-skin` |
+| `fuzzy_skin_scale` | float | `1.0` | [0.1, 500.0] | — | `perlin-fuzzy-skin` |
+| `fuzzy_skin_thickness` | float | `0.2` | [0.0, 2.0] | — | `perlin-fuzzy-skin` |
 | `hole_to_polyhole` | bool | `false` | — | — | `polyhole` |
 | `hole_to_polyhole_max_edges` | int | `50` | — | — | `polyhole` |
 | `hole_to_polyhole_threshold` | float_or_percent | `0.01` | — | — | `polyhole` |
@@ -542,6 +558,22 @@ is the authoritative catalog of their defaults and ranges.
 | `thick_internal_bridges` | bool | `true` | — | — | `rectilinear-infill` |
 | `top_surface_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `rectilinear-infill` |
 | `top_surface_speed` | float | `60.0` | >= 1.0 | — | `rectilinear-infill` |
+| `fuzzy_skin` | enum | `"disabled_fuzzy"` | — (values: none|external|hole|all|allwalls|disabled_fuzzy) | — | `ridged-multi-fuzzy-skin` |
+| `fuzzy_skin_first_layer` | bool | `false` | — | — | `ridged-multi-fuzzy-skin` |
+| `fuzzy_skin_mode` | enum | `"displacement"` | — (values: displacement|extrusion|combined) | — | `ridged-multi-fuzzy-skin` |
+| `fuzzy_skin_octaves` | int | `4` | [1.0, 10.0] | — | `ridged-multi-fuzzy-skin` |
+| `fuzzy_skin_persistence` | float | `0.5` | [0.01, 1.0] | — | `ridged-multi-fuzzy-skin` |
+| `fuzzy_skin_point_distance` | float | `0.3` | [0.01, 5.0] | — | `ridged-multi-fuzzy-skin` |
+| `fuzzy_skin_scale` | float | `1.0` | [0.1, 500.0] | — | `ridged-multi-fuzzy-skin` |
+| `fuzzy_skin_thickness` | float | `0.2` | [0.0, 2.0] | — | `ridged-multi-fuzzy-skin` |
+| `fuzzy_skin` | enum | `"disabled_fuzzy"` | — (values: none|external|hole|all|allwalls|disabled_fuzzy) | — | `ripple-fuzzy-skin` |
+| `fuzzy_skin_first_layer` | bool | `false` | — | — | `ripple-fuzzy-skin` |
+| `fuzzy_skin_layers_between_ripple_offset` | int | `1` | >= 1.0 | — | `ripple-fuzzy-skin` |
+| `fuzzy_skin_mode` | enum | `"displacement"` | — (values: displacement|extrusion|combined) | — | `ripple-fuzzy-skin` |
+| `fuzzy_skin_point_distance` | float | `0.3` | [0.01, 5.0] | — | `ripple-fuzzy-skin` |
+| `fuzzy_skin_ripple_offset` | percent | `"50%"` | [0.0, 100.0] | — | `ripple-fuzzy-skin` |
+| `fuzzy_skin_ripples_per_layer` | int | `15` | >= 1.0 | — | `ripple-fuzzy-skin` |
+| `fuzzy_skin_thickness` | float | `0.2` | [0.0, 2.0] | — | `ripple-fuzzy-skin` |
 | `seam_position` | enum | `"aligned"` | — (values: nearest|rear|random|aligned|aligned_back) | — | `seam-placer` |
 | `staggered_inner_seams` | bool | `false` | — | — | `seam-placer` |
 | `seam_position` | enum | `"aligned"` | — (values: nearest|rear|random|aligned|aligned_back) | — | `seam-planner-default` |
@@ -730,6 +762,14 @@ is the authoritative catalog of their defaults and ranges.
 | `tree_support_tip_diameter` | float | `0.8` | [0.1, 100.0] | — | `tree-support-planner` |
 | `tree_support_top_rate` | percent | `"30%"` | [5.0, 100.0] | — | `tree-support-planner` |
 | `tree_support_wall_count` | int | `1` | [0.0, 10.0] | — | `tree-support-planner` |
+| `fuzzy_skin` | enum | `"disabled_fuzzy"` | — (values: none|external|hole|all|allwalls|disabled_fuzzy) | — | `voronoi-fuzzy-skin` |
+| `fuzzy_skin_first_layer` | bool | `false` | — | — | `voronoi-fuzzy-skin` |
+| `fuzzy_skin_mode` | enum | `"displacement"` | — (values: displacement|extrusion|combined) | — | `voronoi-fuzzy-skin` |
+| `fuzzy_skin_octaves` | int | `4` | [1.0, 10.0] | — | `voronoi-fuzzy-skin` |
+| `fuzzy_skin_persistence` | float | `0.5` | [0.01, 1.0] | — | `voronoi-fuzzy-skin` |
+| `fuzzy_skin_point_distance` | float | `0.3` | [0.01, 5.0] | — | `voronoi-fuzzy-skin` |
+| `fuzzy_skin_scale` | float | `1.0` | [0.1, 500.0] | — | `voronoi-fuzzy-skin` |
+| `fuzzy_skin_thickness` | float | `0.2` | [0.0, 2.0] | — | `voronoi-fuzzy-skin` |
 | `bridge_density` | percent | `"100%"` | [10.0, 125.0] | — | `wave-overhangs` |
 | `bridge_flow` | float | `1.0` | >= 0.0 | — | `wave-overhangs` |
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `wave-overhangs` |
@@ -971,6 +1011,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `filament_map` | int-list | `[]` | — (canonical 1-based `int-list` tool -> extruder map; emptied = unauthored, so absence stays distinguishable from an authored map and defaults from the topology) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `first_layer_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; gated by set_other_flow_ratios, layer 0 except Brim and Skirt, includes WipeTower) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `first_layer_print_sequence` | float-list | `0` | >= 0 (canonical coInts default {0}, print-wide ordered tool indices for layer 0; ignored when shorter than the layer's distinct tool set; float-list with round-to-index (DEV-261a)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `fuzzy_skin_noise_type` | enum | `"classic"` | — (values classic/perlin/billow/ridgedmulti/voronoi/ripple; selects the claim:fuzzy-skin-generator holder (com.core.fuzzy-skin for classic plus one module per remaining value) at module-load dedup time; unknown values rejected (packet orca-feature-gaps_10)) | — | `slicer-scheduler::execution_plan::FUZZY_SKIN_NOISE_TYPE_CONFIG_KEY` |
 | `gap_fill_flow_ratio` | float | `1.0` | 0.0 to 2.0 (canonical coFloat, default 1.0, min 0, max 2; gated by set_other_flow_ratios, GapFill) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `gcode_add_line_number` | bool | `false` | — (prefix every exported G-code line with N<line> (canonical PostProcessor.cpp::gcode_add_line_number); false = byte-identical output (wayfinder ticket 91 / P84)) | — | `run.rs::DEFAULT_GCODE_ADD_LINE_NUMBER` |
 | `gcode_comments` | bool | `false` | — (canonical coBool, default false; opt-in per-entity ; filament: tool=<n> role=<label> diagnostics before each extrusion entity's first extruding move) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |

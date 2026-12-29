@@ -49,10 +49,19 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 name = "fuzzy-skin"
 version = "0.1.0"
 dependencies = [
+ "fuzzy-skin-core",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
  "wit-bindgen",
+]
+
+[[package]]
+name = "fuzzy-skin-core"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-sdk",
 ]
 
 [[package]]

@@ -2875,6 +2875,21 @@ impl HostKeyMeta {
 /// Default `wall_generator` value used when the config key is absent.
 pub const DEFAULT_WALL_GENERATOR: &str = "classic";
 
+/// Default `fuzzy_skin_noise_type` value used when the config key is absent
+/// (canonical `NoiseType::Classic`).
+pub const DEFAULT_FUZZY_SKIN_NOISE_TYPE: &str = "classic";
+
+/// Canonical `fuzzy_skin_noise_type` enum domain (`PrintConfig.cpp`
+/// `s_keys_map_NoiseType` / `init_fff_params`), in declaration order.
+pub const FUZZY_SKIN_NOISE_TYPE_VALUES: &[&str] = &[
+    "classic",
+    "perlin",
+    "billow",
+    "ridgedmulti",
+    "voronoi",
+    "ripple",
+];
+
 /// Reserved config key carrying the complete disabled-module set.
 pub const DISABLED_MODULES_CONFIG_KEY: &str = "pnp_disabled_modules";
 /// Reserved config key carrying explicit `claim_id=module_id` holder entries.
@@ -6150,6 +6165,37 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_10: canonical `fuzzy_skin_noise_type`
+    // (`PrintConfig.cpp` `s_keys_map_NoiseType`: six values, default Classic).
+    // A whole-print selector read by the host at module-load dedup time to pick
+    // the `claim:fuzzy-skin-generator` holder (`com.core.fuzzy-skin` for
+    // `classic`, one module per remaining value). `selector = true` keeps it
+    // out of `ResolvedConfig.extensions` seeding, so an absent key adds no
+    // CONFIG_BLOCK line (AC-N1).
+    HostRuntimeKey {
+        key: "fuzzy_skin_noise_type",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some(DEFAULT_FUZZY_SKIN_NOISE_TYPE),
+        meta: HostKeyMeta {
+            display: Some("Fuzzy skin noise type"),
+            group: Some("Fuzzy Skin"),
+            description: Some(
+                "Noise generator for fuzzy skin; selects the claim:fuzzy-skin-generator holder at module-load dedup time (canonical get_noise_module).",
+            ),
+            values: FUZZY_SKIN_NOISE_TYPE_VALUES,
+            wire_type: Some("enum"),
+            // Selection-only host key: absent from `CONFIG_BLOCK` (like
+            // `thumbnail_path`), so an absent/default selector never changes
+            // default G-code bytes (AC-N1) and an explicit selection is not
+            // echoed as a config line.
+            omit_from_config_block: true,
+            ..HostKeyMeta::NONE
+        },
+        selector: true,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -9105,6 +9151,7 @@ mod config_map_parity_tests {
             omitted,
             [
                 "belt_z_shift",
+                "fuzzy_skin_noise_type",
                 "interlocking_beam",
                 "mmu_segmented_region_interlocking_depth",
                 "mmu_segmented_region_max_width",
@@ -9301,6 +9348,8 @@ mod scope_eligibility_tests {
         "gcode_skip_config_block",
         // Packet orca-feature-gaps_37: first-layer speed ramp.
         "slow_down_layers",
+        // Packet orca-feature-gaps_10: fuzzy-skin noise-type selector.
+        "fuzzy_skin_noise_type",
     ];
 
     /// AC-1 tool-capable host keys. `nozzle_diameter` and `extruder_offset`

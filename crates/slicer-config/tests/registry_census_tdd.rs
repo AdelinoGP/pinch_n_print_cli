@@ -377,14 +377,12 @@ fn host_runtime_rows_are_exact() {
     // firmware/cut-placeholder rows + one packet orca-feature-gaps_37
     // slow_down_layers row + seventeen packet orca-feature-gaps_31
     // scarf/slope-seam and wipe rows + one packet orca-feature-gaps_30
-    // enable_arc_fitting row + four packet orca-feature-gaps_45 shell /
-    // infill-combination rows + one packet orca-feature-gaps_42 slicing_mode
-    // row + one packet orca-feature-gaps_47 interface_shells row + two packet
     // orca-feature-gaps_46 top/bottom shell-thickness rows + two packet
     // orca-feature-gaps_39 small-perimeter rows + three packet
     // orca-feature-gaps_41 print-sequence rows + three packet
-    // orca-feature-gaps_28 resonance-avoidance rows = 214.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 214);
+    // orca-feature-gaps_28 resonance-avoidance rows + one packet
+    // orca-feature-gaps_10 fuzzy_skin_noise_type selector row = 215.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 215);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -828,6 +826,8 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "resonance_avoidance",
             "min_resonance_avoidance_speed",
             "max_resonance_avoidance_speed",
+            // Packet orca-feature-gaps_10: fuzzy-skin noise-type selector.
+            "fuzzy_skin_noise_type",
         ]
     );
 

@@ -265,9 +265,33 @@ pub const SPIRAL_MODE_CONFIG_KEY: &str = "spiral_mode";
 /// `classic-perimeters` unchanged (packet 112 Step 10).
 pub use slicer_ir::resolved_config::DEFAULT_WALL_GENERATOR;
 
+/// Config key selecting which fuzzy-skin noise generator module wins the
+/// `claim:fuzzy-skin-generator` claim when more than one module declares it.
+/// Mirrors OrcaSlicer's `fuzzy_skin_noise_type` setting (`classic` |
+/// `perlin` | `billow` | `ridgedmulti` | `voronoi` | `ripple`).
+///
+/// Read from the typed selector channel (`slicer_config`'s
+/// `IngestionOutcome.selector_values`, populated from the
+/// `HOST_RUNTIME_KEYS` row with `selector = true`) at module-load dedup time,
+/// before `ResolvedConfig` is built. Absent keeps `classic`
+/// (`com.core.fuzzy-skin`); an unrecognised value is rejected loudly naming
+/// the key, the value, and the six legal values (DIV-1; deliberately unlike
+/// `wall_generator`'s silent classic fallback).
+pub const FUZZY_SKIN_NOISE_TYPE_CONFIG_KEY: &str = "fuzzy_skin_noise_type";
+
+/// Default `fuzzy_skin_noise_type` value used when the config key is absent.
+pub use slicer_ir::resolved_config::DEFAULT_FUZZY_SKIN_NOISE_TYPE;
+
 const PERIMETER_GENERATOR_CLAIM: &str = "perimeter-generator";
 const CLASSIC_PERIMETERS_MODULE_ID: &str = "com.core.classic-perimeters";
 const ARACHNE_PERIMETERS_MODULE_ID: &str = "com.core.arachne-perimeters";
+const FUZZY_SKIN_GENERATOR_CLAIM: &str = "claim:fuzzy-skin-generator";
+const FUZZY_SKIN_CLASSIC_MODULE_ID: &str = "com.core.fuzzy-skin";
+const FUZZY_SKIN_PERLIN_MODULE_ID: &str = "com.core.perlin-fuzzy-skin";
+const FUZZY_SKIN_BILLOW_MODULE_ID: &str = "com.core.billow-fuzzy-skin";
+const FUZZY_SKIN_RIDGED_MULTI_MODULE_ID: &str = "com.core.ridged-multi-fuzzy-skin";
+const FUZZY_SKIN_VORONOI_MODULE_ID: &str = "com.core.voronoi-fuzzy-skin";
+const FUZZY_SKIN_RIPPLE_MODULE_ID: &str = "com.core.ripple-fuzzy-skin";
 
 /// Config key selecting which support module wins the `support-generator`
 /// claim when more than one module declares it. Mirrors OrcaSlicer's
@@ -477,13 +501,212 @@ pub fn validate_support_family_pairing(
     }
 }
 
-/// Resolve an ingested `wall_generator` selector to the module id it selects for the
-/// `perimeter-generator` claim. Absent (`None`) or unrecognized values fall
-/// back to [`DEFAULT_WALL_GENERATOR`] (`"classic"`).
-fn wall_generator_preferred_module_id(wall_generator: Option<&ConfigValue>) -> &'static str {
-    match wall_generator {
-        Some(ConfigValue::String(value)) if value == "arachne" => ARACHNE_PERIMETERS_MODULE_ID,
-        _ => CLASSIC_PERIMETERS_MODULE_ID,
+/// Policy applied when a selector carries a value outside its option table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownSelectorPolicy {
+    /// Keep the historical `wall_generator` behaviour: fall back to the
+    /// rule's declared default module.
+    FallbackToDefault,
+    /// Reject loudly with [`ClaimSelectionError::UnknownSelectorValue`].
+    Reject,
+}
+
+/// One `value -> module id` option of a selection-key-resolved claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaimSelectorOption {
+    /// Legal selector spelling (`wall_generator` value or noise-type enum).
+    pub value: &'static str,
+    /// Full manifest module id selected by that spelling.
+    pub module_id: &'static str,
+}
+
+/// Registry entry resolving one claim from a typed selector config key at
+/// module-load dedup time.
+#[derive(Debug, Clone, Copy)]
+pub struct ClaimSelectorRule {
+    /// Claim ID resolved by this rule (e.g. `perimeter-generator`).
+    pub claim_id: &'static str,
+    /// Typed selector config key (e.g. `wall_generator`).
+    pub config_key: &'static str,
+    /// Value used when the key is absent.
+    pub default_value: &'static str,
+    /// Legal value-to-module table.
+    pub options: &'static [ClaimSelectorOption],
+    /// Unknown-value behaviour.
+    pub unknown_policy: UnknownSelectorPolicy,
+}
+
+const PERIMETER_GENERATOR_OPTIONS: &[ClaimSelectorOption] = &[
+    ClaimSelectorOption {
+        value: "classic",
+        module_id: CLASSIC_PERIMETERS_MODULE_ID,
+    },
+    ClaimSelectorOption {
+        value: "arachne",
+        module_id: ARACHNE_PERIMETERS_MODULE_ID,
+    },
+];
+
+const FUZZY_SKIN_GENERATOR_OPTIONS: &[ClaimSelectorOption] = &[
+    ClaimSelectorOption {
+        value: "classic",
+        module_id: FUZZY_SKIN_CLASSIC_MODULE_ID,
+    },
+    ClaimSelectorOption {
+        value: "perlin",
+        module_id: FUZZY_SKIN_PERLIN_MODULE_ID,
+    },
+    ClaimSelectorOption {
+        value: "billow",
+        module_id: FUZZY_SKIN_BILLOW_MODULE_ID,
+    },
+    ClaimSelectorOption {
+        value: "ridgedmulti",
+        module_id: FUZZY_SKIN_RIDGED_MULTI_MODULE_ID,
+    },
+    ClaimSelectorOption {
+        value: "voronoi",
+        module_id: FUZZY_SKIN_VORONOI_MODULE_ID,
+    },
+    ClaimSelectorOption {
+        value: "ripple",
+        module_id: FUZZY_SKIN_RIPPLE_MODULE_ID,
+    },
+];
+
+/// Selection-key claim rules registered for load-time dedup resolution.
+///
+/// The `perimeter-generator` / `wall_generator` entry preserves its historical
+/// fallback-to-classic unknown-value behaviour; the new
+/// `claim:fuzzy-skin-generator` / `fuzzy_skin_noise_type` entry rejects unknown
+/// values (DIV-1).
+pub const CLAIM_SELECTOR_RULES: &[ClaimSelectorRule] = &[
+    ClaimSelectorRule {
+        claim_id: PERIMETER_GENERATOR_CLAIM,
+        config_key: WALL_GENERATOR_CONFIG_KEY,
+        default_value: DEFAULT_WALL_GENERATOR,
+        options: PERIMETER_GENERATOR_OPTIONS,
+        unknown_policy: UnknownSelectorPolicy::FallbackToDefault,
+    },
+    ClaimSelectorRule {
+        claim_id: FUZZY_SKIN_GENERATOR_CLAIM,
+        config_key: FUZZY_SKIN_NOISE_TYPE_CONFIG_KEY,
+        default_value: DEFAULT_FUZZY_SKIN_NOISE_TYPE,
+        options: FUZZY_SKIN_GENERATOR_OPTIONS,
+        unknown_policy: UnknownSelectorPolicy::Reject,
+    },
+];
+
+/// Error returned when selector-driven claim resolution fails loudly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimSelectionError {
+    /// A selector carried a value outside its legal domain under a `Reject`
+    /// rule. Names the key, the offending value, and every legal value.
+    UnknownSelectorValue {
+        /// Config key that was resolved.
+        key: &'static str,
+        /// Offending authored value.
+        value: String,
+        /// Legal values from the rule's option table, in declaration order.
+        legal_values: Vec<&'static str>,
+    },
+    /// An explicitly authored selector named a module that is not among the
+    /// loaded candidates for the claim.
+    SelectedModuleUnavailable {
+        /// Config key that was resolved.
+        key: &'static str,
+        /// Authored selector value.
+        value: String,
+        /// Module id the selector maps to.
+        module_id: &'static str,
+    },
+}
+
+impl std::fmt::Display for ClaimSelectionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownSelectorValue {
+                key,
+                value,
+                legal_values,
+            } => write!(
+                formatter,
+                "invalid value '{value}' for config key '{key}'; expected one of: {}",
+                legal_values.join(", ")
+            ),
+            Self::SelectedModuleUnavailable {
+                key,
+                value,
+                module_id,
+            } => write!(
+                formatter,
+                "config key '{key}' value '{value}' selects module '{module_id}', which is not among the loaded candidates for its claim"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ClaimSelectionError {}
+
+/// Look up the selection rule registered for `claim`, if any.
+pub fn claim_selector_rule_for_claim(claim: &str) -> Option<&'static ClaimSelectorRule> {
+    CLAIM_SELECTOR_RULES
+        .iter()
+        .find(|rule| rule.claim_id == claim)
+}
+
+fn selector_value_text(raw: Option<&ConfigValue>) -> Option<String> {
+    match raw {
+        Some(ConfigValue::String(value)) => Some(value.clone()),
+        Some(ConfigValue::Bool(value)) => Some(value.to_string()),
+        Some(ConfigValue::Int(value)) => Some(value.to_string()),
+        Some(ConfigValue::Float(value)) => Some(value.to_string()),
+        Some(ConfigValue::Percent(value)) => Some(format!("{value}%")),
+        Some(ConfigValue::FloatOrPercent { value, is_percent }) => {
+            if *is_percent {
+                Some(format!("{value}%"))
+            } else {
+                Some(value.to_string())
+            }
+        }
+        Some(ConfigValue::List(_)) | None => None,
+    }
+}
+
+/// Resolve one selector rule's option table to a module id.
+///
+/// `None` selects the rule's `default_value`. An unrecognised value either
+/// falls back to the default (`UnknownSelectorPolicy::FallbackToDefault`,
+/// preserving `wall_generator`'s historical behaviour) or returns
+/// [`ClaimSelectionError::UnknownSelectorValue`] naming the key, value, and
+/// legal values (`Reject`, used by `fuzzy_skin_noise_type`).
+pub fn resolve_claim_selector_value(
+    rule: &ClaimSelectorRule,
+    raw: Option<&ConfigValue>,
+) -> Result<&'static str, ClaimSelectionError> {
+    let requested = selector_value_text(raw);
+    let requested = requested.as_deref();
+    let default_module = rule
+        .options
+        .iter()
+        .find(|option| option.value == rule.default_value)
+        .map(|option| option.module_id)
+        .unwrap_or(rule.options[0].module_id);
+    match requested {
+        None => Ok(default_module),
+        Some(value) => {
+            if let Some(option) = rule.options.iter().find(|option| option.value == value) {
+                return Ok(option.module_id);
+            }
+            match rule.unknown_policy {
+                UnknownSelectorPolicy::FallbackToDefault => Ok(default_module),
+                UnknownSelectorPolicy::Reject => Err(ClaimSelectionError::UnknownSelectorValue {
+                    key: rule.config_key,
+                    value: value.to_owned(),
+                    legal_values: rule.options.iter().map(|option| option.value).collect(),
+                }),
+            }
+        }
     }
 }
 
@@ -562,10 +785,10 @@ pub fn dedup_same_claim_modules_for_test(
 /// `wall_generator` (Arachne is incompatible with spiral-vase mode).
 /// `support_type` is accepted but **unreachable** as a selector: support
 /// claims are not deduplicated post-packet-221 (see
-/// [`dedup_same_claim_modules_for_test`]'s doc comment). This is the entry
-/// point
-/// `slicer_wasm_host::load_live_modules_for_plan_with_integrated` (the
-/// production live-loader) uses.
+/// [`dedup_same_claim_modules_for_test`]'s doc comment). This compatibility
+/// wrapper leaves `fuzzy_skin_noise_type` unset, so the new
+/// `claim:fuzzy-skin-generator` rule selects its `classic` default; the
+/// production live-loader uses [`dedup_same_claim_modules_with_selectors`].
 pub fn dedup_same_claim_modules_with_wall_generator(
     modules: &mut Vec<LoadedModule>,
     diagnostics: &mut Vec<LoadDiagnostic>,
@@ -586,7 +809,9 @@ pub fn dedup_same_claim_modules_with_wall_generator(
 ///
 /// `wall_generator` should come from [`slicer_config::IngestionOutcome::selector_values`].
 /// `spiral_vase` and `support_type` remain ordinary typed global values rather
-/// than claim selectors.
+/// than claim selectors. `fuzzy_skin_noise_type` is unset on this
+/// compatibility entry point (default `classic`); production callers use
+/// [`dedup_same_claim_modules_with_selectors`].
 pub fn dedup_same_claim_modules_with_typed_wall_generator(
     modules: &mut Vec<LoadedModule>,
     diagnostics: &mut Vec<LoadDiagnostic>,
@@ -637,17 +862,21 @@ fn dedup_same_claim_modules_typed(
         modules,
         diagnostics,
         wall_generator,
+        None,
         spiral_vase,
         support_type,
         &BTreeMap::new(),
         &std::collections::BTreeSet::new(),
     )
+    .expect("legacy claim dedup without fuzzy_skin_noise_type is infallible")
 }
 
 /// Claim deduplication with generic explicit holders and per-region overrides.
 ///
 /// Global explicit holders choose the winner before legacy selectors. Claims
 /// with a non-global override retain every candidate for regional dispatch.
+/// Leaves `fuzzy_skin_noise_type` unset on the compatibility signature;
+/// production callers use [`dedup_same_claim_modules_with_selectors`].
 #[allow(clippy::too_many_arguments)]
 pub fn dedup_same_claim_modules_with_lifecycle(
     modules: &mut Vec<LoadedModule>,
@@ -662,6 +891,39 @@ pub fn dedup_same_claim_modules_with_lifecycle(
         modules,
         diagnostics,
         wall_generator,
+        None,
+        spiral_vase,
+        support_type,
+        explicit_claim_holders,
+        region_overridden_claims,
+    )
+    .expect("legacy claim dedup without fuzzy_skin_noise_type is infallible")
+}
+
+/// Claim deduplication with every registered selection-key claim resolved.
+///
+/// `wall_generator` and `fuzzy_skin_noise_type` come from
+/// [`slicer_config::IngestionOutcome::selector_values`]. Unlike the
+/// compatibility wrappers, this entry point surfaces
+/// [`ClaimSelectionError`] when a `Reject`-policy selector carries an
+/// unrecognised value (`fuzzy_skin_noise_type = "bogus"`); the production
+/// live-loader uses it.
+#[allow(clippy::too_many_arguments)]
+pub fn dedup_same_claim_modules_with_selectors(
+    modules: &mut Vec<LoadedModule>,
+    diagnostics: &mut Vec<LoadDiagnostic>,
+    wall_generator: Option<&ConfigValue>,
+    fuzzy_skin_noise_type: Option<&ConfigValue>,
+    spiral_vase: bool,
+    support_type: Option<&str>,
+    explicit_claim_holders: &BTreeMap<String, String>,
+    region_overridden_claims: &std::collections::BTreeSet<String>,
+) -> Result<Vec<LoadedModule>, ClaimSelectionError> {
+    dedup_same_claim_modules_typed_with_lifecycle(
+        modules,
+        diagnostics,
+        wall_generator,
+        fuzzy_skin_noise_type,
         spiral_vase,
         support_type,
         explicit_claim_holders,
@@ -674,13 +936,14 @@ fn dedup_same_claim_modules_typed_with_lifecycle(
     modules: &mut Vec<LoadedModule>,
     diagnostics: &mut Vec<LoadDiagnostic>,
     wall_generator: Option<&ConfigValue>,
+    fuzzy_skin_noise_type: Option<&ConfigValue>,
     spiral_vase: bool,
     // Support selection remains ordinary resolved config and does not enter
     // the selector channel unless a generic holder explicitly names it.
     _support_type: Option<&str>,
     explicit_claim_holders: &BTreeMap<String, String>,
     region_overridden_claims: &std::collections::BTreeSet<String>,
-) -> Vec<LoadedModule> {
+) -> Result<Vec<LoadedModule>, ClaimSelectionError> {
     use std::collections::BTreeMap;
 
     let mut sorted: Vec<LoadedModule> = std::mem::take(modules);
@@ -737,15 +1000,21 @@ fn dedup_same_claim_modules_typed_with_lifecycle(
                 continue;
             }
         }
-        if claim == PERIMETER_GENERATOR_CLAIM {
+        if let Some(rule) = claim_selector_rule_for_claim(claim) {
+            let raw = match rule.config_key {
+                WALL_GENERATOR_CONFIG_KEY => wall_generator,
+                FUZZY_SKIN_NOISE_TYPE_CONFIG_KEY => fuzzy_skin_noise_type,
+                _ => None,
+            };
             // Spiral-vase mode is incompatible with Arachne's variable-width
             // walls, so force the classic generator regardless of
             // `wall_generator` (OrcaSlicer gates Arachne dispatch on
-            // `!spiral_mode`).
-            let preferred = if spiral_vase {
+            // `!spiral_mode`). Only the perimeter-generator rule carries this
+            // fallback.
+            let preferred = if rule.config_key == WALL_GENERATOR_CONFIG_KEY && spiral_vase {
                 CLASSIC_PERIMETERS_MODULE_ID
             } else {
-                wall_generator_preferred_module_id(wall_generator)
+                resolve_claim_selector_value(rule, raw)?
             };
             if candidate_ids.iter().any(|id| id == preferred) {
                 winner_for.insert((stage.clone(), claim.clone()), preferred.to_string());
@@ -753,7 +1022,15 @@ fn dedup_same_claim_modules_typed_with_lifecycle(
             }
             // Preferred module isn't actually among the candidates (e.g. a
             // community module reusing this claim name) — fall through to
-            // the alphabetical default below.
+            // the alphabetical default below for fallback-policy rules, or
+            // fail loudly for an explicitly authored reject-policy selection.
+            if rule.unknown_policy == UnknownSelectorPolicy::Reject && raw.is_some() {
+                return Err(ClaimSelectionError::SelectedModuleUnavailable {
+                    key: rule.config_key,
+                    value: selector_value_text(raw).unwrap_or_default(),
+                    module_id: preferred,
+                });
+            }
         }
         if claim == SUPPORT_GENERATOR_CLAIM {
             // Support renderers are selected per region. Retaining every family
@@ -828,7 +1105,7 @@ fn dedup_same_claim_modules_typed_with_lifecycle(
         kept.push(module);
     }
 
-    kept
+    Ok(kept)
 }
 
 fn json_to_config_value(raw: &serde_json::Value) -> Option<ConfigValue> {

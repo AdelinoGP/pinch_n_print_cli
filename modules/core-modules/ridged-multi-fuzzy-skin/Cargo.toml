@@ -1,0 +1,25 @@
+[package]
+name = "ridged-multi-fuzzy-skin"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "RidgedMulti fractal-noise fuzzy skin generator implementing LayerModule for Layer::PerimetersPostProcess stage"
+
+[dependencies]
+slicer-sdk = { path = "../../../crates/slicer-sdk", default-features = false }
+wit-bindgen = { workspace = true, optional = true }
+slicer-schema = { path = "../../../crates/slicer-schema" }
+slicer-ir = { path = "../../../crates/slicer-ir" }
+fuzzy-skin-core = { path = "../../../crates/fuzzy-skin-core" }
+
+[features]
+default = ["native-host"]
+native-host = ["slicer-sdk/native-host"]
+wasm-guest = ["dep:wit-bindgen", "slicer-sdk/wasm-guest"]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+slicer-sdk = { path = "../../../crates/slicer-sdk", features = ["test"] }
+perlin-fuzzy-skin = { path = "../perlin-fuzzy-skin" }

@@ -177,6 +177,8 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "resonance_avoidance",
     "min_resonance_avoidance_speed",
     "max_resonance_avoidance_speed",
+    // Packet orca-feature-gaps_10: fuzzy-skin noise-type selector.
+    "fuzzy_skin_noise_type",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool
