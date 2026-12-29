@@ -320,3 +320,11 @@ infill_combination_max_layer_height    = { default = "100%", type = "float_or_pe
 # Packet orca-feature-gaps_47 (P76): canonical PrintObjectConfig coBool, default
 # false; object-capable scalar denied at extruder/tool scopes.
 interface_shells                       = { default = false, type = "bool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coBool, default false; false subtracts the collective all-regions/objects union at the adjacent layer, true subtracts only the same-timeline region neighbour (self-standing bodies with the extra bottom on other material); gated by !spiral_mode in PrePass::ShellClassification" }
+# Packet orca-feature-gaps_39 (P60): canonical small-perimeter speed gate
+# (`PrintConfigDef::init_fff_params` in `PrintConfig.cpp`; `GCode::extrude_loop`
+# in `GCode.cpp`). Host-only emission controls (`omit_from_config_block`); the
+# percent form resolves against the live `FeedrateConfig::outer_wall_speed` at
+# emission (no Phase-B base_key, preserving the ADR-0072 outer_wall_speed=0
+# AUTO sentinel).
+small_perimeter_speed                = { default = "50%", type = "float_or_percent", range = ">= 0", omit_from_config_block = true, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloatsOrPercents over outer_wall_speed, default 50%, min 0; 0 = auto (outer_wall_speed * 0.5); applies to closed wall loops at or under threshold * 2 * PI" }
+small_perimeter_threshold            = { default = 0.0, type = "float", range = ">= 0", omit_from_config_block = true, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats default 0, min 0; radius threshold (mm) gating the small-perimeter speed on loop length <= threshold * 2 * PI; 0 disables" }

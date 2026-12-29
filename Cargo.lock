@@ -4336,6 +4336,7 @@ dependencies = [
  "serde_json",
  "slicer-config",
  "slicer-ir",
+ "slicer-scheduler",
  "slicer-sdk",
  "thiserror 1.0.69",
 ]
