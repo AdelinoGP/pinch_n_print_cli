@@ -46,13 +46,13 @@ struct GeneratedEntity {
 /// Shipped canonical `BrimType` values (`PrintConfig.hpp` `enum BrimType`),
 /// in declared order.
 ///
-/// `brim_ears` is deferred to `orca-feature-gaps_07_brim-ears` (`257b`) and
-/// `painted` has no point-valued paint carrier in this tree; both are parsed
-/// only so `from_config` can reject them by name instead of silently falling
+/// `painted` has no point-valued paint carrier in this tree; it is parsed
+/// only so `from_config` can reject it by name instead of silently falling
 /// back to a default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrimType {
     AutoBrim,
+    BrimEars,
     OuterOnly,
     InnerOnly,
     OuterAndInner,
@@ -65,15 +65,11 @@ impl BrimType {
     fn parse(value: &str) -> Result<Self, ModuleError> {
         match value {
             "auto_brim" => Ok(Self::AutoBrim),
+            "brim_ears" => Ok(Self::BrimEars),
             "outer_only" => Ok(Self::OuterOnly),
             "inner_only" => Ok(Self::InnerOnly),
             "outer_and_inner" => Ok(Self::OuterAndInner),
             "no_brim" => Ok(Self::NoBrim),
-            "brim_ears" => Err(ModuleError::fatal(
-                3,
-                "skirt-brim: brim_type value 'brim_ears' is not shipped by this \
-                 packet; it is implemented by orca-feature-gaps_07_brim-ears (257b)",
-            )),
             "painted" => Err(ModuleError::fatal(
                 3,
                 "skirt-brim: brim_type value 'painted' is unshipped: this tree \
@@ -83,7 +79,8 @@ impl BrimType {
                 3,
                 format!(
                     "skirt-brim: invalid brim_type value '{other}' (expected one \
-                     of: auto_brim, outer_only, inner_only, outer_and_inner, no_brim)"
+                     of: auto_brim, brim_ears, painted, outer_only, inner_only, \
+                     outer_and_inner, no_brim)"
                 ),
             )),
         }
@@ -93,6 +90,7 @@ impl BrimType {
     fn as_str(self) -> &'static str {
         match self {
             Self::AutoBrim => "auto_brim",
+            Self::BrimEars => "brim_ears",
             Self::OuterOnly => "outer_only",
             Self::InnerOnly => "inner_only",
             Self::OuterAndInner => "outer_and_inner",
@@ -101,14 +99,21 @@ impl BrimType {
     }
 
     /// Canonical `has_outer_brim` (`Brim.cpp` `outer_inner_brim_area`).
-    /// `auto_brim` maps onto the outer band (DIV-4).
+    /// `auto_brim` maps onto the outer band (DIV-4); `brim_ears` always has
+    /// an outer ear branch.
     fn has_outer_brim(self) -> bool {
-        matches!(self, Self::AutoBrim | Self::OuterOnly | Self::OuterAndInner)
+        matches!(
+            self,
+            Self::AutoBrim | Self::BrimEars | Self::OuterOnly | Self::OuterAndInner
+        )
     }
 
     /// Canonical `has_inner_brim` (`Brim.cpp` `outer_inner_brim_area`).
+    /// For ear modes canonical sets `has_inner_brim = !brim_ears_outer_only`,
+    /// and `brim_ears_outer_only` defaults to `false`; this packet fixes the
+    /// flag at that default (DIV-3).
     fn has_inner_brim(self) -> bool {
-        matches!(self, Self::InnerOnly | Self::OuterAndInner)
+        matches!(self, Self::BrimEars | Self::InnerOnly | Self::OuterAndInner)
     }
 }
 
@@ -143,6 +148,13 @@ pub struct SkirtBrim {
     brim_width: f32,
     brim_object_gap: f32,
     brim_type: BrimType,
+    /// Canonical `make_brim_ears_auto` turning-angle threshold in radians,
+    /// converted once from `brim_ears_max_angle` degrees as
+    /// `(180 - max_angle) * PI / 180` in [`SkirtBrim::from_config`].
+    ear_angle_threshold_rad: f32,
+    /// `brim_ears_detection_length` in mm: Douglas-Peucker tolerance applied
+    /// to the contour before ear detection; `0.0` disables decimation.
+    brim_ears_detection_length: f32,
     min_skirt_length: f32,
     line_width: f32,
     /// Initial-layer height in mm, used for the canonical flow spacing. `0.0`
@@ -175,6 +187,14 @@ impl SkirtBrim {
         let brim_object_gap = config.require_float("brim_object_gap")? as f32;
 
         let brim_type = BrimType::parse(config.require_string("brim_type")?)?;
+
+        let brim_ears_max_angle = config.require_float("brim_ears_max_angle")?;
+        // Canonical `make_brim_ears_auto` (`Brim.cpp`):
+        // `angle_threshold = (180 - brim_ears_max_angle) * PI / 180.0`.
+        // Converted once here; the detection helper takes radians.
+        let ear_angle_threshold_rad =
+            ((180.0 - brim_ears_max_angle) * std::f64::consts::PI / 180.0) as f32;
+        let brim_ears_detection_length = config.require_float("brim_ears_detection_length")? as f32;
 
         let min_skirt_length = config.require_float("min_skirt_length")? as f32;
 
@@ -213,6 +233,8 @@ impl SkirtBrim {
             brim_width,
             brim_object_gap,
             brim_type,
+            ear_angle_threshold_rad,
+            brim_ears_detection_length,
             min_skirt_length,
             line_width,
             first_layer_height,
@@ -342,6 +364,61 @@ impl SkirtBrim {
                         region_id: 0,
                         variant_chain: Vec::new(),
                     };
+                    // `brim_ears` is its own pass (`make_brim_ears_auto`), not
+                    // a band mode; packet 257a's four band arms below stay
+                    // byte-identical for every other value (AC-N5).
+                    if brim_type == BrimType::BrimEars {
+                        // Canonical `outer_inner_brim_area`:
+                        // `size_ear = brim_width_mod - brim_offset - scaled_spacing`.
+                        // For `btEar`, `brim_width_mod == brim_width` (the
+                        // flow-spacing-quantised width), and
+                        // `flow.scaled_spacing()` is this module's
+                        // `flow_spacing()`; `brim_offset` is `brim_object_gap`.
+                        let size_ear = quantised - self.brim_object_gap - spacing;
+                        // Canonical `make_brim_ears_auto` returns nothing when
+                        // `size_ear <= 0`.
+                        if size_ear > 0.0 {
+                            let outer_area = self.outer_ear_area(
+                                &object.footprint,
+                                object.anchor_width,
+                                size_ear,
+                                &support_area,
+                            );
+                            if !outer_area.is_empty() {
+                                for ex in &outer_area {
+                                    brim_points.extend(
+                                        ex.contour.points.iter().map(slicer_ir::Point2::to_mm),
+                                    );
+                                }
+                                self.emit_band(
+                                    &outer_area,
+                                    &region_key,
+                                    first.z,
+                                    spacing,
+                                    &mut brim_entities,
+                                );
+                            }
+                            let inner_areas = self.inner_ear_areas(
+                                &object.footprint,
+                                object.anchor_width,
+                                size_ear,
+                                quantised,
+                                &support_area,
+                            );
+                            for area in &inner_areas {
+                                if !area.is_empty() {
+                                    self.emit_band(
+                                        area,
+                                        &region_key,
+                                        first.z,
+                                        spacing,
+                                        &mut brim_entities,
+                                    );
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if brim_type.has_outer_brim() {
                         // Canonical `outer_only` brims the *filled* outline:
                         // it offsets `ex_poly.contour` alone, so the object's
@@ -691,6 +768,157 @@ impl SkirtBrim {
         out
     }
 
+    /// Outer ear annulus for one object (`Brim.cpp` `make_brim_ears_auto`
+    /// called from `outer_inner_brim_area`'s outer auto-ear branch).
+    ///
+    /// Canonical offsets the slice contour by `brim_offset` (`brim_object_gap`)
+    /// with round joins to form `innerExpoly`, detects ears on that
+    /// gap-offset contour, selects its convex vertices against
+    /// `angle_threshold = (180 - brim_ears_max_angle) * PI / 180`, builds one
+    /// regular `POLY_SIDE_COUNT`-gon of radius `size_ear` per anchor, and
+    /// subtracts the same gap-offset island so only the annulus outside the
+    /// part survives. This module reconstructs the slice contour from the
+    /// deposited outer-wall centerlines (packet 257a's DIV-1): 257a's band
+    /// offset uses round joins, whose corner arcs turn by sub-threshold angles
+    /// and would hide every sharp corner from detection at gap 0, so the ear
+    /// pass rebuilds the same deposited outline with miter joins, preserving
+    /// the original corner angles while staying anchored on the deposited
+    /// outline (this packet's DIV-2). At gap 0 `geometry::offset` is the
+    /// identity (sharp corners, matching canonical); above 0 the island is the
+    /// same round-joined gap offset canonical detects on.
+    fn outer_ear_area(
+        &self,
+        footprint: &[ExPolygon],
+        anchor_width: f32,
+        size_ear: f32,
+        support_area: &[ExPolygon],
+    ) -> Vec<ExPolygon> {
+        let filled: Vec<ExPolygon> = footprint
+            .iter()
+            .map(|ex| ExPolygon {
+                contour: ex.contour.clone(),
+                holes: Vec::new(),
+            })
+            .collect();
+        let contours = offset_miter(&filled, 0.5 * anchor_width);
+        if contours.is_empty() {
+            return Vec::new();
+        }
+        // The gap-offset object island `outer_inner_brim_area` subtracts from
+        // every ear polygon: the contour offset outward by `brim_object_gap`
+        // with round joins (the same offset expression 257a uses for its outer
+        // band's inner boundary; `geometry::offset` is the identity at gap 0).
+        let island = geometry::offset(
+            &contours,
+            self.brim_object_gap,
+            OffsetJoinType::Round,
+            geometry::BRIM_ARC_TOLERANCE_MM,
+        );
+        let mut ears: Vec<ExPolygon> = Vec::new();
+        // Canonical `make_brim_ears_auto(innerExpoly, ...)` inspects the
+        // gap-offset contour; at gap 0 `island` is the sharp contour above.
+        for ex in &island {
+            let ring: Vec<(f32, f32)> = ex.contour.points.iter().map(|p| p.to_mm()).collect();
+            let decimated = decimate_contour(&ring, self.brim_ears_detection_length);
+            for (ax, ay) in detect_ear_anchors(&decimated, self.ear_angle_threshold_rad, true) {
+                ears.push(ear_polygon((ax, ay), size_ear));
+            }
+        }
+        if ears.is_empty() {
+            return Vec::new();
+        }
+        let mut area = slicer_sdk::host::clip_polygons(
+            &ears,
+            &island,
+            slicer_sdk::host::ClipOperation::Difference,
+        );
+        if !support_area.is_empty() {
+            area = slicer_sdk::host::clip_polygons(
+                &area,
+                support_area,
+                slicer_sdk::host::ClipOperation::Difference,
+            );
+        }
+        area
+    }
+
+    /// Inner ear annuli for one object (`Brim.cpp` `outer_inner_brim_area`'s
+    /// inner auto-ear branch).
+    ///
+    /// Canonical reverses each slice hole to a CCW cavity polygon, shrinks it
+    /// by `brim_object_gap` (default miter join), selects its *concave*
+    /// vertices against the same threshold, clips the ear discs to the cavity,
+    /// and removes the region deeper than `brim_width + brim_object_gap`.
+    /// `brim_ears_outer_only` is fixed at canonical's default `false`
+    /// (DIV-3), so inner ears are active for `brim_ears`.
+    fn inner_ear_areas(
+        &self,
+        footprint: &[ExPolygon],
+        anchor_width: f32,
+        size_ear: f32,
+        quantised_width: f32,
+        support_area: &[ExPolygon],
+    ) -> Vec<Vec<ExPolygon>> {
+        let reconstructed = offset_miter(footprint, 0.5 * anchor_width);
+        let mut areas = Vec::new();
+        for ex in &reconstructed {
+            for hole in &ex.holes {
+                let mut cavity_ring = hole.clone();
+                // ExPolygon holes are CW; canonical `polygons_reverse` turns
+                // them into CCW cavity polygons before concave detection.
+                cavity_ring.points.reverse();
+                let cavity = [ExPolygon {
+                    contour: cavity_ring,
+                    holes: Vec::new(),
+                }];
+                let detection = offset_miter(&cavity, -self.brim_object_gap);
+                if detection.is_empty() {
+                    continue;
+                }
+                let mut ears: Vec<ExPolygon> = Vec::new();
+                for detect_ex in &detection {
+                    let ring: Vec<(f32, f32)> =
+                        detect_ex.contour.points.iter().map(|p| p.to_mm()).collect();
+                    let decimated = decimate_contour(&ring, self.brim_ears_detection_length);
+                    for (ax, ay) in
+                        detect_ear_anchors(&decimated, self.ear_angle_threshold_rad, false)
+                    {
+                        ears.push(ear_polygon((ax, ay), size_ear));
+                    }
+                }
+                if ears.is_empty() {
+                    continue;
+                }
+                let deep = offset_miter(&cavity, -(quantised_width + self.brim_object_gap));
+                let mut area = if deep.is_empty() {
+                    ears
+                } else {
+                    slicer_sdk::host::clip_polygons(
+                        &ears,
+                        &deep,
+                        slicer_sdk::host::ClipOperation::Difference,
+                    )
+                };
+                area = slicer_sdk::host::clip_polygons(
+                    &area,
+                    &cavity,
+                    slicer_sdk::host::ClipOperation::Intersection,
+                );
+                if !support_area.is_empty() {
+                    area = slicer_sdk::host::clip_polygons(
+                        &area,
+                        support_area,
+                        slicer_sdk::host::ClipOperation::Difference,
+                    );
+                }
+                if !area.is_empty() {
+                    areas.push(area);
+                }
+            }
+        }
+        areas
+    }
+
     /// Emits the concentric loops of a brim band (`tryExPolygonOffset`).
     ///
     /// The first line sits half a spacing inside the outer boundary; each
@@ -1018,6 +1246,17 @@ impl SkirtBrim {
         self.brim_type.as_str()
     }
 
+    /// Canonical ear turning-angle threshold in radians (derived from
+    /// `brim_ears_max_angle`).
+    pub fn ear_angle_threshold_rad(&self) -> f32 {
+        self.ear_angle_threshold_rad
+    }
+
+    /// `brim_ears_detection_length` in mm (`0` disables decimation).
+    pub fn brim_ears_detection_length(&self) -> f32 {
+        self.brim_ears_detection_length
+    }
+
     /// Minimum skirt filament length in mm (pinned to 0 by this port).
     pub fn min_skirt_length(&self) -> f32 {
         self.min_skirt_length
@@ -1133,6 +1372,179 @@ impl FinalizationModule for SkirtBrim {
 #[cfg(feature = "property_testing")]
 mod property_tests;
 
+/// Canonical `POLY_SIDE_COUNT` (`libslic3r.h`): the ear "circle" is a regular
+/// 24-gon at radius `size_ear` (`Brim.cpp` `make_brim_ears_auto`).
+const POLY_SIDE_COUNT: usize = 24;
+
+/// Offsets polygon rings with miter joins at OrcaSlicer's default 3.0 miter
+/// limit (`ClipperUtils.hpp` `DefaultMiterLimit`), preserving original corner
+/// angles for the ear anchor contour.
+fn offset_miter(polys: &[ExPolygon], delta_mm: f32) -> Vec<ExPolygon> {
+    if polys.is_empty() || !delta_mm.is_finite() || delta_mm.abs() < 1e-4 {
+        return polys.to_vec();
+    }
+    slicer_sdk::host::offset_polygons_with_miter_limit(
+        polys,
+        delta_mm,
+        OffsetJoinType::Miter,
+        geometry::BRIM_ARC_TOLERANCE_MM,
+        3.0,
+    )
+}
+
+/// Douglas-Peucker simplification of a closed contour ring in millimetres,
+/// mirroring canonical `MultiPoint::_douglas_peucker` (`MultiPoint.cpp`) as
+/// called by `make_brim_ears_auto` (`Brim.cpp`).
+///
+/// Two guards are explicit (DIV-1):
+/// - `tolerance_mm <= 0.0` returns the input untouched: canonical's documented
+///   disable (`brim_ears_detection_length = 0`), never "decimate at zero".
+/// - A result with fewer than four distinct points is discarded in favour of
+///   the input: canonical installs the decimated ring only when the closed
+///   point list has more than four entries (at least four distinct vertices).
+///
+/// Distances are clamped point-to-segment distances and the split test is
+/// strict (`max_dist_sq > tolerance_sq`), matching canonical.
+fn decimate_contour(points: &[(f32, f32)], tolerance_mm: f32) -> Vec<(f32, f32)> {
+    if points.len() < 4 || !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
+        return points.to_vec();
+    }
+    let mut closed: Vec<(f64, f64)> = points
+        .iter()
+        .map(|&(x, y)| (f64::from(x), f64::from(y)))
+        .collect();
+    let first = closed[0];
+    closed.push(first);
+    let last = closed.len() - 1;
+    let tolerance_sq = f64::from(tolerance_mm) * f64::from(tolerance_mm);
+    let mut keep = vec![false; closed.len()];
+    keep[0] = true;
+    keep[last] = true;
+    let mut stack: Vec<(usize, usize)> = vec![(0, last)];
+    while let Some((anchor, floater)) = stack.pop() {
+        if floater <= anchor + 1 {
+            continue;
+        }
+        let a = closed[anchor];
+        let b = closed[floater];
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let seg_len_sq = dx * dx + dy * dy;
+        let mut best_index = anchor;
+        let mut best_dist_sq = -1.0_f64;
+        for (offset, &p) in closed[anchor + 1..floater].iter().enumerate() {
+            let px = p.0 - a.0;
+            let py = p.1 - a.1;
+            let dist_sq = if seg_len_sq <= f64::EPSILON {
+                px * px + py * py
+            } else {
+                let t = ((px * dx + py * dy) / seg_len_sq).clamp(0.0, 1.0);
+                let ex = px - t * dx;
+                let ey = py - t * dy;
+                ex * ex + ey * ey
+            };
+            if dist_sq > best_dist_sq {
+                best_dist_sq = dist_sq;
+                best_index = anchor + 1 + offset;
+            }
+        }
+        if best_dist_sq > tolerance_sq {
+            keep[best_index] = true;
+            stack.push((anchor, best_index));
+            stack.push((best_index, floater));
+        }
+    }
+    let mut simplified: Vec<(f32, f32)> = closed
+        .iter()
+        .zip(keep)
+        .filter_map(|(&(x, y), kept)| kept.then_some((x as f32, y as f32)))
+        .collect();
+    // Drop the duplicated closing vertex (always kept as `last`).
+    simplified.pop();
+    if simplified.len() < 4 {
+        return points.to_vec();
+    }
+    simplified
+}
+
+/// Canonical `Polygon::convex_points` / `Polygon::concave_points`
+/// (`Polygon.cpp`) for a CCW contour ring in millimetres.
+///
+/// `angle_threshold_rad` is the turning-angle threshold from
+/// `make_brim_ears_auto`; a vertex qualifies when its turn from incoming to
+/// outgoing edge direction is strictly greater than the threshold (equivalently
+/// the interior angle is strictly below `brim_ears_max_angle`). `convex`
+/// selects left turns (`cross > 0`, `convex_points`); `false` selects right
+/// turns (`cross < 0`, `concave_points`). At or below canonical's `EPSILON`
+/// (1e-4) the angle test is skipped, leaving the turn-direction filter alone.
+fn detect_ear_anchors(
+    contour: &[(f32, f32)],
+    angle_threshold_rad: f32,
+    convex: bool,
+) -> Vec<(f32, f32)> {
+    let n = contour.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let threshold = f64::from(angle_threshold_rad);
+    let angle_test = threshold > 1e-4;
+    // `std::nextafter(angle_threshold, +INFINITY)` makes an exact-threshold
+    // vertex fail the strict `dot < cos(threshold)` comparison.
+    let cos_threshold = threshold.next_up().cos();
+    let mut anchors = Vec::with_capacity(n);
+    for index in 0..n {
+        let prev = contour[(index + n - 1) % n];
+        let curr = contour[index];
+        let next = contour[(index + 1) % n];
+        let v1 = (
+            f64::from(curr.0) - f64::from(prev.0),
+            f64::from(curr.1) - f64::from(prev.1),
+        );
+        let v2 = (
+            f64::from(next.0) - f64::from(curr.0),
+            f64::from(next.1) - f64::from(curr.1),
+        );
+        let cross = v1.0 * v2.1 - v1.1 * v2.0;
+        if convex {
+            if !(cross > 0.0) {
+                continue;
+            }
+        } else if !(cross < 0.0) {
+            continue;
+        }
+        if angle_test {
+            let len1 = (v1.0 * v1.0 + v1.1 * v1.1).sqrt();
+            let len2 = (v2.0 * v2.0 + v2.1 * v2.1).sqrt();
+            if len1 <= 0.0 || len2 <= 0.0 {
+                continue;
+            }
+            let dot = (v1.0 * v2.0 + v1.1 * v2.1) / (len1 * len2);
+            if !(dot < cos_threshold) {
+                continue;
+            }
+        }
+        anchors.push(curr);
+    }
+    anchors
+}
+
+/// One canonical brim ear: a regular [`POLY_SIDE_COUNT`]-gon of radius
+/// `size_ear` centred on `center`, vertices at `angle = 2*PI*i /
+/// POLY_SIDE_COUNT` with no rotation offset (`Brim.cpp` `make_brim_ears_auto`).
+fn ear_polygon(center: (f32, f32), size_ear: f32) -> ExPolygon {
+    let mut points = Vec::with_capacity(POLY_SIDE_COUNT);
+    for i in 0..POLY_SIDE_COUNT {
+        let angle = 2.0 * std::f64::consts::PI * (i as f64) / (POLY_SIDE_COUNT as f64);
+        let x = f64::from(center.0) + f64::from(size_ear) * angle.cos();
+        let y = f64::from(center.1) + f64::from(size_ear) * angle.sin();
+        points.push(slicer_ir::Point2::from_mm(x as f32, y as f32));
+    }
+    ExPolygon {
+        contour: slicer_ir::Polygon { points },
+        holes: Vec::new(),
+    }
+}
+
 /// Merge overlapping or touching 1D intervals `[lo, hi]`.
 fn merge_intervals(mut intervals: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
     intervals.retain(|&(a, b)| a.is_finite() && b.is_finite() && b > a);
@@ -1229,6 +1641,11 @@ mod contour_derivation_tests {
                 "brim_type".to_string(),
                 ConfigValue::String("auto_brim".to_string()),
             ),
+            ("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0)),
+            (
+                "brim_ears_detection_length".to_string(),
+                ConfigValue::Float(1.0),
+            ),
             ("min_skirt_length".to_string(), ConfigValue::Float(0.0)),
             ("line_width".to_string(), ConfigValue::Float(0.4)),
         ]));
@@ -1256,6 +1673,47 @@ mod contour_derivation_tests {
         assert!(
             derived[0].footprint[0].holes[0].points.len() >= 4,
             "inner hole must survive the union"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ear_helper_tests {
+    use super::*;
+
+    #[test]
+    fn decimate_contour_zero_tolerance_returns_input_untouched() {
+        let contour = [
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+        ];
+        assert_eq!(decimate_contour(&contour, 0.0), contour.to_vec());
+        assert_eq!(decimate_contour(&contour, -1.0), contour.to_vec());
+    }
+
+    #[test]
+    fn decimate_contour_keeps_input_when_result_would_fall_below_four_points() {
+        let contour = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let result = decimate_contour(&contour, 1000.0);
+        assert_eq!(result, contour.to_vec());
+    }
+
+    #[test]
+    fn decimate_contour_collapses_shallow_bumps_above_four_points() {
+        let contour = [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (5.0, 9.5),
+            (0.0, 10.0),
+        ];
+        let result = decimate_contour(&contour, 1.0);
+        assert_eq!(
+            result,
+            vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
         );
     }
 }

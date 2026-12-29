@@ -91,6 +91,8 @@ fn integrated_parity_skirt_brim() {
             // pre-existing red recorded by t142).
             ("brim_object_gap".into(), ConfigValue::Float(0.1)),
             ("brim_type".into(), ConfigValue::String("auto_brim".into())),
+            ("brim_ears_max_angle".into(), ConfigValue::Float(125.0)),
+            ("brim_ears_detection_length".into(), ConfigValue::Float(1.0)),
             ("min_skirt_length".into(), ConfigValue::Float(0.0)),
             ("line_width".into(), ConfigValue::Float(0.4)),
         ]

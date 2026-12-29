@@ -523,6 +523,8 @@ is the authoritative catalog of their defaults and ranges.
 | `belt_slice_rotation_angle` | float | `—` | — | — | `skirt-brim` |
 | `belt_support_floor_offset` | float | `—` | — | — | `skirt-brim` |
 | `belt_z_shift` | float | `—` | — | — | `skirt-brim` |
+| `brim_ears_detection_length` | float | `1.0` | >= 0.0 | — | `skirt-brim` |
+| `brim_ears_max_angle` | float | `125.0` | [0.0, 180.0] | — | `skirt-brim` |
 | `brim_object_gap` | float | `0.0` | [0.0, 2.0] | — | `skirt-brim` |
 | `brim_type` | enum | `"auto_brim"` | — (values: auto_brim|brim_ears|painted|outer_only|inner_only|outer_and_inner|no_brim) | — | `skirt-brim` |
 | `brim_width` | float | `8.0` | [0.0, 30.0] | — | `skirt-brim` |
