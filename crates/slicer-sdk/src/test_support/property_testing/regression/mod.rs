@@ -78,6 +78,9 @@ fn role_literal(role: &ExtrusionRole) -> String {
         ExtrusionRole::OuterWall => "slicer_ir::ExtrusionRole::OuterWall".to_owned(),
         ExtrusionRole::InnerWall => "slicer_ir::ExtrusionRole::InnerWall".to_owned(),
         ExtrusionRole::ThinWall => "slicer_ir::ExtrusionRole::ThinWall".to_owned(),
+        ExtrusionRole::OverhangPerimeter => {
+            "slicer_ir::ExtrusionRole::OverhangPerimeter".to_owned()
+        }
         ExtrusionRole::TopSolidInfill => "slicer_ir::ExtrusionRole::TopSolidInfill".to_owned(),
         ExtrusionRole::BottomSolidInfill => {
             "slicer_ir::ExtrusionRole::BottomSolidInfill".to_owned()

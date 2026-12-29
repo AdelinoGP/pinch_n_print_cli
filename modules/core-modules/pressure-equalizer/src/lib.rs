@@ -33,10 +33,10 @@
 //!   (`A_filament * F * |dE| / |dXYZ|`). Every consumer divides by the same
 //!   per-line rate, so a constant cross-section cancels exactly; per-tool
 //!   `filament_diameter` vectors are not modeled.
-//! - `ExtrusionRole::OverhangPerimeter` does not exist in the IR yet, so
-//!   `extrusion_rate_smoothing_external_perimeter_only` gates on
-//!   `ExtrusionRole::OuterWall` only (canonical ticket 189 adds the overhang
-//!   arm; it will ride the existing `role` field with zero WIT change).
+//! - `extrusion_rate_smoothing_external_perimeter_only` admits
+//!   `ExtrusionRole::OuterWall` and `ExtrusionRole::OverhangPerimeter`,
+//!   matching canonical `adjust_volumetric_rate`'s `erExternalPerimeter` /
+//!   `erOverhangPerimeter` gate.
 
 #![warn(missing_docs)]
 #![warn(unused_imports)]
@@ -269,7 +269,11 @@ impl PressureEqualizer {
     /// `adjustable_flow` term (always true here; see the module docs).
     fn never_adjustable(&self, role: &ExtrusionRole) -> bool {
         is_never_adjustable(role)
-            || (self.external_perimeter_only && !matches!(role, ExtrusionRole::OuterWall))
+            || (self.external_perimeter_only
+                && !matches!(
+                    role,
+                    ExtrusionRole::OuterWall | ExtrusionRole::OverhangPerimeter
+                ))
     }
 
     /// Build the [`Line`] array the limiter works on (canonical
@@ -1082,6 +1086,41 @@ mod status_tests {
     /// test binary because the counters are process-wide atomics: an
     /// integration-test binary running several fixtures in parallel would race
     /// them.
+    #[test]
+    fn external_only_gate_admits_overhang_perimeter_and_skips_other_roles() {
+        let cfg = ConfigView::from_map(HashMap::from([
+            (
+                "max_volumetric_extrusion_rate_slope".to_string(),
+                ConfigValue::Float(5.0),
+            ),
+            (
+                "max_volumetric_extrusion_rate_slope_segment_length".to_string(),
+                ConfigValue::Float(3.0),
+            ),
+            (
+                "extrusion_rate_smoothing_external_perimeter_only".to_string(),
+                ConfigValue::Bool(true),
+            ),
+        ]));
+        let module = PressureEqualizer::from_config(&cfg).expect("config");
+        assert!(
+            !module.never_adjustable(&ExtrusionRole::OuterWall),
+            "erExternalPerimeter is adjustable in external-only mode"
+        );
+        assert!(
+            !module.never_adjustable(&ExtrusionRole::OverhangPerimeter),
+            "erOverhangPerimeter is included in canonical external-only mode"
+        );
+        assert!(
+            module.never_adjustable(&ExtrusionRole::InnerWall),
+            "inner wall is excluded from external-only mode"
+        );
+        assert!(
+            module.never_adjustable(&ExtrusionRole::SparseInfill),
+            "infill is excluded from external-only mode"
+        );
+    }
+
     #[test]
     fn status_json_reports_the_last_run() {
         let commands = vec![

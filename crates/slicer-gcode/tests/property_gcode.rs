@@ -1713,6 +1713,7 @@ fn model_type_label(role: &ExtrusionRole) -> String {
         ExtrusionRole::OuterWall => ";TYPE:Outer wall",
         ExtrusionRole::InnerWall => ";TYPE:Inner wall",
         ExtrusionRole::ThinWall => ";TYPE:Inner wall",
+        ExtrusionRole::OverhangPerimeter => ";TYPE:Overhang wall",
         ExtrusionRole::TopSolidInfill => ";TYPE:Top surface",
         ExtrusionRole::BottomSolidInfill => ";TYPE:Bottom surface",
         ExtrusionRole::InternalSolidInfill => ";TYPE:Internal solid infill",

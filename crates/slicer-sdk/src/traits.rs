@@ -2251,7 +2251,14 @@ impl FinalizationOutputBuilder {
                                             entity_id,
                                         });
                                     }
-                                    if e.path.role.is_loop() {
+                                    // A loop role is only required to stay closed when
+                                    // the entity was closed before this mutation. A
+                                    // canonical overhang split emits legitimate open
+                                    // `OuterWall`/`InnerWall` sub-spans; a point-inserting
+                                    // finalization pass (overhang-classifier) may extend
+                                    // those open spans without closing them.
+                                    let was_closed = e.path.is_closed();
+                                    if e.path.role.is_loop() && was_closed {
                                         let is_closed = match (v.first(), v.last()) {
                                             (Some(first), Some(last)) if v.len() >= 2 => {
                                                 first.x == last.x && first.y == last.y

@@ -160,6 +160,196 @@ pub fn bridging_flow(
     }
 }
 
+/// Canonical OrcaSlicer `Flow` (`Flow.hpp`) width/height/bridge triple.
+///
+/// Used to resolve the canonical overhang flow
+/// (`LayerRegion::bridging_flow(frPerimeter, thick_bridges)`) with the same
+/// `with_flow_ratio` / `with_width` / `mm3_per_mm` arithmetic as
+/// `Flow.cpp`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CanonicalFlow {
+    /// `Flow::m_width` in millimetres.
+    pub width_mm: f32,
+    /// `Flow::m_height` in millimetres (bridge thread diameter when `bridge`).
+    pub height_mm: f32,
+    /// `Flow::m_bridge`: round bridge-thread cross-section.
+    pub bridge: bool,
+}
+
+impl CanonicalFlow {
+    /// `Flow::mm3_per_mm()` cross-section area in mm².
+    #[must_use]
+    pub fn mm3_per_mm(&self) -> f64 {
+        let width = f64::from(self.width_mm);
+        let height = f64::from(self.height_mm);
+        if self.bridge {
+            std::f64::consts::PI * width * width * 0.25
+        } else {
+            height * (width - height * (1.0 - std::f64::consts::FRAC_PI_4))
+        }
+    }
+
+    /// `Flow::with_width`: replace the width and keep height/bridge model.
+    #[must_use]
+    pub fn with_width(&self, width_mm: f32) -> Self {
+        Self { width_mm, ..*self }
+    }
+
+    /// `Flow::with_flow_ratio` (`with_cross_section(mm3_per_mm * ratio)`).
+    #[must_use]
+    pub fn with_flow_ratio(&self, ratio: f64) -> Self {
+        const EPSILON: f64 = 1e-4;
+        let area = self.mm3_per_mm();
+        let area_new = area * ratio;
+        if !area.is_finite() || !area_new.is_finite() {
+            return *self;
+        }
+        if area_new > area + EPSILON {
+            let height = f64::from(self.height_mm);
+            if height <= 0.0 {
+                return *self;
+            }
+            let spacing = f64::from(self.width_mm) - height * (1.0 - std::f64::consts::FRAC_PI_4);
+            if spacing <= 0.0 {
+                return *self;
+            }
+            let new_full_spacing = area_new / height;
+            if new_full_spacing > spacing {
+                let new_height = area_new / spacing;
+                let width = spacing + new_height * (1.0 - std::f64::consts::FRAC_PI_4);
+                Self {
+                    width_mm: width as f32,
+                    height_mm: new_height as f32,
+                    bridge: false,
+                }
+            } else {
+                let width = area_new / height + height * (1.0 - std::f64::consts::FRAC_PI_4);
+                Self {
+                    width_mm: width as f32,
+                    height_mm: self.height_mm,
+                    bridge: false,
+                }
+            }
+        } else if area_new < area - EPSILON {
+            let height = f64::from(self.height_mm);
+            if height <= 0.0 {
+                return *self;
+            }
+            let width_new = f64::from(self.width_mm) - (area - area_new) / height;
+            if width_new > height {
+                Self {
+                    width_mm: width_new as f32,
+                    height_mm: self.height_mm,
+                    bridge: false,
+                }
+            } else {
+                let dmr = (area_new / std::f64::consts::PI).sqrt();
+                Self {
+                    width_mm: dmr as f32,
+                    height_mm: dmr as f32,
+                    bridge: false,
+                }
+            }
+        } else {
+            *self
+        }
+    }
+}
+
+/// Resolve canonical `LayerRegion::bridging_flow(frPerimeter, thick_bridges)`
+/// for the overhang perimeter flow (`overhang_flow`).
+///
+/// `bridge_line_width_mm` is the resolved `bridge_line_width` (0.0 means
+/// unset); `base_role_width_mm` is the resolved `frPerimeter` width
+/// (`inner_wall_line_width` flow); `layer_height_mm` is the layer height.
+#[must_use]
+pub fn resolve_overhang_flow(
+    bridge_flow_ratio: f32,
+    thick_bridges: bool,
+    nozzle_diameter_mm: f32,
+    bridge_line_width_mm: f32,
+    base_role_width_mm: f32,
+    layer_height_mm: f32,
+) -> CanonicalFlow {
+    let has_bridge_width = bridge_line_width_mm > 0.0;
+    if thick_bridges {
+        let mut thread_diameter = if has_bridge_width {
+            bridge_line_width_mm
+        } else {
+            nozzle_diameter_mm
+        };
+        if bridge_flow_ratio > 0.0 {
+            thread_diameter *= bridge_flow_ratio.sqrt();
+        }
+        CanonicalFlow {
+            width_mm: thread_diameter,
+            height_mm: thread_diameter,
+            bridge: true,
+        }
+    } else {
+        let width = if has_bridge_width {
+            bridge_line_width_mm
+        } else {
+            base_role_width_mm
+        };
+        let base = CanonicalFlow {
+            width_mm: width,
+            height_mm: layer_height_mm,
+            bridge: false,
+        };
+        if bridge_flow_ratio > 0.0 {
+            base.with_flow_ratio(f64::from(bridge_flow_ratio))
+        } else {
+            base
+        }
+    }
+}
+
+/// Convert a canonical overhang `Flow` into the PnP `(width_mm, flow_factor)`
+/// representation used by `Point3WithWidth`: the emitter computes
+/// `volume_per_mm = width × layer_height × flow_factor`, so `flow_factor`
+/// carries the canonical `mm3_per_mm / (width × layer_height)` ratio.
+///
+/// With `per_vertex_width = false` (classic) the overhang uses
+/// `flow.width_mm`. With `per_vertex_width = true` (arachne) the non-bridge
+/// path follows canonical `thick_polyline_to_multi_path`: the clipped
+/// per-vertex spacing is converted back to width with `flow.height_mm`
+/// (`overhang_flow.with_width(...)`); the thick-bridge arm keeps the round
+/// thread flow.
+#[must_use]
+pub fn overhang_flow_point(
+    flow: &CanonicalFlow,
+    source_width_mm: f32,
+    layer_height_mm: f32,
+    per_vertex_width: bool,
+) -> (f32, f32) {
+    let (width_mm, area_mm2) = if per_vertex_width && !flow.bridge {
+        let height = f64::from(flow.height_mm);
+        let layer_height = f64::from(layer_height_mm);
+        let spacing =
+            f64::from(source_width_mm) - layer_height * (1.0 - std::f64::consts::FRAC_PI_4);
+        if spacing <= 0.0 || height <= 0.0 {
+            (flow.width_mm, flow.mm3_per_mm())
+        } else {
+            let width = spacing + height * (1.0 - std::f64::consts::FRAC_PI_4);
+            let area = height * (width - height * (1.0 - std::f64::consts::FRAC_PI_4));
+            (width as f32, area)
+        }
+    } else {
+        (flow.width_mm, flow.mm3_per_mm())
+    };
+    let factor = if width_mm.is_finite()
+        && width_mm > 0.0
+        && layer_height_mm.is_finite()
+        && layer_height_mm > 0.0
+    {
+        (area_mm2 / (f64::from(width_mm) * f64::from(layer_height_mm))) as f32
+    } else {
+        1.0
+    };
+    (width_mm, factor)
+}
+
 /// Extra spacing (mm) applied to round bridge threads.
 ///
 /// This is OrcaSlicer's `Flow.hpp` `BRIDGE_EXTRA_SPACING` constant.
@@ -253,9 +443,10 @@ pub fn resolve_role_width(
 
     let role_width = match role {
         ExtrusionRole::OuterWall => context.outer_wall_line_width,
-        ExtrusionRole::InnerWall | ExtrusionRole::ThinWall | ExtrusionRole::GapFill => {
-            context.inner_wall_line_width
-        }
+        ExtrusionRole::InnerWall
+        | ExtrusionRole::ThinWall
+        | ExtrusionRole::GapFill
+        | ExtrusionRole::OverhangPerimeter => context.inner_wall_line_width,
         ExtrusionRole::TopSolidInfill => context.top_surface_line_width,
         ExtrusionRole::BottomSolidInfill | ExtrusionRole::InternalSolidInfill => {
             context.internal_solid_infill_line_width

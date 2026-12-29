@@ -331,7 +331,7 @@ group   = "Seam"
 type        = "bool"
 default     = true
 display     = "Detect overhang wall"
-description = "OrcaSlicer coBool key detect_overhang_wall (Orca default 1/true); selects the steep-overhang reversal decision point. When true, each island and class runs canonical detect_steep_overhang against the previous-layer footprint (per-width threshold test plus arachne's half-nozzle second arm); when false, both classes are marked steep on every island that has a wall on eligible odd layers."
+description = "OrcaSlicer coBool key detect_overhang_wall (Orca default 1/true); gates both the canonical geometric overhang-wall split (traverse_extrusions: spans outside the previous-layer footprint grown by nozzle_diameter / 2 are emitted as ExtrusionRole::OverhangPerimeter with the canonical overhang flow on layers above the raft) and the steep-overhang reversal decision point. When true, each island and class runs canonical detect_steep_overhang against the previous-layer footprint (per-width threshold test plus arachne's half-nozzle second arm); when false, both classes are marked steep on every island that has a wall on eligible odd layers."
 group       = "Walls"
 
 [config.schema.overhang_reverse]

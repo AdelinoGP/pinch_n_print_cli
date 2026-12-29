@@ -75,6 +75,11 @@ pub const BUILTIN_EXTRUSION_ROLE_BRIM_TAG: &str = "slicer.builtin/brim@1";
 /// WIT boundaries (the WIT `extrusion-role` variant has no dedicated case).
 pub const BUILTIN_EXTRUSION_ROLE_INTERNAL_SOLID_TAG: &str =
     "slicer.builtin/internal-solid-infill@1";
+/// Reserved custom extrusion-role tag used to preserve `OverhangPerimeter`
+/// through WIT boundaries (the WIT `extrusion-role` variant has no dedicated
+/// case; ticket 189).
+pub const BUILTIN_EXTRUSION_ROLE_OVERHANG_PERIMETER_TAG: &str =
+    "slicer.builtin/overhang-perimeter@1";
 
 /// Storage for a single config value on the host side.
 #[derive(Debug, Clone)]

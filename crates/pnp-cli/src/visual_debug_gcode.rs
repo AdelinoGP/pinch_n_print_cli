@@ -531,7 +531,6 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
     // the same physical layer. Track whether the current layer was opened by
     // the PnP markers and has not seen any motion yet, so the trailing Orca
     // layer marker reuses it instead of double-advancing the layer index.
-    let mut layer_opened_by_pnp_marker = false;
     let mut current_role: Option<String> = None;
     let mut mode = ExtrusionMode::Absolute;
     // The toolhead's XY position, per axis, `None` until the G-code actually
@@ -555,6 +554,10 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
     // is classified as a z-hop.
     let mut current_tool: u32 = 0;
     let mut layer_base_z: Option<f64> = None;
+    // A normalized OrcaSlicer file can carry both `;LAYER_CHANGE` and the
+    // original `; layer num/total_layer_count:` marker for the same layer.
+    // The second marker must not open a duplicate layer.
+    let mut layer_opened_by_layer_change = false;
     // OrcaSlicer writes `; Z_HEIGHT:` immediately before the
     // `; layer num/total_layer_count:` marker for that layer; hold it until
     // the layer marker opens the layer.
@@ -581,28 +584,22 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
             current_layer_index += 1;
             ensure_layer(&mut layers, &mut layer_map, current_layer_index);
             layer_base_z = None;
-            layer_opened_by_pnp_marker = true;
+            layer_opened_by_layer_change = true;
             continue;
         }
         if line.starts_with("; layer num/total_layer_count:") {
-            if layer_opened_by_pnp_marker {
-                // The same physical layer already opened by `;LAYER_CHANGE`
-                // (and its `;Z:` marker): consume the trailing Orca marker
-                // without advancing the layer index again.
-                let li = ensure_layer(&mut layers, &mut layer_map, current_layer_index);
-                if let Some(z) = pending_orca_z.take() {
-                    layers[li].layer_z = Some(z);
-                    layer_base_z = Some(z);
-                }
-                layer_opened_by_pnp_marker = false;
-                continue;
-            }
-            current_layer_index += 1;
-            let li = ensure_layer(&mut layers, &mut layer_map, current_layer_index);
+            let opened_by_layer_change = layer_opened_by_layer_change;
+            layer_opened_by_layer_change = false;
+            let li = if opened_by_layer_change {
+                ensure_layer(&mut layers, &mut layer_map, current_layer_index)
+            } else {
+                current_layer_index += 1;
+                ensure_layer(&mut layers, &mut layer_map, current_layer_index)
+            };
             if let Some(z) = pending_orca_z.take() {
                 layers[li].layer_z = Some(z);
                 layer_base_z = Some(z);
-            } else {
+            } else if !opened_by_layer_change {
                 layer_base_z = None;
             }
             continue;
@@ -861,7 +858,7 @@ pub fn parse_gcode(text: &str) -> ParsedGcode {
                 };
 
                 if from.x != to.x || from.y != to.y {
-                    layer_opened_by_pnp_marker = false;
+                    layer_opened_by_layer_change = false;
                     min_x = min_x.min(from.x);
                     min_y = min_y.min(from.y);
                     max_x = max_x.max(from.x);
@@ -2400,6 +2397,7 @@ G1 X10 Y10 E1.0
     #[test]
     fn normalized_orca_dual_layer_markers_advance_once() {
         let gcode = "\
+M83
 ;LAYER_CHANGE
 ;Z:0.2
 ; layer num/total_layer_count: 1/2
@@ -2427,5 +2425,36 @@ G1 X110 Y100 E1.0
             .layers
             .iter()
             .all(|layer| layer.segments.iter().any(|segment| segment.is_extrusion)));
+    }
+
+    /// A normalized reference (PnP `;LAYER_CHANGE`/`;Z:` plus Orca's retained
+    /// `; layer num/total_layer_count:`) must open one layer per marker pair,
+    /// not double the layer index and leave the Z-marked layers empty.
+    #[test]
+    fn mixed_layer_change_and_orca_layer_count_open_one_layer() {
+        let gcode = "\
+M83
+;LAYER_CHANGE
+;Z:0.2
+; LAYER_HEIGHT: 0.2
+; layer num/total_layer_count: 1/2
+;TYPE:Outer wall
+G1 X0 Y0 F3000
+G1 X10 Y0 E1.0
+;LAYER_CHANGE
+;Z:0.4
+; LAYER_HEIGHT: 0.2
+; layer num/total_layer_count: 2/2
+;TYPE:Inner wall
+G1 X10 Y10 E1.0
+";
+        let parsed = parse_gcode(gcode);
+        assert_eq!(parsed.layers.len(), 2);
+        assert_eq!(parsed.layers[0].layer_index, 0);
+        assert_eq!(parsed.layers[0].layer_z, Some(0.2));
+        assert_eq!(parsed.layers[0].segments.len(), 1);
+        assert_eq!(parsed.layers[1].layer_index, 1);
+        assert_eq!(parsed.layers[1].layer_z, Some(0.4));
+        assert_eq!(parsed.layers[1].segments.len(), 1);
     }
 }

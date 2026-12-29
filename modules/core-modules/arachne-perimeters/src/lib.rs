@@ -65,13 +65,14 @@ use slicer_core::algos::top_surface_expansion::{
     clip_inner_walls_over_top, top_fill_replaces_inner_walls,
 };
 use slicer_core::flow::{
-    bridging_flow, flow_to_width, line_width_to_spacing, resolve_role_width, RoleWidthContext,
+    bridging_flow, flow_to_width, line_width_to_spacing, resolve_overhang_flow, resolve_role_width,
+    RoleWidthContext,
 };
 use slicer_core::perimeter_spatial::PerimeterSpatialContext;
 use slicer_core::perimeter_utils::{
     apply_seam_paint_bias, build_wall_flags, generate_sharp_corner_seam_candidates, island_of,
-    reorient_steep_walls, seam_paint_boxes, wall_sequence_reorder, LowerFootprint,
-    SteepOverhangParams, SteepWallMeta, NO_ISLAND,
+    reorient_steep_walls, seam_paint_boxes, split_wall_loop_overhang, wall_sequence_reorder,
+    LowerFootprint, OverhangWallSpec, SteepOverhangParams, SteepWallMeta, NO_ISLAND,
 };
 use slicer_core::polygon_ops::{
     difference_ex, offset2_ex, offset_with_miter_limit, OffsetJoinType, ORCA_DEFAULT_MITER_LIMIT,
@@ -491,19 +492,35 @@ fn reorient_steep_wall_groups(
     region: &SliceRegionView,
     lower: &LowerFootprint,
     params: &SteepOverhangParams,
+    overhang_split: Option<&OverhangWallSpec>,
 ) {
-    if !params.eligible {
-        return;
+    if params.eligible {
+        let metas: Vec<SteepWallMeta> = groups
+            .iter()
+            .flat_map(|(walls, flags)| steep_metas_for_walls(walls, flags, region))
+            .collect();
+        let mut wall_refs: Vec<&mut WallLoop> = groups
+            .iter_mut()
+            .flat_map(|(walls, _)| walls.iter_mut())
+            .collect();
+        reorient_steep_walls(&mut wall_refs, &metas, lower, params);
     }
-    let metas: Vec<SteepWallMeta> = groups
-        .iter()
-        .flat_map(|(walls, flags)| steep_metas_for_walls(walls, flags, region))
-        .collect();
-    let mut wall_refs: Vec<&mut WallLoop> = groups
-        .iter_mut()
-        .flat_map(|(walls, _)| walls.iter_mut())
-        .collect();
-    reorient_steep_walls(&mut wall_refs, &metas, lower, params);
+    // Canonical overhang-wall geometric split (ticket 189): runs after the
+    // steep reversal so the split spans follow the closed loop's direction.
+    if let Some(spec) = overhang_split {
+        for (walls, _) in groups.iter_mut() {
+            let old = std::mem::take(*walls);
+            let mut split = Vec::with_capacity(old.len());
+            for wall in old {
+                split.extend(split_wall_loop_overhang(
+                    &wall,
+                    &lower.grown_half_nozzle,
+                    spec,
+                ));
+            }
+            **walls = split;
+        }
+    }
 }
 
 /// Whether a wall is an outermost ring (depth 0) of either boundary kind.
@@ -572,6 +589,29 @@ impl LayerModule for ArachnePerimeters {
         // carry them back out of that function.
         let nozzle_diameter_mm = config.require_float("nozzle_diameter")? as f32;
         let layer_height_mm = config.require_float("layer_height")? as f32;
+        let bridge_line_width_mm =
+            config.require_abs_value("bridge_line_width", nozzle_diameter_mm as f64)? as f32;
+        let width_context = RoleWidthContext {
+            line_width: config.require_float("line_width")? as f32,
+            nozzle_diameter: nozzle_diameter_mm,
+            bridge_line_width: bridge_line_width_mm,
+            initial_layer_line_width: config
+                .require_abs_value("initial_layer_line_width", nozzle_diameter_mm as f64)?
+                as f32,
+            outer_wall_line_width: config
+                .require_abs_value("outer_wall_line_width", nozzle_diameter_mm as f64)?
+                as f32,
+            inner_wall_line_width: config
+                .require_abs_value("inner_wall_line_width", nozzle_diameter_mm as f64)?
+                as f32,
+            ..RoleWidthContext::default()
+        };
+        let base_polygon_width = resolve_role_width(
+            ExtrusionRole::InnerWall,
+            layer_index == 0,
+            false,
+            &width_context,
+        );
         // OrcaSlicer `resolution`: canonical's `m_scaled_resolution`, read from
         // the print config and clamped to its 1 µm floor. Converted to `Point2`
         // units by the shared helper, never copied across the scale change.
@@ -719,6 +759,18 @@ impl LayerModule for ArachnePerimeters {
         // invocation, applied per-vertex below wherever is_bridge is true.
         let bridge_flow_ratio = config.require_float("bridge_flow")? as f32;
         let thick_bridges = config.require_bool("thick_bridges")?;
+        let overhang_flow = resolve_overhang_flow(
+            bridge_flow_ratio,
+            thick_bridges,
+            nozzle_diameter_mm,
+            bridge_line_width_mm,
+            base_polygon_width,
+            layer_height_mm,
+        );
+        let overhang_spec = OverhangWallSpec::Arachne {
+            flow: overhang_flow,
+            layer_height_mm,
+        };
 
         // Consume-only-when-read (t20): the per-vertex overhang stamps are
         // read only by overhang-classifier-default, and only when its own
@@ -830,7 +882,10 @@ impl LayerModule for ArachnePerimeters {
                 &simplified_outline
             };
             let z = region.z();
-            let lower_footprint = if steep_params.eligible {
+            let split_overhang_wall = detect_overhang_wall
+                && layer_index > raft_layers
+                && !region.overhang_areas().is_empty();
+            let lower_footprint = if steep_params.eligible || split_overhang_wall {
                 LowerFootprint::new(
                     region.prev_layer_boundary(),
                     !region.overhang_areas().is_empty(),
@@ -841,6 +896,7 @@ impl LayerModule for ArachnePerimeters {
                 // entirely; `reorient_steep_wall_groups` returns immediately.
                 LowerFootprint::new(&[], false, nozzle_diameter_mm as f64)
             };
+            let overhang_split = split_overhang_wall.then_some(&overhang_spec);
             let spatial_context = PerimeterSpatialContext::new(
                 region.prev_layer_boundary(),
                 region.overhang_band_width_mm(),
@@ -889,6 +945,7 @@ impl LayerModule for ArachnePerimeters {
                     contour_should_be_ccw,
                     &lower_footprint,
                     &steep_params,
+                    overhang_split,
                     layer_height_mm,
                     nozzle_diameter_mm,
                     bridge_flow_ratio,
@@ -943,6 +1000,7 @@ impl LayerModule for ArachnePerimeters {
                 region,
                 &lower_footprint,
                 &steep_params,
+                overhang_split,
             );
             commit_wall_sequence(&mut walls, sequence);
             for wall in walls {
@@ -1321,6 +1379,7 @@ impl ArachnePerimeters {
         contour_should_be_ccw: bool,
         lower_footprint: &LowerFootprint,
         steep_params: &SteepOverhangParams,
+        overhang_split: Option<&OverhangWallSpec>,
         layer_height_mm: f32,
         nozzle_diameter_mm: f32,
         bridge_flow_ratio: f32,
@@ -1398,6 +1457,7 @@ impl ArachnePerimeters {
                 contour_should_be_ccw,
                 lower_footprint,
                 steep_params,
+                overhang_split,
                 layer_height_mm,
                 nozzle_diameter_mm,
                 bridge_flow_ratio,
@@ -1489,6 +1549,7 @@ impl ArachnePerimeters {
                 region,
                 lower_footprint,
                 steep_params,
+                overhang_split,
             );
             commit_wall_sequence(&mut fb_walls, sequence);
             for w in fb_walls {
@@ -1524,6 +1585,7 @@ impl ArachnePerimeters {
                         region,
                         lower_footprint,
                         steep_params,
+                        overhang_split,
                     );
                     for w in top_walls {
                         output.push_wall_loop(w)?;
@@ -1570,6 +1632,7 @@ impl ArachnePerimeters {
             region,
             lower_footprint,
             steep_params,
+            overhang_split,
         );
 
         // Step 7: merge — top single wall + renumbered second-pass inner walls.
@@ -1614,6 +1677,7 @@ impl ArachnePerimeters {
         contour_should_be_ccw: bool,
         lower_footprint: &LowerFootprint,
         steep_params: &SteepOverhangParams,
+        overhang_split: Option<&OverhangWallSpec>,
         layer_height_mm: f32,
         nozzle_diameter_mm: f32,
         bridge_flow_ratio: f32,
@@ -1708,6 +1772,7 @@ impl ArachnePerimeters {
                             region,
                             lower_footprint,
                             steep_params,
+                            overhang_split,
                         );
                         commit_wall_sequence(&mut walls, sequence);
                         for w in walls {
@@ -1753,6 +1818,7 @@ impl ArachnePerimeters {
             region,
             lower_footprint,
             steep_params,
+            overhang_split,
         );
         commit_wall_sequence(&mut walls, sequence);
         for w in walls {

@@ -2598,7 +2598,7 @@ fn feature_tool_for_role(
 ) -> Option<u64> {
     use slicer_ir::ExtrusionRole as R;
     let tool = match role {
-        R::OuterWall | R::ThinWall | R::GapFill => selection.outer_wall,
+        R::OuterWall | R::ThinWall | R::GapFill | R::OverhangPerimeter => selection.outer_wall,
         R::InnerWall => selection.inner_wall,
         R::SparseInfill | R::BridgeInfill | R::InternalBridgeInfill => selection.sparse,
         R::InternalSolidInfill => selection.internal_solid,

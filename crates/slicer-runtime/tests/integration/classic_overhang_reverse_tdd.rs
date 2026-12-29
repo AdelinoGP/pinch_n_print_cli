@@ -97,7 +97,12 @@ fn run_walls(config: &ConfigView, regions: &[SliceRegionView], layer_index: u32)
     output
         .wall_loops()
         .iter()
-        .filter(|w| matches!(w.loop_type, LoopType::Outer | LoopType::Inner))
+        .filter(|w| {
+            matches!(
+                w.loop_type,
+                LoopType::Outer | LoopType::Inner | LoopType::Hole
+            )
+        })
         .cloned()
         .collect()
 }
@@ -282,14 +287,22 @@ fn classic_overhang_reverse_internal_only() {
         outer_wall(&on).path.points,
         "supported outer loop skipped with internal_only (band)"
     );
-    let mut saw_inner = false;
-    for (before, after) in off.iter().zip(on.iter()) {
-        if before.perimeter_index > 0 {
-            assert_reversed_wall(before, after, "classic steep inner loop");
-            saw_inner = true;
-        }
+    let off_inner: Vec<&WallLoop> = off.iter().filter(|wall| wall.perimeter_index > 0).collect();
+    let on_inner: Vec<&WallLoop> = on.iter().filter(|wall| wall.perimeter_index > 0).collect();
+    assert_eq!(
+        off_inner.len(),
+        on_inner.len(),
+        "reversal must not change the split inner piece count"
+    );
+    assert!(!off_inner.is_empty(), "fixture must emit inner loops");
+    for (before, after) in off_inner.iter().zip(on_inner.iter().rev()) {
+        let mut expected = before.path.points.clone();
+        expected.reverse();
+        assert_eq!(
+            after.path.points, expected,
+            "classic steep inner loop: split piece must follow the reversed loop direction"
+        );
     }
-    assert!(saw_inner);
 
     // Fully unsupported outer loop reverses with internal_only.
     let regions = vec![square_region(Some(2.0), true)];
@@ -357,6 +370,27 @@ fn classic_overhang_reverse_no_detect() {
         }
     }
     assert!(saw_outer && saw_inner);
+
+    // Split pieces of reversed loops follow the reversed loop direction.
+    let split_region = square_region(Some(8.0), true);
+    let off = run_walls(&cfg(false, true, false, 0), &[split_region.clone()], 1);
+    let on = run_walls(&cfg(true, true, false, 0), &[split_region], 1);
+    for perimeter_index in [0u32, 1u32] {
+        let off_band: Vec<&WallLoop> = off
+            .iter()
+            .filter(|wall| wall.perimeter_index == perimeter_index)
+            .collect();
+        let on_band: Vec<&WallLoop> = on
+            .iter()
+            .filter(|wall| wall.perimeter_index == perimeter_index)
+            .collect();
+        assert_eq!(off_band.len(), on_band.len());
+        for (before, after) in off_band.iter().zip(on_band.iter().rev()) {
+            let mut expected = before.path.points.clone();
+            expected.reverse();
+            assert_eq!(after.path.points, expected);
+        }
+    }
 }
 
 #[test]
@@ -421,8 +455,10 @@ fn classic_overhang_reverse_feature_off() {
         let walls = run_walls(&variant, &regions, 1);
         assert_eq!(baseline.len(), walls.len());
         for (base, got) in baseline.iter().zip(walls.iter()) {
+            let base_positions: Vec<_> = base.path.points.iter().map(|p| (p.x, p.y, p.z)).collect();
+            let got_positions: Vec<_> = got.path.points.iter().map(|p| (p.x, p.y, p.z)).collect();
             assert_eq!(
-                base.path.points, got.path.points,
+                base_positions, got_positions,
                 "with overhang_reverse=false, other keys must not change point order"
             );
         }
@@ -447,7 +483,9 @@ fn classic_overhang_reverse_even_raft_and_supported() {
         .build();
     let walls = run_walls(&on_no_detect, &regions, 2);
     for (before, after) in base.iter().zip(walls.iter()) {
-        assert_eq!(before.path.points, after.path.points);
+        let before_positions: Vec<_> = before.path.points.iter().map(|p| (p.x, p.y, p.z)).collect();
+        let after_positions: Vec<_> = after.path.points.iter().map(|p| (p.x, p.y, p.z)).collect();
+        assert_eq!(before_positions, after_positions);
     }
 
     let raft_on = config()

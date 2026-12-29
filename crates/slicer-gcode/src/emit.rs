@@ -1420,7 +1420,7 @@ impl DefaultGCodeEmitter {
         cfg: &ResolvedConfig,
         layer_index: u32,
         role: &ExtrusionRole,
-        points: &[slicer_ir::Point3WithWidth],
+        _points: &[slicer_ir::Point3WithWidth],
     ) -> u32 {
         let default_acceleration = self.accel_extension(cfg, "default_acceleration");
         if default_acceleration <= 0.0 {
@@ -1434,18 +1434,15 @@ impl DefaultGCodeEmitter {
         let inner_wall = self.accel_extension(cfg, "inner_wall_acceleration");
         let top_surface = self.accel_extension(cfg, "top_surface_acceleration");
 
-        let is_overhang_point = matches!(
-            role,
-            ExtrusionRole::OuterWall | ExtrusionRole::InnerWall | ExtrusionRole::ThinWall
-        ) && points.iter().any(|point| point.overhang_quartile.is_some());
-
         let acceleration = if layer_index == 0 && initial_layer > 0.0 {
             initial_layer
         } else if bridge > 0.0
-            && (matches!(
+            && matches!(
                 role,
-                ExtrusionRole::BridgeInfill | ExtrusionRole::InternalBridgeInfill
-            ) || is_overhang_point)
+                ExtrusionRole::BridgeInfill
+                    | ExtrusionRole::InternalBridgeInfill
+                    | ExtrusionRole::OverhangPerimeter
+            )
         {
             bridge
         } else if sparse > 0.0 && matches!(role, ExtrusionRole::SparseInfill) {
@@ -1919,6 +1916,9 @@ impl DefaultGCodeEmitter {
             ExtrusionRole::OuterWall => self.feedrate_config.outer_wall_speed,
             ExtrusionRole::InnerWall => self.feedrate_config.inner_wall_speed,
             ExtrusionRole::ThinWall => self.feedrate_config.thin_wall_speed,
+            // Canonical `GCode::_extrude`: `erOverhangPerimeter` uses
+            // `bridge_speed` as its base role speed.
+            ExtrusionRole::OverhangPerimeter => self.feedrate_config.bridge_speed,
             ExtrusionRole::TopSolidInfill => self.feedrate_config.top_surface_speed,
             ExtrusionRole::BottomSolidInfill => self.feedrate_config.bottom_surface_speed,
             // Canonical `internal_solid_infill_speed` (`PrintConfig.cpp`
@@ -2162,7 +2162,10 @@ impl DefaultGCodeEmitter {
 fn is_perimeter_role(role: &ExtrusionRole) -> bool {
     matches!(
         role,
-        ExtrusionRole::OuterWall | ExtrusionRole::InnerWall | ExtrusionRole::ThinWall
+        ExtrusionRole::OuterWall
+            | ExtrusionRole::InnerWall
+            | ExtrusionRole::ThinWall
+            | ExtrusionRole::OverhangPerimeter
     )
 }
 
@@ -2289,6 +2292,7 @@ fn role_equals(a: &ExtrusionRole, b: &ExtrusionRole) -> bool {
         (ExtrusionRole::OuterWall, ExtrusionRole::OuterWall) => true,
         (ExtrusionRole::InnerWall, ExtrusionRole::InnerWall) => true,
         (ExtrusionRole::ThinWall, ExtrusionRole::ThinWall) => true,
+        (ExtrusionRole::OverhangPerimeter, ExtrusionRole::OverhangPerimeter) => true,
         (ExtrusionRole::TopSolidInfill, ExtrusionRole::TopSolidInfill) => true,
         (ExtrusionRole::BottomSolidInfill, ExtrusionRole::BottomSolidInfill) => true,
         (ExtrusionRole::InternalSolidInfill, ExtrusionRole::InternalSolidInfill) => true,

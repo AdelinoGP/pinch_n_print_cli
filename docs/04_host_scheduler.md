@@ -2191,6 +2191,7 @@ Field derivation:
 | `OuterWall`            | `Outer wall`        |
 | `InnerWall`            | `Inner wall`        |
 | `ThinWall`             | `Inner wall`         |
+| `OverhangPerimeter`    | `Overhang wall`      |
 | `TopSolidInfill`       | `Top surface`       |
 | `BottomSolidInfill`    | `Bottom surface`    |
 | `SparseInfill`         | `Sparse infill`     |

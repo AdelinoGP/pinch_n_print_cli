@@ -100,6 +100,9 @@ fn wit_role_to_ir(role: &WitExtrusionRole) -> ExtrusionRole {
         WitExtrusionRole::Custom(name) if name == "slicer.builtin/internal-solid-infill@1" => {
             ExtrusionRole::InternalSolidInfill
         }
+        WitExtrusionRole::Custom(name) if name == "slicer.builtin/overhang-perimeter@1" => {
+            ExtrusionRole::OverhangPerimeter
+        }
         WitExtrusionRole::Custom(name) => ExtrusionRole::Custom(name.clone()),
         WitExtrusionRole::GapFill => ExtrusionRole::GapFill,
         WitExtrusionRole::RaftInfill => ExtrusionRole::RaftInfill,
@@ -130,6 +133,9 @@ fn ir_role_to_wit(role: &ExtrusionRole) -> WitExtrusionRole {
         ExtrusionRole::Brim => WitExtrusionRole::Custom(String::from("slicer.builtin/brim@1")),
         ExtrusionRole::InternalSolidInfill => {
             WitExtrusionRole::Custom(String::from("slicer.builtin/internal-solid-infill@1"))
+        }
+        ExtrusionRole::OverhangPerimeter => {
+            WitExtrusionRole::Custom(String::from("slicer.builtin/overhang-perimeter@1"))
         }
         ExtrusionRole::GapFill => WitExtrusionRole::GapFill,
         ExtrusionRole::RaftInfill => WitExtrusionRole::RaftInfill,

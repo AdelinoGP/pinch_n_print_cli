@@ -195,6 +195,7 @@ pub fn preview_role_id(role: &ExtrusionRole) -> String {
         ExtrusionRole::OuterWall => "outer_wall",
         ExtrusionRole::InnerWall => "inner_wall",
         ExtrusionRole::ThinWall => "thin_wall",
+        ExtrusionRole::OverhangPerimeter => "overhang_perimeter",
         ExtrusionRole::TopSolidInfill => "top_solid_infill",
         ExtrusionRole::BottomSolidInfill => "bottom_solid_infill",
         ExtrusionRole::InternalSolidInfill => "internal_solid_infill",

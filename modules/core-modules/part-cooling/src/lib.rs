@@ -277,6 +277,7 @@ impl PartCooling {
             ExtrusionRole::OuterWall => self.outer_wall_speed,
             ExtrusionRole::InnerWall => self.inner_wall_speed,
             ExtrusionRole::ThinWall => self.thin_wall_speed,
+            ExtrusionRole::OverhangPerimeter => self.bridge_speed,
             ExtrusionRole::TopSolidInfill => self.top_surface_speed,
             ExtrusionRole::BottomSolidInfill => self.bottom_surface_speed,
             ExtrusionRole::InternalSolidInfill => self.internal_solid_infill_speed,
@@ -701,7 +702,10 @@ impl PartCooling {
     /// Canonical `GCode::_extrude` `check_overhang_fan`: whether the overhang
     /// fan requests the overhang speed at `overlap` for `role`.
     fn check_overhang_fan(&self, overlap: f32, role: &ExtrusionRole) -> bool {
-        if matches!(role, ExtrusionRole::BridgeInfill) {
+        if matches!(
+            role,
+            ExtrusionRole::BridgeInfill | ExtrusionRole::OverhangPerimeter
+        ) {
             return true;
         }
         match self.overhang_fan_threshold {
@@ -884,8 +888,8 @@ impl PartCooling {
         let mut pre = false;
         if overhang_enabled {
             match role {
-                ExtrusionRole::BridgeInfill => {
-                    // External bridge: on for every segment.
+                ExtrusionRole::BridgeInfill | ExtrusionRole::OverhangPerimeter => {
+                    // External bridge and overhang wall: on for every segment.
                     overhang_constant = true;
                 }
                 ExtrusionRole::OuterWall | ExtrusionRole::InnerWall | ExtrusionRole::ThinWall => {

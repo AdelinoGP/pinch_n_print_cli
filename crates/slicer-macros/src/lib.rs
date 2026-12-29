@@ -4155,6 +4155,9 @@ fn role_wit_to_ir_tokens(name: &syn::Ident, wit_role: TokenStream2) -> TokenStre
                 #wit_role::Custom(s) if s == "slicer.builtin/internal-solid-infill@1" => {
                     ::slicer_ir::ExtrusionRole::InternalSolidInfill
                 }
+                #wit_role::Custom(s) if s == "slicer.builtin/overhang-perimeter@1" => {
+                    ::slicer_ir::ExtrusionRole::OverhangPerimeter
+                }
                 #wit_role::Custom(s) => ::slicer_ir::ExtrusionRole::Custom(s.clone()),
                 #wit_role::GapFill => ::slicer_ir::ExtrusionRole::GapFill,
                 #wit_role::RaftInfill => ::slicer_ir::ExtrusionRole::RaftInfill,
@@ -4194,6 +4197,11 @@ fn role_ir_to_wit_tokens(name: &syn::Ident, wit_role: TokenStream2) -> TokenStre
                 ::slicer_ir::ExtrusionRole::InternalSolidInfill => {
                     #wit_role::Custom(::std::string::String::from(
                         "slicer.builtin/internal-solid-infill@1",
+                    ))
+                }
+                ::slicer_ir::ExtrusionRole::OverhangPerimeter => {
+                    #wit_role::Custom(::std::string::String::from(
+                        "slicer.builtin/overhang-perimeter@1",
                     ))
                 }
                 ::slicer_ir::ExtrusionRole::GapFill => #wit_role::GapFill,
@@ -5709,14 +5717,14 @@ mod role_table_tests {
             &format_ident!("__test_wit_role_to_ir"),
             quote!(WitExtrusionRole),
         ));
-        assert_eq!(arms.len(), canonical_wit_variant_count() + 4);
-        assert_eq!(arms.len(), 20, "current expanded WIT-to-IR arm census");
+        assert_eq!(arms.len(), canonical_wit_variant_count() + 5);
+        assert_eq!(arms.len(), 21, "current expanded WIT-to-IR arm census");
         assert_no_wildcard(&arms);
         assert_eq!(
             arms.iter()
                 .filter(|arm| compact(&arm.pat).contains("WitExtrusionRole::"))
                 .count(),
-            20
+            21
         );
 
         for (key, role) in [
@@ -5727,6 +5735,7 @@ mod role_table_tests {
                 "slicer.builtin/internal-solid-infill@1",
                 "InternalSolidInfill",
             ),
+            ("slicer.builtin/overhang-perimeter@1", "OverhangPerimeter"),
         ] {
             let literal = format!("\"{key}\"");
             let matching: Vec<_> = arms
@@ -5748,7 +5757,7 @@ mod role_table_tests {
     #[test]
     fn ir_to_wit_expansion_covers_canonical_variants_without_fallback() {
         let canonical = canonical_ir_variants();
-        assert_eq!(canonical.len(), 20, "current IR role census");
+        assert_eq!(canonical.len(), 21, "current IR role census");
         let arms = match_arms(role_ir_to_wit_tokens(
             &format_ident!("__test_ir_role_to_wit"),
             quote!(WitExtrusionRole),
@@ -5773,6 +5782,7 @@ mod role_table_tests {
                 "InternalSolidInfill",
                 "slicer.builtin/internal-solid-infill@1",
             ),
+            ("OverhangPerimeter", "slicer.builtin/overhang-perimeter@1"),
         ] {
             let needle = format!("ExtrusionRole::{variant}");
             let arm = arms

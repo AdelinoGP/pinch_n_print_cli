@@ -76,6 +76,8 @@ pub mod palette {
     pub const OUTER_WALL: [u8; 3] = [20, 20, 20];
     /// Inner wall / thin wall / gap-fill.
     pub const INNER_WALL: [u8; 3] = [90, 90, 90];
+    /// Canonical `erOverhangPerimeter` overhang wall.
+    pub const OVERHANG_WALL: [u8; 3] = [96, 136, 255];
     /// Direct `PerimeterRegion.infill_areas` polygon fill.
     pub const INFILL_AREA: [u8; 3] = [255, 196, 0];
     /// Sparse infill swept bands.
@@ -764,6 +766,7 @@ fn role_color(role: &ExtrusionRole) -> [u8; 3] {
         ExtrusionRole::InnerWall | ExtrusionRole::ThinWall | ExtrusionRole::GapFill => {
             palette::INNER_WALL
         }
+        ExtrusionRole::OverhangPerimeter => palette::OVERHANG_WALL,
         ExtrusionRole::SparseInfill => palette::SPARSE_INFILL,
         ExtrusionRole::TopSolidInfill
         | ExtrusionRole::BottomSolidInfill

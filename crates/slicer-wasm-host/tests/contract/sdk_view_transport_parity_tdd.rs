@@ -19,6 +19,7 @@ use std::{collections::HashMap, sync::Arc};
 fn fixture() -> (SliceIR, PerimeterIR, LayerCollectionIR, Arc<RegionMapIR>) {
     let roles = [
         ExtrusionRole::OuterWall,
+        ExtrusionRole::OverhangPerimeter,
         ExtrusionRole::Skirt,
         ExtrusionRole::Brim,
         ExtrusionRole::PrimeTower,
@@ -508,6 +509,7 @@ fn actual_sdk_guest_and_native_observe_current_wire_projection() {
     // docs/03_wit_and_manifest.md pins lossless reserved-tag decoding in both
     // ordered entity and path views; genuine third-party Custom stays Custom.
     for role in [
+        "OverhangPerimeter",
         "Skirt",
         "Brim",
         "PrimeTower",

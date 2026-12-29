@@ -15,10 +15,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use slicer_ir::slice_ir::BoundingBox2;
 use slicer_ir::{
-    point_in_contour_winding, ExPolygon, MaterialBoundarySegment, PaintSemantic, PaintValue,
-    Point2, Point3, Point3WithWidth, Polygon, WallBoundaryType, WallFeatureFlags, WallLoop,
+    point_in_contour_winding, units_to_mm, ExPolygon, ExtrusionPath3D, ExtrusionRole,
+    MaterialBoundarySegment, PaintSemantic, PaintValue, Point2, Point3, Point3WithWidth, Polygon,
+    WallBoundaryType, WallFeatureFlags, WallLoop, WidthProfile,
 };
 
+use crate::flow::{overhang_flow_point, CanonicalFlow};
 use crate::geometry::closest_point_on_segment;
 use crate::polygon_ops::{
     clip_polylines, difference, offset_with_miter_limit, union_ex, OffsetJoinType,
@@ -1679,6 +1681,353 @@ pub fn reorient_steep_walls(
             }
         }
         reverse_wall_loop(wall);
+    }
+}
+
+// ── Canonical overhang-wall geometric split (`erOverhangPerimeter`) ─────
+
+/// How the split's overhang wall span derives its PnP width and flow factor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OverhangWallSpec {
+    /// Classic path: every overhang point takes the constant
+    /// `overhang_flow` width and the canonical
+    /// `mm3_per_mm_overhang / (width × layer_height)` flow factor.
+    Constant {
+        /// `overhang_flow.width()` in millimetres.
+        width_mm: f32,
+        /// Canonical flow multiplier represented on `Point3WithWidth`.
+        flow_factor: f32,
+    },
+    /// Arachne path: canonical `thick_polyline_to_multi_path` converts the
+    /// clipped per-vertex spacing through `overhang_flow` unless the flow is a
+    /// thick-bridge round-thread flow (which overrides width with the thread
+    /// diameter).
+    Arachne {
+        /// Canonical `LayerRegion::bridging_flow` result.
+        flow: CanonicalFlow,
+        /// Layer height in millimetres used to recover PnP source spacing.
+        layer_height_mm: f32,
+    },
+}
+
+impl OverhangWallSpec {
+    /// Apply this overhang flow to one output point (width + flow factor).
+    fn apply(&self, point: &mut Point3WithWidth) {
+        let (width_mm, flow_factor) = match *self {
+            Self::Constant {
+                width_mm,
+                flow_factor,
+            } => (width_mm, flow_factor),
+            Self::Arachne {
+                flow,
+                layer_height_mm,
+            } => overhang_flow_point(&flow, point.width, layer_height_mm, true),
+        };
+        if width_mm.is_finite() && width_mm > 0.0 {
+            point.width = width_mm;
+        }
+        if flow_factor.is_finite() && flow_factor > 0.0 {
+            point.flow_factor = flow_factor;
+        }
+    }
+}
+
+fn polyline_units(points: &[Point3WithWidth]) -> Vec<Point2> {
+    points
+        .iter()
+        .map(|point| Point2::from_mm(point.x, point.y))
+        .collect()
+}
+
+fn polyline_length_units(points: &[Point2]) -> f64 {
+    points
+        .windows(2)
+        .map(|pair| {
+            let dx = (pair[1].x - pair[0].x) as f64;
+            let dy = (pair[1].y - pair[0].y) as f64;
+            (dx * dx + dy * dy).sqrt()
+        })
+        .sum()
+}
+
+fn nearest_source_segment(source: &[Point2], x: f64, y: f64) -> Option<(usize, f64, f64)> {
+    if source.len() < 2 {
+        return None;
+    }
+    let mut best: Option<(usize, f64, f64)> = None;
+    for index in 0..source.len() - 1 {
+        let ax = source[index].x as f64;
+        let ay = source[index].y as f64;
+        let bx = source[index + 1].x as f64;
+        let by = source[index + 1].y as f64;
+        let dx = bx - ax;
+        let dy = by - ay;
+        let length_sq = dx * dx + dy * dy;
+        let t = if length_sq > 0.0 {
+            (((x - ax) * dx + (y - ay) * dy) / length_sq).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let px = ax + t * dx;
+        let py = ay + t * dy;
+        let dist_sq = (x - px) * (x - px) + (y - py) * (y - py);
+        let replace = match best {
+            None => true,
+            Some((best_index, _, best_dist_sq)) => {
+                dist_sq < best_dist_sq || (dist_sq == best_dist_sq && index < best_index)
+            }
+        };
+        if replace {
+            best = Some((index, t, dist_sq));
+        }
+    }
+    best
+}
+
+fn orient_split_polyline_like_source(polyline: &mut [Point2], source: &[Point2]) {
+    if polyline.len() < 2 || source.len() < 2 {
+        return;
+    }
+    for pair in polyline.windows(2) {
+        let dx = (pair[1].x - pair[0].x) as f64;
+        let dy = (pair[1].y - pair[0].y) as f64;
+        if dx * dx + dy * dy <= 1e-6 {
+            continue;
+        }
+        let mid_x = (pair[0].x as f64 + pair[1].x as f64) * 0.5;
+        let mid_y = (pair[0].y as f64 + pair[1].y as f64) * 0.5;
+        if let Some((index, _, _)) = nearest_source_segment(source, mid_x, mid_y) {
+            let sdx = (source[index + 1].x - source[index].x) as f64;
+            let sdy = (source[index + 1].y - source[index].y) as f64;
+            if dx * sdx + dy * sdy < 0.0 {
+                polyline.reverse();
+            }
+        }
+        break;
+    }
+}
+
+fn source_parameter(source: &[Point2], point: Point2) -> f64 {
+    nearest_source_segment(source, point.x as f64, point.y as f64)
+        .map(|(index, t, _)| index as f64 + t)
+        .unwrap_or(f64::INFINITY)
+}
+
+fn applied_copy(wall: &WallLoop, spec: &OverhangWallSpec, overhang: bool) -> WallLoop {
+    let mut out = wall.clone();
+    if !overhang {
+        return out;
+    }
+    out.path.role = ExtrusionRole::OverhangPerimeter;
+    for point in &mut out.path.points {
+        spec.apply(point);
+    }
+    out.width_profile = WidthProfile {
+        widths: out.path.points.iter().map(|point| point.width).collect(),
+    };
+    out
+}
+
+fn materialize_split_piece(
+    wall: &WallLoop,
+    source_units: &[Point2],
+    piece_units: &[Point2],
+    spec: &OverhangWallSpec,
+    overhang: bool,
+) -> Option<WallLoop> {
+    if piece_units.len() < 2 {
+        return None;
+    }
+    if piece_units == source_units && wall.path.points.len() == source_units.len() {
+        return Some(applied_copy(wall, spec, overhang));
+    }
+    let source_points = &wall.path.points;
+    let source_flags = &wall.feature_flags;
+    let mut points = Vec::with_capacity(piece_units.len());
+    let mut flags = Vec::with_capacity(piece_units.len());
+    for unit_point in piece_units {
+        let (segment_index, t) =
+            nearest_source_segment(source_units, unit_point.x as f64, unit_point.y as f64)
+                .map(|(index, t, _)| (index, t as f32))
+                .unwrap_or((0, 0.0));
+        let start_index = segment_index.min(source_points.len().saturating_sub(1));
+        let end_index = (start_index + 1).min(source_points.len().saturating_sub(1));
+        let a = source_points[start_index];
+        let b = source_points[end_index];
+        let mut point = Point3WithWidth {
+            x: units_to_mm(unit_point.x),
+            y: units_to_mm(unit_point.y),
+            z: a.z + (b.z - a.z) * t,
+            width: a.width + (b.width - a.width) * t,
+            flow_factor: a.flow_factor + (b.flow_factor - a.flow_factor) * t,
+            overhang_quartile: if t <= 0.5 {
+                a.overhang_quartile
+            } else {
+                b.overhang_quartile
+            },
+            dist_to_top_mm: a.dist_to_top_mm + (b.dist_to_top_mm - a.dist_to_top_mm) * t,
+            overhang_distance_mm: match (a.overhang_distance_mm, b.overhang_distance_mm) {
+                (Some(start), Some(end)) => Some(start + (end - start) * t),
+                _ => {
+                    if t <= 0.5 {
+                        a.overhang_distance_mm
+                    } else {
+                        b.overhang_distance_mm
+                    }
+                }
+            },
+        };
+        if overhang {
+            spec.apply(&mut point);
+        }
+        points.push(point);
+        let flag_index = if t <= 0.5 { start_index } else { end_index };
+        flags.push(
+            source_flags
+                .get(flag_index)
+                .cloned()
+                .unwrap_or_else(default_feature_flags),
+        );
+    }
+    let widths: Vec<f32> = points.iter().map(|point| point.width).collect();
+    let mut out = wall.clone();
+    out.path = ExtrusionPath3D {
+        points,
+        role: if overhang {
+            ExtrusionRole::OverhangPerimeter
+        } else {
+            wall.path.role.clone()
+        },
+        speed_factor: wall.path.speed_factor,
+        tool_index: wall.path.tool_index,
+        order_lock: wall.path.order_lock,
+    };
+    out.width_profile = WidthProfile { widths };
+    out.feature_flags = flags;
+    Some(out)
+}
+
+/// Canonical `traverse_loops` / `traverse_extrusions` geometric overhang wall
+/// split (`PerimeterGenerator.cpp`).
+///
+/// Splits one closed or open [`WallLoop`] against `grown_lower_footprint`
+/// (`offset(lower_slices, nozzle_diameter / 2)`, canonical
+/// `m_lower_slices_polygons` / `lower_polygons_series->back()`):
+/// - spans inside the grown lower footprint keep the wall's role/width/flow;
+/// - spans outside it become `ExtrusionRole::OverhangPerimeter` spans with
+///   the supplied canonical overhang flow;
+/// - a ring wholly inside/outside stays one WallLoop (preserving its closing
+///   repeat and exact original coordinates); a mixed ring yields one open
+///   WallLoop per clipped span, ordered along the source loop direction so a
+///   later reversal composes with the split.
+///
+/// An empty `grown_lower_footprint` means the previous layer had no support
+/// (canonical empty lower slices), so the whole loop is overhang.
+#[must_use]
+pub fn split_wall_loop_overhang(
+    wall: &WallLoop,
+    grown_lower_footprint: &[ExPolygon],
+    spec: &OverhangWallSpec,
+) -> Vec<WallLoop> {
+    if wall.path.points.len() < 2 {
+        return vec![wall.clone()];
+    }
+    let source_units = polyline_units(&wall.path.points);
+    if grown_lower_footprint.is_empty() {
+        return vec![applied_copy(wall, spec, true)];
+    }
+
+    let supported_units =
+        clip_polylines(std::slice::from_ref(&source_units), grown_lower_footprint);
+    let mut min_x = i64::MAX;
+    let mut min_y = i64::MAX;
+    let mut max_x = i64::MIN;
+    let mut max_y = i64::MIN;
+    for point in &source_units {
+        min_x = min_x.min(point.x);
+        min_y = min_y.min(point.y);
+        max_x = max_x.max(point.x);
+        max_y = max_y.max(point.y);
+    }
+    const PAD_UNITS: i64 = 10_000;
+    let universe = ExPolygon {
+        contour: Polygon {
+            points: vec![
+                Point2 {
+                    x: min_x - PAD_UNITS,
+                    y: min_y - PAD_UNITS,
+                },
+                Point2 {
+                    x: max_x + PAD_UNITS,
+                    y: min_y - PAD_UNITS,
+                },
+                Point2 {
+                    x: max_x + PAD_UNITS,
+                    y: max_y + PAD_UNITS,
+                },
+                Point2 {
+                    x: min_x - PAD_UNITS,
+                    y: max_y + PAD_UNITS,
+                },
+            ],
+        },
+        holes: Vec::new(),
+    };
+    let complement = difference(&[universe], grown_lower_footprint);
+    let overhang_units = if complement.is_empty() {
+        Vec::new()
+    } else {
+        clip_polylines(std::slice::from_ref(&source_units), &complement)
+    };
+
+    let supported: Vec<&Vec<Point2>> = supported_units
+        .iter()
+        .filter(|polyline| polyline.len() >= 2 && polyline_length_units(polyline) > 0.0)
+        .collect();
+    let overhang: Vec<&Vec<Point2>> = overhang_units
+        .iter()
+        .filter(|polyline| polyline.len() >= 2 && polyline_length_units(polyline) > 0.0)
+        .collect();
+    if overhang.is_empty()
+        && supported.len() == 1
+        && supported[0].as_slice() == source_units.as_slice()
+    {
+        return vec![wall.clone()];
+    }
+    if supported.is_empty()
+        && overhang.len() == 1
+        && overhang[0].as_slice() == source_units.as_slice()
+    {
+        return vec![applied_copy(wall, spec, true)];
+    }
+    let mut pieces: Vec<(f64, bool, Vec<Point2>)> = Vec::new();
+    for polyline in supported {
+        let mut oriented = polyline.clone();
+        orient_split_polyline_like_source(&mut oriented, &source_units);
+        pieces.push((
+            source_parameter(&source_units, oriented[0]),
+            false,
+            oriented,
+        ));
+    }
+    for polyline in overhang {
+        let mut oriented = polyline.clone();
+        orient_split_polyline_like_source(&mut oriented, &source_units);
+        pieces.push((source_parameter(&source_units, oriented[0]), true, oriented));
+    }
+    pieces.sort_by(|left, right| left.0.total_cmp(&right.0));
+    let mut out = Vec::with_capacity(pieces.len());
+    for (_, is_overhang, polyline) in pieces {
+        if let Some(piece) =
+            materialize_split_piece(wall, &source_units, &polyline, spec, is_overhang)
+        {
+            out.push(piece);
+        }
+    }
+    if out.is_empty() {
+        vec![wall.clone()]
+    } else {
+        out
     }
 }
 
