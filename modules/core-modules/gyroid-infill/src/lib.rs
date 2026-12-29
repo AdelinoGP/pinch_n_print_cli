@@ -55,6 +55,54 @@ use slicer_sdk::OrderLockAllocator;
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
+use slicer_core::polygon_ops::{difference, intersection};
+
+/// Split sparse emission into combined thick areas (scaled by
+/// `sparse_infill_height_mm / effective_layer_height`) and uncombined
+/// remainders, excluding `sparse_infill_void_areas`.
+fn sparse_emission_parts(region: &SliceRegionView) -> Vec<(ExPolygon, f32)> {
+    let sparse = region.sparse_infill_area();
+    if sparse.is_empty() {
+        return Vec::new();
+    }
+    let void = region.sparse_infill_void_areas();
+    let combined = region.combined_sparse_infill_areas();
+    let height_scale = match (
+        region.sparse_infill_height_mm(),
+        region.effective_layer_height(),
+    ) {
+        (Some(height), effective)
+            if height.is_finite() && height > 0.0 && effective.is_finite() && effective > 0.0 =>
+        {
+            height / effective
+        }
+        _ => 1.0,
+    };
+    let combined_in_sparse = if combined.is_empty() {
+        Vec::new()
+    } else {
+        let clipped = intersection(sparse, combined);
+        if void.is_empty() {
+            clipped
+        } else {
+            difference(&clipped, void)
+        }
+    };
+    let mut parts: Vec<(ExPolygon, f32)> = combined_in_sparse
+        .into_iter()
+        .map(|polygon| (polygon, height_scale))
+        .collect();
+    let mut remainder = sparse.to_vec();
+    if !combined.is_empty() {
+        remainder = difference(&remainder, combined);
+    }
+    if !void.is_empty() {
+        remainder = difference(&remainder, void);
+    }
+    parts.extend(remainder.into_iter().map(|polygon| (polygon, 1.0)));
+    parts
+}
+
 /// Density adjustment factor matching OrcaSlicer's DensityAdjust constant.
 /// This scales the effective density to produce correct fill weight percentage.
 // OrcaSlicer: DensityAdjust = 2.44
@@ -621,29 +669,38 @@ impl LayerModule for GyroidInfill {
             let internal_replaced = narrow_split.is_some();
 
             // Sparse role: canonical `sparse_infill_density` and the resolved
-            // sparse width.
+            // sparse width. Combined thick areas scale flow by the summed
+            // height ratio; uncombined remainders keep the layer height and
+            // void areas are excluded.
             let sparse_width = resolve_role_width(
                 ExtrusionRole::SparseInfill,
                 first_layer,
                 false,
                 &region_width_context,
             );
-            let sparse_flow_spacing_mm =
-                line_width_to_spacing(sparse_width, layer_height).unwrap_or(sparse_width);
-            emit_polys(
-                region.sparse_infill_area(),
-                ExtrusionRole::SparseInfill,
-                ExtrusionRole::SparseInfill,
-                region_density / fill_multiline as f32,
-                sparse_flow_spacing_mm,
-                sparse_width,
-                1.0,
-                false,
-                region_angle_deg,
-                fill_multiline,
-                f64::from(sparse_flow_spacing_mm),
-                output,
-            );
+            for (expoly, flow_factor) in sparse_emission_parts(region) {
+                let emission_height = if flow_factor != 1.0 {
+                    region.sparse_infill_height_mm().unwrap_or(layer_height)
+                } else {
+                    layer_height
+                };
+                let sparse_flow_spacing_mm =
+                    line_width_to_spacing(sparse_width, emission_height).unwrap_or(sparse_width);
+                emit_polys(
+                    std::slice::from_ref(&expoly),
+                    ExtrusionRole::SparseInfill,
+                    ExtrusionRole::SparseInfill,
+                    region_density / fill_multiline as f32,
+                    sparse_flow_spacing_mm,
+                    sparse_width,
+                    flow_factor,
+                    false,
+                    region_angle_deg,
+                    fill_multiline,
+                    f64::from(sparse_flow_spacing_mm),
+                    output,
+                );
+            }
 
             // Exposed/buried top shells: canonical fixes solid surfaces at
             // 100% (the two surface-density keys are packet 14's, not yet
@@ -1454,5 +1511,124 @@ mod tests {
         for i in 1..pts.len() {
             assert!(pts[i].0 >= pts[i - 1].0, "points should be x-sorted");
         }
+    }
+
+    fn bound_config() -> ConfigView {
+        let mut values = std::collections::HashMap::<String, ConfigValue>::new();
+        values.insert("bridge_line_width".into(), ConfigValue::Float(0.0));
+        values.insert("initial_layer_line_width".into(), ConfigValue::Float(0.0));
+        values.insert("line_width".into(), ConfigValue::Float(0.45));
+        values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+        values.insert("sparse_infill_density".into(), ConfigValue::Float(20.0));
+        values.insert("infill_direction".into(), ConfigValue::Float(45.0));
+        values.insert("fill_multiline".into(), ConfigValue::Int(1));
+        values.insert("bridge_density".into(), ConfigValue::Percent(100.0));
+        values.insert("bridge_flow".into(), ConfigValue::Float(1.0));
+        values.insert("thick_bridges".into(), ConfigValue::Bool(false));
+        values.insert(
+            "internal_bridge_density".into(),
+            ConfigValue::Percent(100.0),
+        );
+        values.insert("internal_bridge_flow".into(), ConfigValue::Float(1.0));
+        values.insert("thick_internal_bridges".into(), ConfigValue::Bool(true));
+        values.insert(
+            "detect_narrow_internal_solid_infill".into(),
+            ConfigValue::Bool(false),
+        );
+        values.insert("seam_gap".into(), ConfigValue::Float(0.04));
+        ConfigView::from_map(values)
+    }
+
+    fn rectangle(x0: f32, y0: f32, x1: f32, y1: f32) -> ExPolygon {
+        ExPolygon {
+            contour: Polygon {
+                points: vec![
+                    Point2::from_mm(x0, y0),
+                    Point2::from_mm(x1, y0),
+                    Point2::from_mm(x1, y1),
+                    Point2::from_mm(x0, y1),
+                ],
+            },
+            holes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn combined_height_scales_combined_sparse_and_excludes_void() {
+        let config = bound_config();
+        let module = GyroidInfill::from_config(&config).unwrap();
+        let build_region = |combined: bool, void_all: bool| {
+            let mut region = SliceRegionView::default();
+            region.set_object_id("obj");
+            region.set_region_id(1);
+            region.set_z(0.3);
+            region.set_effective_layer_height(0.2);
+            region.set_held_claims(vec![
+                "claim:sparse-fill".to_string(),
+                "claim:top-fill".to_string(),
+            ]);
+            region.set_sparse_infill_area(vec![rectangle(0.0, 0.0, 10.0, 10.0)]);
+            if void_all {
+                region.set_sparse_infill_void_areas(vec![rectangle(0.0, 0.0, 10.0, 10.0)]);
+            } else if combined {
+                region.set_combined_sparse_infill_areas(vec![rectangle(0.0, 0.0, 5.0, 10.0)]);
+                region.set_sparse_infill_void_areas(vec![rectangle(5.0, 0.0, 7.0, 10.0)]);
+                region.set_sparse_infill_height_mm(Some(0.4));
+            }
+            region.set_top_solid_fill(vec![rectangle(0.0, 10.0, 10.0, 12.0)]);
+            region
+        };
+
+        let mut output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                1,
+                &[build_region(true, false)],
+                &PaintRegionLayerView::new(0),
+                &mut output,
+                &config,
+            )
+            .expect("gyroid combined run");
+        let sparse = output.sparse_paths();
+        let scaled = sparse
+            .iter()
+            .filter(|path| (path.points[0].flow_factor - 2.0).abs() < 1e-4)
+            .count();
+        let unscaled = sparse
+            .iter()
+            .filter(|path| (path.points[0].flow_factor - 1.0).abs() < 1e-4)
+            .count();
+        assert!(
+            scaled > 0,
+            "combined gyroid sparse area must emit scaled flow"
+        );
+        assert!(
+            unscaled > 0,
+            "uncombined gyroid remainder must keep layer height"
+        );
+        let solid = output.solid_paths();
+        assert!(!solid.is_empty(), "top solid fill must emit");
+        assert!(
+            solid
+                .iter()
+                .flat_map(|path| &path.points)
+                .all(|point| (point.flow_factor - 1.0).abs() < 1e-4),
+            "solid wall roles keep the original per-layer height"
+        );
+
+        let mut void_output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                1,
+                &[build_region(false, true)],
+                &PaintRegionLayerView::new(0),
+                &mut void_output,
+                &config,
+            )
+            .expect("gyroid void run");
+        assert!(
+            void_output.sparse_paths().is_empty(),
+            "voided sparse area must emit no sparse paths"
+        );
     }
 }

@@ -1650,3 +1650,56 @@ fn unset_bridge_line_width_preserves_degenerate_ratio_fallback() {
         }
     }
 }
+
+/// Packet orca-feature-gaps_45 AC-6 audit: wave-overhangs consumes bridge
+/// geometry, not sparse volume infill, so sparse-combination metadata
+/// (`sparse_infill_height_mm`, combined areas and void masks) must not scale
+/// or reshape its wave emission.
+#[test]
+fn combined_height_metadata_does_not_scale_wave_overhangs() {
+    let config = wave_config(3.0);
+    let module = WaveOverhangs::from_config(&config).expect("config");
+    let baseline = run(&module, &[supported_square_fixture()]);
+    let baseline_paths = baseline.solid_paths();
+    assert!(
+        !baseline_paths.is_empty(),
+        "fixture precondition: supported square must emit wave paths"
+    );
+    let expected_wave_flow = WAVE_FLOW_MM3_PER_MM / (NOZZLE_MM * LAYER_HEIGHT_MM);
+
+    let mut region = supported_square_fixture();
+    region.set_sparse_infill_area(vec![rect_mm(0.0, 0.0, 10.0, 10.0)]);
+    region.set_combined_sparse_infill_areas(vec![rect_mm(0.0, 0.0, 5.0, 10.0)]);
+    region.set_sparse_infill_void_areas(vec![rect_mm(5.0, 0.0, 7.0, 10.0)]);
+    region.set_sparse_infill_height_mm(Some(0.4));
+    let with_metadata = run(&module, &[region]);
+    let metadata_paths = with_metadata.solid_paths();
+
+    assert_eq!(metadata_paths.len(), baseline_paths.len());
+    for (baseline, candidate) in baseline_paths.iter().zip(metadata_paths.iter()) {
+        assert_eq!(candidate.role, baseline.role);
+        assert_eq!(candidate.points.len(), baseline.points.len());
+        for (a, b) in baseline.points.iter().zip(candidate.points.iter()) {
+            assert_eq!((b.x, b.y, b.z), (a.x, a.y, a.z));
+            assert_eq!(b.width.to_bits(), a.width.to_bits());
+            assert_eq!(b.flow_factor.to_bits(), a.flow_factor.to_bits());
+        }
+    }
+    let wave_points: Vec<_> = metadata_paths
+        .iter()
+        .filter(|path| path.role == ExtrusionRole::BridgeInfill && path.order_lock.is_some())
+        .flat_map(|path| path.points.iter())
+        .collect();
+    assert!(
+        !wave_points.is_empty(),
+        "wave paths must remain order-locked"
+    );
+    for point in wave_points {
+        assert!(
+            (point.flow_factor - expected_wave_flow).abs() < 1e-4,
+            "wave flow must stay keyed on effective_layer_height, got {} expected {}",
+            point.flow_factor,
+            expected_wave_flow
+        );
+    }
+}

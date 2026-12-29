@@ -308,6 +308,12 @@ pub struct SliceRegionData {
     /// Populated by `sync_perimeter_infill_areas_into_slice` at `Layer::Perimeters`
     /// commit; empty before that hook runs.
     pub sparse_infill_area: Vec<layer_perimeters::slicer::types::geometry::ExPolygon>,
+    /// Summed height (mm) of a combined sparse-infill group on this layer.
+    pub sparse_infill_height_mm: Option<f32>,
+    /// Thick combined sparse-infill intersection polygons.
+    pub combined_sparse_infill_areas: Vec<layer_perimeters::slicer::types::geometry::ExPolygon>,
+    /// Cleared sparse zones excluded from sparse emission.
+    pub sparse_infill_void_areas: Vec<layer_perimeters::slicer::types::geometry::ExPolygon>,
     /// Raft-substrate fill polygons (packet 240a). Non-empty only on layers
     /// inside the positive-offset raft band.
     pub raft_fill: Vec<layer_perimeters::slicer::types::geometry::ExPolygon>,
@@ -4106,6 +4112,9 @@ mod region_origin_tests {
                     internal_bridge_angles_deg: Vec::new(),
                     bridge_orientation_deg: 0.0,
                     sparse_infill_area: Vec::new(),
+                    sparse_infill_height_mm: None,
+                    combined_sparse_infill_areas: Vec::new(),
+                    sparse_infill_void_areas: Vec::new(),
                     raft_fill: Vec::new(),
                     held_claims: Vec::new(),
                     overhang_areas: Vec::new(),
@@ -4160,6 +4169,9 @@ mod region_origin_tests {
                     internal_bridge_angles_deg: Vec::new(),
                     bridge_orientation_deg: 0.0,
                     sparse_infill_area: Vec::new(),
+                    sparse_infill_height_mm: None,
+                    combined_sparse_infill_areas: Vec::new(),
+                    sparse_infill_void_areas: Vec::new(),
                     raft_fill: Vec::new(),
                     held_claims: Vec::new(),
                     overhang_areas: Vec::new(),
@@ -4633,6 +4645,30 @@ impl ir::HostSliceRegionView for HostExecutionContext {
         self.runtime_reads
             .push(String::from("SliceIR.regions.sparse-infill-area"));
         Ok(self.table.get(&self_)?.sparse_infill_area.clone())
+    }
+    fn sparse_infill_height_mm(
+        &mut self,
+        self_: Resource<SliceRegionData>,
+    ) -> wasmtime::Result<Option<f32>> {
+        self.runtime_reads
+            .push(String::from("SliceIR.regions.sparse-infill-height-mm"));
+        Ok(self.table.get(&self_)?.sparse_infill_height_mm)
+    }
+    fn combined_sparse_infill_areas(
+        &mut self,
+        self_: Resource<SliceRegionData>,
+    ) -> wasmtime::Result<Vec<ExPolygon>> {
+        self.runtime_reads
+            .push(String::from("SliceIR.regions.combined-sparse-infill-areas"));
+        Ok(self.table.get(&self_)?.combined_sparse_infill_areas.clone())
+    }
+    fn sparse_infill_void_areas(
+        &mut self,
+        self_: Resource<SliceRegionData>,
+    ) -> wasmtime::Result<Vec<ExPolygon>> {
+        self.runtime_reads
+            .push(String::from("SliceIR.regions.sparse-infill-void-areas"));
+        Ok(self.table.get(&self_)?.sparse_infill_void_areas.clone())
     }
     fn raft_fill(&mut self, self_: Resource<SliceRegionData>) -> wasmtime::Result<Vec<ExPolygon>> {
         self.runtime_reads

@@ -905,7 +905,7 @@ fn bridge_detector_schema_versions_are_constant_sourced() {
         slicer_ir::CURRENT_SLICE_IR_SCHEMA_VERSION,
         slicer_ir::SemVer {
             major: 4,
-            minor: 12,
+            minor: 13,
             patch: 0
         },
         "CURRENT_SLICE_IR_SCHEMA_VERSION must be (4, 12, 0)"
@@ -945,6 +945,12 @@ fn sliced_region_without_uncompensated_polygons_decodes_as_none() {
         decoded.uncompensated_polygons, None,
         "the absent additive field must default to None, never to an empty footprint"
     );
+    assert_eq!(
+        decoded.sparse_infill_height_mm, None,
+        "the absent infill-combination height must default to None (uncombined)"
+    );
+    assert!(decoded.combined_sparse_infill_areas.is_empty());
+    assert!(decoded.sparse_infill_void_areas.is_empty());
 }
 
 /// TASK-200b: every schema-versioned IR's `Default` must pin

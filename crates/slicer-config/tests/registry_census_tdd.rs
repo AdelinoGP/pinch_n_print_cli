@@ -377,8 +377,9 @@ fn host_runtime_rows_are_exact() {
     // firmware/cut-placeholder rows + one packet orca-feature-gaps_37
     // slow_down_layers row + seventeen packet orca-feature-gaps_31
     // scarf/slope-seam and wipe rows + one packet orca-feature-gaps_30
-    // enable_arc_fitting row = 198.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 198);
+    // enable_arc_fitting row + four packet orca-feature-gaps_45 shell /
+    // infill-combination rows = 202.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 202);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -799,6 +800,11 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "wipe_inward_distance",
             // Packet orca-feature-gaps_30: arc fitting toggle.
             "enable_arc_fitting",
+            // Packet orca-feature-gaps_45: object-level shell and infill-combination planning.
+            "ensure_vertical_shell_thickness",
+            "extra_solid_infills",
+            "infill_combination",
+            "infill_combination_max_layer_height",
         ]
     );
 

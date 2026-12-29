@@ -1108,7 +1108,11 @@ full-width exposed slice-surface carriers
 `SlicedRegion.top_surface_polygons` / `bottom_surface_polygons` (canonical
 `stTop` / `stBottom` including the wall footprint, excluding upper/lower-layer
 coverage; `#[serde(default)]`, so pre-4.12.0 documents decode with empty
-vectors). The "Reservation Table —
+vectors); 4.13.0 by packet
+`orca-feature-gaps_45_object-level-shell-infill-planning` — the additive
+infill-combination carriers `SlicedRegion.sparse_infill_height_mm`,
+`SlicedRegion.combined_sparse_infill_areas` and
+`SlicedRegion.sparse_infill_void_areas` (see below). The "Reservation Table —
 perimeter parity roadmap (P102–P112)" at the end of this document is
 authoritative for the reserved versions of *that roadmap only*; bumps after
 4.7.0 fall outside it and are documented at their point of use. The doc comment
@@ -1138,6 +1142,8 @@ position.
 `SlicedRegion.uncompensated_polygons: Option<Vec<ExPolygon>>` (`#[serde(default)]`, schema 4.11.0) is the canonical un-compensated reference footprint (`lslices_elfoot_uncompensated`). It is `Some` only on an elephant-foot-compensated layer and `None` everywhere else, so a 4.10.0 document decodes with `None`. Readers must use `SliceIR::object_reference_footprint` (`crates/slicer-ir/src/slice_ir.rs`), which unions each region's `uncompensated_polygons` when present and falls back to `polygons`; `PrePass::OverhangAnnotation`, `PrePass::ShellClassification` and `PrePass::SupportAnalysis` are its three readers. `PrePass::PaintSegmentation` re-attaches the pre-split footprint after rebuilding variant regions, so support analysis running after paint still sees the reference geometry.
 
 `SlicedRegion.top_surface_polygons: Vec<ExPolygon>` and `bottom_surface_polygons: Vec<ExPolygon>` (`#[serde(default)]`, schema 4.12.0) are the full-width exposed `stTop` / `stBottom` slice surfaces (wall footprint included) authored by `PrePass::ShellClassification` before `Layer::Perimeters` wall-inset fill partitioning; `bottom_surface_polygons` excludes bottom bridge areas. Unlike `top_solid_fill` / `bottom_solid_fill`, they are not clipped to the wall inset, so consumers such as `top-surface-ironing` can recover the canonical `Layer::make_ironing` ironing footprint (`intersection_ex(polys, offset(lslices, -inset))`). They are empty on covered layers and preserved through `PrePass::PaintSegmentation`, `PrePass::SlicePostProcess`, and modifier-region splits.
+
+`SlicedRegion.sparse_infill_height_mm: Option<f32>`, `SlicedRegion.combined_sparse_infill_areas: Vec<ExPolygon>` and `SlicedRegion.sparse_infill_void_areas: Vec<ExPolygon>` (`#[serde(default)]`, schema 4.13.0) are the additive `PrintObject::combine_infill` carriers produced by `PrePass::ShellClassification` when `infill_combination` is enabled. On the uppermost layer of a combined sparse group, `sparse_infill_height_mm` is `Some(sum of grouped layer heights)` and `combined_sparse_infill_areas` holds the thick intersection emitted at that summed height; on grouped lower layers the cleared zone is recorded in `sparse_infill_void_areas` and excluded from sparse emission. `sync_perimeter_infill_areas_into_slice` clips both polygon carriers to the partitioned sparse bucket so they stay inside the effective wall inset `W` and disjoint from bridge/bottom/top/internal-solid buckets. All three fields decode as `None` / empty from pre-4.13.0 documents (uncombined), and the sparse holders (`rectilinear-infill`, `gyroid-infill`, `lightning-infill`) scale combined sparse flow by `sparse_infill_height_mm / effective_layer_height` while leaving uncombined remainders and wall roles at the original per-layer height. The additive `slice-region-view` accessors are `sparse-infill-height-mm`, `combined-sparse-infill-areas` and `sparse-infill-void-areas`; `wave-overhangs` does not read them and keeps its bridge-flow scaling unchanged.
 
 ### Stage commit and output carriers (packet 60)
 

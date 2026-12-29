@@ -2547,6 +2547,15 @@ pub const BELT_REMAP_VALUES: &[&str] = &[
 /// Accepted `belt_slice_rotation` values (Orca's `BeltRotationAxis` spelling).
 pub const BELT_ROTATION_AXIS_VALUES: &[&str] = &["none", "x", "y", "z"];
 
+/// Accepted `ensure_vertical_shell_thickness` values (canonical
+/// `PrintConfig.cpp` `PrintConfigDef::init_fff_params`, declaration order).
+pub const ENSURE_VERTICAL_SHELL_THICKNESS_VALUES: &[&str] = &[
+    "none",
+    "ensure_critical_only",
+    "ensure_moderate",
+    "ensure_all",
+];
+
 /// Accepted `nozzle_type` values (canonical `PrintConfig.cpp`
 /// `s_keys_map_NozzleType` / `init_fff_params`).
 ///
@@ -5427,6 +5436,71 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_45: object-level shell and infill-combination
+    // planning (`PrintConfigDef::init_fff_params`). All four ride
+    // `ResolvedConfig::extensions` so `RegionMapIR`'s postcard layout stays
+    // unchanged; every key is object/region capable.
+    HostRuntimeKey {
+        key: "ensure_vertical_shell_thickness",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some("ensure_all"),
+        meta: HostKeyMeta {
+            display: Some("Ensure vertical shell thickness"),
+            group: Some("Strength"),
+            values: ENSURE_VERTICAL_SHELL_THICKNESS_VALUES,
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "extra_solid_infills",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some(""),
+        meta: HostKeyMeta {
+            display: Some("Insert solid layers"),
+            group: Some("Strength"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "infill_combination",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta {
+            display: Some("Infill combination"),
+            group: Some("Strength"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "infill_combination_max_layer_height",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("100%"),
+        meta: HostKeyMeta {
+            display: Some("Infill combination - Max layer height"),
+            group: Some("Strength"),
+            unit: Some("mm or %"),
+            min: Some(0.0),
+            base_key: Some("nozzle_diameter"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -8295,6 +8369,13 @@ mod scope_eligibility_tests {
         "wall_generator",
         "gcode_add_line_number",
         "post_process",
+        // Packet orca-feature-gaps_24: G-code output modes.
+        "exclude_object",
+        "gcode_label_objects",
+        "gcode_comments",
+        "gcode_skip_config_block",
+        // Packet orca-feature-gaps_37: slow-down layer ramp.
+        "slow_down_layers",
         // Ticket 10 (P2.1) belt-printer keys (HOST_RUNTIME_KEYS rows).
         "belt_printer",
         "belt_printer_infinite_y",
@@ -8471,6 +8552,10 @@ mod scope_eligibility_tests {
     /// (`object` stays statable so the host can publish there).
     const MODEL_ROTATION_HOST_KEYS: &[&str] = &["model_rotation_deg"];
 
+    /// Packet 31: object/region-capable host keys denied at extruder and tool
+    /// scopes (`["extruder", "tool"]`).
+    const EXTRUDER_AND_TOOL_DENIED_HOST_KEYS: &[&str] = &["seam_gap"];
+
     #[test]
     fn host_declaration_channels_carry_exactly_the_ac1_policies() {
         let mut seen: Vec<(&'static str, &'static [&'static str])> = Vec::new();
@@ -8520,6 +8605,19 @@ mod scope_eligibility_tests {
             );
         }
 
+        for key in EXTRUDER_AND_TOOL_DENIED_HOST_KEYS {
+            let policy = seen
+                .iter()
+                .find(|(declared, _)| declared == key)
+                .unwrap_or_else(|| panic!("{key} is not declared on any host channel"))
+                .1;
+            assert_eq!(
+                policy,
+                ["extruder", "tool"],
+                "{key} must deny extruder and tool while staying object/region capable"
+            );
+        }
+
         // Every authored denial names an AC-1 key; otherwise a policy rides on
         // a key the roster does not account for.
         for (key, policy) in &seen {
@@ -8529,7 +8627,8 @@ mod scope_eligibility_tests {
             assert!(
                 WHOLE_PRINT_ONLY_HOST_KEYS.contains(key)
                     || TOOL_CAPABLE_HOST_KEYS.contains(key)
-                    || MODEL_ROTATION_HOST_KEYS.contains(key),
+                    || MODEL_ROTATION_HOST_KEYS.contains(key)
+                    || EXTRUDER_AND_TOOL_DENIED_HOST_KEYS.contains(key),
                 "{key} carries authored denials but is absent from AC-1's host roster"
             );
         }

@@ -137,6 +137,8 @@ pub(crate) fn perimeter_source_regions(slice: &slicer_ir::SliceIR) -> Vec<slicer
             restore!(bottom_solid_fill);
             restore!(top_solid_fill);
             restore!(sparse_infill_area);
+            restore!(combined_sparse_infill_areas);
+            restore!(sparse_infill_void_areas);
             restore!(internal_solid_fill);
             // Internal-bridge polygons carry an index-aligned angle each, so
             // they are concatenated, never unioned: a union would merge

@@ -214,6 +214,16 @@ pub enum ResolutionError {
         /// Authored value outside `NOZZLE_HRC_MIN..=NOZZLE_HRC_MAX`.
         value: i64,
     },
+    /// An authored enum-valued host key carries a string outside its declared
+    /// canonical domain (for example `ensure_vertical_shell_thickness`).
+    InvalidEnumValue {
+        /// Config key carrying the invalid value.
+        key: String,
+        /// Authored value outside the declared enum domain.
+        value: String,
+        /// Canonical accepted values.
+        allowed: &'static [&'static str],
+    },
 }
 
 impl fmt::Display for ResolutionError {
@@ -275,6 +285,10 @@ impl fmt::Display for ResolutionError {
                 slicer_ir::resolved_config::NOZZLE_HRC_MIN,
                 slicer_ir::resolved_config::NOZZLE_HRC_MAX
             ),
+            Self::InvalidEnumValue { key, value, allowed } => write!(
+                formatter,
+                "{key} = {value:?} is not one of the accepted values {allowed:?}"
+            ),
         }
     }
 }
@@ -292,6 +306,7 @@ impl std::error::Error for ResolutionError {
             Self::InvalidPhysicalExtruderMap { .. } => None,
             Self::InvalidNozzleType { .. } => None,
             Self::InvalidNozzleHrc { .. } => None,
+            Self::InvalidEnumValue { .. } => None,
         }
     }
 }
@@ -1082,7 +1097,23 @@ fn validate_extension(
             other => Err(type_mismatch(key, "Float", other)),
         },
         "string" | "enum" => match value {
-            ConfigValue::String(_) => Ok(()),
+            ConfigValue::String(text) => {
+                // `ensure_vertical_shell_thickness` is a strict canonical
+                // enum: an unknown spelling must fail config validation with a
+                // typed error naming the key, never silently decay at the
+                // prepass consumer.
+                if key == "ensure_vertical_shell_thickness"
+                    && !slicer_ir::resolved_config::ENSURE_VERTICAL_SHELL_THICKNESS_VALUES
+                        .contains(&text.as_str())
+                {
+                    return Err(ResolutionError::InvalidEnumValue {
+                        key: key.to_owned(),
+                        value: text.clone(),
+                        allowed: slicer_ir::resolved_config::ENSURE_VERTICAL_SHELL_THICKNESS_VALUES,
+                    });
+                }
+                Ok(())
+            }
             other => Err(type_mismatch(key, "String", other)),
         },
         "percent" => match value {

@@ -1321,6 +1321,9 @@ fn preparation_input_glue() -> TokenStream2 {
                     is_bridge: value.is_bridge, bridge_areas: polygons(value.bridge_areas),
                     bridge_orientation_deg: value.bridge_orientation_deg,
                     sparse_infill_area: polygons(value.sparse_infill_area),
+                    sparse_infill_height_mm: value.sparse_infill_height_mm,
+                    combined_sparse_infill_areas: polygons(value.combined_sparse_infill_areas),
+                    sparse_infill_void_areas: polygons(value.sparse_infill_void_areas),
                     internal_solid_fill: polygons(value.internal_solid_fill),
                     internal_bridge_areas: polygons(value.internal_bridge_areas),
                     internal_bridge_angles_deg: value.internal_bridge_angles_deg,
@@ -3927,6 +3930,19 @@ fn layer_light_helpers(stage: &str) -> TokenStream2 {
                 sdk_view.set_internal_solid_fill(internal_solid_fill);
                 sdk_view.set_bridge_orientation_deg(r.bridge_orientation_deg());
                 sdk_view.set_sparse_infill_area(sparse_infill_area);
+                sdk_view.set_sparse_infill_height_mm(r.sparse_infill_height_mm());
+                let combined_sparse_infill_areas: ::std::vec::Vec<::slicer_ir::ExPolygon> = r
+                    .combined_sparse_infill_areas()
+                    .iter()
+                    .map(__slicer_wit_expolygon_to_ir)
+                    .collect();
+                sdk_view.set_combined_sparse_infill_areas(combined_sparse_infill_areas);
+                let sparse_infill_void_areas: ::std::vec::Vec<::slicer_ir::ExPolygon> = r
+                    .sparse_infill_void_areas()
+                    .iter()
+                    .map(__slicer_wit_expolygon_to_ir)
+                    .collect();
+                sdk_view.set_sparse_infill_void_areas(sparse_infill_void_areas);
                 let raft_fill: ::std::vec::Vec<::slicer_ir::ExPolygon> = r
                     .raft_fill()
                     .iter()

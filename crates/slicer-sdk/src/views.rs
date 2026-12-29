@@ -153,6 +153,13 @@ pub struct SliceRegionView {
     /// holder emits over a disjoint canonical polygon. See
     /// `crates/slicer-runtime/src/region_partition.rs`.
     sparse_infill_area: Vec<ExPolygon>,
+    /// Summed height (mm) of the combined sparse-infill group emitted on this
+    /// layer (`PrintObject::combine_infill`); `None` when uncombined.
+    sparse_infill_height_mm: Option<f32>,
+    /// Thick combined sparse intersection emitted at `sparse_infill_height_mm`.
+    combined_sparse_infill_areas: Vec<ExPolygon>,
+    /// Cleared sparse zones excluded from sparse emission (`stInternalVoid`).
+    sparse_infill_void_areas: Vec<ExPolygon>,
     /// Raft-substrate fill polygons (packet 240a). Non-empty only on layers
     /// inside the positive-offset raft band (global layer indices
     /// `0..support_raft_layers-1`); empty on every model layer.
@@ -215,6 +222,9 @@ impl Default for SliceRegionView {
             internal_bridge_angles_deg: Vec::new(),
             bridge_orientation_deg: 0.0,
             sparse_infill_area: Vec::new(),
+            sparse_infill_height_mm: None,
+            combined_sparse_infill_areas: Vec::new(),
+            sparse_infill_void_areas: Vec::new(),
             raft_fill: Vec::new(),
             held_claims: Vec::new(),
             overhang_areas: Vec::new(),
@@ -254,6 +264,9 @@ impl SliceRegionView {
             internal_bridge_angles_deg: region.internal_bridge_angles_deg.clone(),
             bridge_orientation_deg: region.bridge_orientation_deg,
             sparse_infill_area: region.sparse_infill_area.clone(),
+            sparse_infill_height_mm: region.sparse_infill_height_mm,
+            combined_sparse_infill_areas: region.combined_sparse_infill_areas.clone(),
+            sparse_infill_void_areas: region.sparse_infill_void_areas.clone(),
             raft_fill: region.raft_fill.clone(),
             held_claims,
             ..Self::default()
@@ -420,6 +433,24 @@ impl SliceRegionView {
     #[doc(hidden)]
     pub fn set_sparse_infill_area(&mut self, sparse_infill_area: Vec<ExPolygon>) {
         self.sparse_infill_area = sparse_infill_area;
+    }
+
+    /// Override the combined sparse-infill height (host-only, for testing).
+    #[doc(hidden)]
+    pub fn set_sparse_infill_height_mm(&mut self, height_mm: Option<f32>) {
+        self.sparse_infill_height_mm = height_mm;
+    }
+
+    /// Override the combined sparse-infill thick areas (host-only, for testing).
+    #[doc(hidden)]
+    pub fn set_combined_sparse_infill_areas(&mut self, areas: Vec<ExPolygon>) {
+        self.combined_sparse_infill_areas = areas;
+    }
+
+    /// Override the sparse void areas (host-only, for testing).
+    #[doc(hidden)]
+    pub fn set_sparse_infill_void_areas(&mut self, areas: Vec<ExPolygon>) {
+        self.sparse_infill_void_areas = areas;
     }
 
     /// Override the raft-substrate fill polygons (host-only, for testing).
@@ -681,6 +712,23 @@ impl SliceRegionView {
     /// entire wall-inset is covered by solid/bridge fill.
     pub fn sparse_infill_area(&self) -> &[ExPolygon] {
         &self.sparse_infill_area
+    }
+
+    /// Summed height (mm) of the combined sparse-infill group emitted on this
+    /// layer, or `None` when uncombined.
+    pub fn sparse_infill_height_mm(&self) -> Option<f32> {
+        self.sparse_infill_height_mm
+    }
+
+    /// Thick combined sparse-intersection polygons emitted at
+    /// [`Self::sparse_infill_height_mm`]; empty when uncombined.
+    pub fn combined_sparse_infill_areas(&self) -> &[ExPolygon] {
+        &self.combined_sparse_infill_areas
+    }
+
+    /// Cleared sparse zones excluded from sparse emission (`stInternalVoid`).
+    pub fn sparse_infill_void_areas(&self) -> &[ExPolygon] {
+        &self.sparse_infill_void_areas
     }
 
     /// Returns the raft-substrate fill polygons for this region. Non-empty

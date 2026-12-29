@@ -207,22 +207,28 @@ fn carries_layer_height(region: &PreparationRegion) -> bool {
 /// to canonical than the raw region outline but not identical to
 /// `region_partition`'s final subtraction.
 fn planning_fill_area(region: &PreparationRegion) -> Vec<ExPolygon> {
-    if !region.sparse_infill_area.is_empty() {
-        return region.sparse_infill_area.clone();
-    }
-    let base = if region.infill_areas.is_empty() {
-        &region.polygons
+    let base_fill = if !region.sparse_infill_area.is_empty() {
+        region.sparse_infill_area.clone()
     } else {
-        &region.infill_areas
+        let base = if region.infill_areas.is_empty() {
+            &region.polygons
+        } else {
+            &region.infill_areas
+        };
+        let solid = union(
+            &union(
+                &union(&region.bridge_areas, &region.top_solid_fill),
+                &region.bottom_solid_fill,
+            ),
+            &union(&region.internal_solid_fill, &region.internal_bridge_areas),
+        );
+        difference(base, &solid)
     };
-    let solid = union(
-        &union(
-            &union(&region.bridge_areas, &region.top_solid_fill),
-            &region.bottom_solid_fill,
-        ),
-        &union(&region.internal_solid_fill, &region.internal_bridge_areas),
-    );
-    difference(base, &solid)
+    if region.sparse_infill_void_areas.is_empty() {
+        base_fill
+    } else {
+        difference(&base_fill, &region.sparse_infill_void_areas)
+    }
 }
 
 /// Build the kernel's `Vec<SliceIR>` and `ResolvedConfig` from committed typed
@@ -345,6 +351,9 @@ pub(crate) fn build_planner_inputs(
             // derivation. `polygons` is the full region outline and includes
             // wall-interior area.
             sparse_infill_area: planning_fill_area(region),
+            sparse_infill_height_mm: region.sparse_infill_height_mm,
+            combined_sparse_infill_areas: region.combined_sparse_infill_areas.clone(),
+            sparse_infill_void_areas: region.sparse_infill_void_areas.clone(),
             variant_chain: region
                 .variant_chain
                 .iter()
@@ -426,6 +435,9 @@ mod tests {
             bridge_areas: Vec::new(),
             bridge_orientation_deg: 0.0,
             sparse_infill_area: Vec::new(),
+            sparse_infill_height_mm: None,
+            combined_sparse_infill_areas: Vec::new(),
+            sparse_infill_void_areas: Vec::new(),
             internal_solid_fill: Vec::new(),
             internal_bridge_areas: Vec::new(),
             internal_bridge_angles_deg: Vec::new(),
