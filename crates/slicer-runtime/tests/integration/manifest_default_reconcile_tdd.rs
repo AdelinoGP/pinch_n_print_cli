@@ -295,9 +295,10 @@ const CLASSIC_FALLBACKS: &[(&str, CodeFallback)] = &[
     ("smaller_perimeter_line_width", Float(0.25)),
     ("small_perimeter_threshold", Float(0.0)),
     ("narrow_loop_length_threshold_mm", Float(10.0)),
-    ("detect_overhang_wall", Unread), // declared; classic never reads it
-    ("overhang_reverse", Unread),
-    ("overhang_reverse_internal_only", Unread),
+    ("detect_overhang_wall", Bool(true)),
+    ("overhang_reverse", Bool(false)),
+    ("overhang_reverse_internal_only", Bool(false)),
+    ("overhang_reverse_threshold", Str("50%")),
     // t20 consume-only-when-read gate: run_perimeters reads the same
     // liveness predicate as overhang-classifier-default through
     // slicer_sdk::config_predicates. The producer-side helper reports
@@ -385,9 +386,8 @@ const ARACHNE_FALLBACKS: &[(&str, CodeFallback)] = &[
     ("detect_overhang_wall", Bool(true)),
     ("overhang_reverse", Bool(false)),
     ("overhang_reverse_internal_only", Bool(false)),
-    // `overhang_reverse_threshold` was removed from the manifest and the read
-    // by wayfinder ticket 185 (declaration-only key); ticket 186 owns
-    // re-adding it together with canonical `detect_steep_overhang`.
+    // Packet 55: restored, raw float-or-percent resolved per extrusion width.
+    ("overhang_reverse_threshold", Str("50%")),
     // t20 consume-only-when-read gate: run_perimeters reads the same
     // liveness predicate as overhang-classifier-default through
     // slicer_sdk::config_predicates. The producer-side helper reports

@@ -11,14 +11,19 @@
 //! Shared perimeter-generation helpers used by both classic and Arachne perimeter
 //! modules.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use slicer_ir::slice_ir::BoundingBox2;
 use slicer_ir::{
-    ExPolygon, MaterialBoundarySegment, PaintSemantic, PaintValue, Point2, Point3, Point3WithWidth,
-    WallBoundaryType, WallFeatureFlags,
+    point_in_contour_winding, ExPolygon, MaterialBoundarySegment, PaintSemantic, PaintValue,
+    Point2, Point3, Point3WithWidth, Polygon, WallBoundaryType, WallFeatureFlags, WallLoop,
 };
 
 use crate::geometry::closest_point_on_segment;
+use crate::polygon_ops::{
+    clip_polylines, difference, offset_with_miter_limit, union_ex, OffsetJoinType,
+    ORCA_DEFAULT_MITER_LIMIT,
+};
 
 /// Build feature flags for wall points by propagating segment_annotations.
 ///
@@ -991,6 +996,690 @@ pub fn wall_sequence_reorder(
     // by passing per-contour wall subsets to this function for the sandwich
     // mode in M2). Suppress the unused warning without dropping the parameter.
     let _ = tree;
+}
+
+// ── Steep-overhang wall reversal (`overhang_reverse` family) ─────────────
+
+/// Canonical `EPSILON` (`libslic3r.h`) in millimetres. A resolved threshold
+/// below this marks the wall class steep unconditionally.
+pub const STEEP_OVERHANG_EPSILON_MM: f64 = 1e-4;
+
+/// Canonical `SCALED_EPSILON` in millimetres: one port unit (1 unit = 100 nm).
+pub const STEEP_OVERHANG_SCALED_EPSILON_MM: f32 = 1e-4;
+
+/// Sentinel `island` value for a wall whose first point lies in no input
+/// island (or only inside a hole). Such a wall is skipped for both steep
+/// detection and reversal.
+pub const NO_ISLAND: usize = usize::MAX;
+
+/// Per-invocation inputs both perimeter holders resolve from config, mirroring
+/// canonical `detect_steep_overhang` (`PerimeterGenerator.cpp`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SteepOverhangParams {
+    /// `overhang_reverse && layer_index % 2 == 1 && layer_index > raft_layers`.
+    pub eligible: bool,
+    /// Canonical `detect_overhang_wall`. `false` marks both classes steep on
+    /// every island that has a wall.
+    pub detect_overhang_wall: bool,
+    /// Canonical `overhang_reverse_internal_only`.
+    pub internal_only: bool,
+    /// Raw `overhang_reverse_threshold` magnitude (mm unless percent).
+    pub threshold_value: f64,
+    /// Whether `threshold_value` is a percentage of each path width.
+    pub threshold_is_percent: bool,
+    /// Nozzle diameter in mm, used for the half-nozzle lower footprint and
+    /// the arachne second arm.
+    pub nozzle_diameter_mm: f64,
+    /// Arachne's `erOverhangPerimeter` second arm (`true` on arachne,
+    /// `false` on classic).
+    pub second_arm: bool,
+    /// Extra bbox growth in port units around each width group's bbox
+    /// (classic `SCALED_EPSILON` = 1, arachne 0).
+    pub bbox_growth_units: i64,
+}
+
+impl Default for SteepOverhangParams {
+    fn default() -> Self {
+        Self {
+            eligible: true,
+            detect_overhang_wall: true,
+            internal_only: false,
+            threshold_value: 50.0,
+            threshold_is_percent: true,
+            nozzle_diameter_mm: 0.4,
+            second_arm: false,
+            bbox_growth_units: 0,
+        }
+    }
+}
+
+/// The previous layer's lower footprint for one region-layer, built once from
+/// `SliceRegionView::prev_layer_boundary()` and `!overhang_areas().is_empty()`.
+///
+/// `prev_layer_boundary` is the region's concatenated previous-layer polygons
+/// and is NOT pre-unioned; touching regions would leave a channel along their
+/// shared edge under a negative offset, so the union happens here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LowerFootprint {
+    /// Whether the region had any overhang area on this layer. When `false`,
+    /// the region lies inside the previous footprint and the threshold arm can
+    /// only fire through `threshold < EPSILON`; the second arm cannot fire.
+    pub has_overhang: bool,
+    /// `union_ex(prev_layer_boundary)`.
+    pub unioned: Vec<ExPolygon>,
+    /// `offset_with_miter_limit(unioned, 0.5 * nozzle, Miter, 3, 0)` —
+    /// canonical `lower_slices_polygons()`.
+    pub grown_half_nozzle: Vec<ExPolygon>,
+}
+
+impl LowerFootprint {
+    /// Build the unioned lower footprint and its half-nozzle-grown companion.
+    #[must_use]
+    pub fn new(
+        prev_layer_boundary: &[ExPolygon],
+        has_overhang: bool,
+        nozzle_diameter_mm: f64,
+    ) -> Self {
+        let unioned = if prev_layer_boundary.is_empty() {
+            Vec::new()
+        } else {
+            union_ex(prev_layer_boundary)
+        };
+        let grown_half_nozzle = if unioned.is_empty() {
+            Vec::new()
+        } else {
+            offset_with_miter_limit(
+                &unioned,
+                (0.5 * nozzle_diameter_mm) as f32,
+                OffsetJoinType::Miter,
+                ORCA_DEFAULT_MITER_LIMIT as f32,
+                0.0,
+            )
+        };
+        Self {
+            has_overhang,
+            unioned,
+            grown_half_nozzle,
+        }
+    }
+}
+
+/// Borrowed view over one emitted wall for steep-overhang detection.
+#[derive(Debug, Clone, Copy)]
+pub struct SteepWall<'a> {
+    /// Wall path points (mm).
+    pub points: &'a [Point3WithWidth],
+    /// Per-vertex widths (mm), parallel with `points`.
+    pub widths: &'a [f32],
+    /// Whether the path is a closed loop. Open walls take part in detection
+    /// (with `is_contour = false`) but are never reversed.
+    pub is_closed: bool,
+    /// Steep class: contour (`true`) or hole (`false`). Open walls are always
+    /// `false` (hole class), matching canonical `ExtrusionLine::is_contour()`.
+    pub is_contour: bool,
+    /// Outer loop (`perimeter_index == 0`).
+    pub is_outer: bool,
+    /// Owning island index, or [`NO_ISLAND`].
+    pub island: usize,
+}
+
+/// Non-borrowing wall metadata for [`reorient_steep_walls`].
+///
+/// `reorient_steep_walls` mutates the walls, so it cannot take a slice of
+/// borrowed [`SteepWall`] views alongside those mutable borrows; it builds the
+/// borrowed view internally from each wall plus this metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SteepWallMeta {
+    /// Whether the wall path is closed.
+    pub is_closed: bool,
+    /// Raw contour class (`line.is_closed && input_clockwise` on arachne; the
+    /// ring `is_contour` flag on classic).
+    pub is_contour: bool,
+    /// `perimeter_index == 0`.
+    pub is_outer: bool,
+    /// Owning island index from [`island_of`], or [`NO_ISLAND`].
+    pub island: usize,
+}
+
+/// Per-island steep classes, mirroring canonical `steep_overhang_contour` /
+/// `steep_overhang_hole`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SteepOverhangFlags {
+    /// Contour loops are steep.
+    pub contour: bool,
+    /// Hole loops are steep.
+    pub hole: bool,
+}
+
+impl SteepOverhangFlags {
+    /// Mark the class of a steep wall.
+    pub fn mark(&mut self, is_contour: bool) {
+        if is_contour {
+            self.contour = true;
+        } else {
+            self.hole = true;
+        }
+    }
+
+    /// Whether a wall of class `is_contour` is steep.
+    #[must_use]
+    pub fn is_steep(&self, is_contour: bool) -> bool {
+        if is_contour {
+            self.contour
+        } else {
+            self.hole
+        }
+    }
+}
+
+/// One constant-width path produced by canonical `thick_polyline_to_multi_path`
+/// width assignment. `points` are scaled integer units (1 unit = 100 nm).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CanonicalWidthPath {
+    /// Extrusion width in mm (the path's first line's width; conversions from
+    /// spacing add a constant that commutes with `max` and differences).
+    pub width_mm: f32,
+    /// Path vertices in scaled integer units.
+    pub points: Vec<Point2>,
+}
+
+/// Port of canonical `clip_clipper_polygon_with_subject_bbox`
+/// (`ClipperUtils.cpp`) keep/drop decision with `get_entire_polygons = true`.
+/// Returns `true` when the ring's bbox-clipped form is non-empty (so the whole
+/// ring is kept), `false` when it is empty (dropped).
+fn ring_kept_by_subject_bbox(points: &[Point2], bbox: &BoundingBox2) -> bool {
+    const LEFT: u8 = 1;
+    const RIGHT: u8 = 2;
+    const TOP: u8 = 4;
+    const BOTTOM: u8 = 8;
+    let count = points.len();
+    if count < 3 {
+        return false;
+    }
+    let sides = |p: &Point2| -> u8 {
+        let mut side = 0u8;
+        if p.x < bbox.min.x {
+            side |= LEFT;
+        }
+        if p.x > bbox.max.x {
+            side |= RIGHT;
+        }
+        if p.y < bbox.min.y {
+            side |= BOTTOM;
+        }
+        if p.y > bbox.max.y {
+            side |= TOP;
+        }
+        side
+    };
+    let mut sides_prev = sides(&points[count - 1]);
+    let mut sides_this = sides(&points[0]);
+    let mut kept = false;
+    let last = count - 1;
+    for i in 0..last {
+        let sides_next = sides(&points[i + 1]);
+        if sides_this == 0 || (sides_prev & sides_this & sides_next) == 0 {
+            // With get_entire_polygons = true canonical replaces `out` with the
+            // whole source ring once any point is kept; we only need non-empty.
+            kept = true;
+            sides_prev = sides_this;
+        }
+        sides_this = sides_next;
+    }
+    kept
+}
+
+/// Select lower-slice rings the way canonical
+/// `clip_clipper_polygons_with_subject_bbox(..., true)` does: each contour and
+/// each hole of `lower` is kept whole when its bbox-clipped form is non-empty
+/// and dropped otherwise. Kept contours are rebuilt with their kept holes; a
+/// dropped hole is filled, exactly as in canonical's `Polygons` offset.
+#[must_use]
+pub fn select_lower_rings(lower: &[ExPolygon], bbox: &BoundingBox2) -> Vec<ExPolygon> {
+    let mut out = Vec::new();
+    for expolygon in lower {
+        if !ring_kept_by_subject_bbox(&expolygon.contour.points, bbox) {
+            continue;
+        }
+        let holes = expolygon
+            .holes
+            .iter()
+            .filter(|hole| ring_kept_by_subject_bbox(&hole.points, bbox))
+            .cloned()
+            .collect();
+        out.push(ExPolygon {
+            contour: expolygon.contour.clone(),
+            holes,
+        });
+    }
+    out
+}
+
+/// Offset polygons with OrcaSlicer's default miter limit and zero arc
+/// tolerance (miter join emits no arcs).
+fn offset_orca_default(polygons: &[ExPolygon], delta_mm: f32) -> Vec<ExPolygon> {
+    if polygons.is_empty() {
+        return Vec::new();
+    }
+    offset_with_miter_limit(
+        polygons,
+        delta_mm,
+        OffsetJoinType::Miter,
+        ORCA_DEFAULT_MITER_LIMIT as f32,
+        0.0,
+    )
+}
+
+/// Canonical `detect_steep_overhang`'s polyline test: does any segment of
+/// `polylines` survive `diff_pl(polylines, offset(lower, offset_mm))`?
+///
+/// `diff_pl` is expressed as `clip_polylines` against the complement of the
+/// offset set inside `bbox` padded by 1 mm (following
+/// `floating_edges_of_gated_area`). `clip_polylines` pre-inflates its clip
+/// universe by one unit (100 nm), which shrinks the offset hole by one unit;
+/// growing the offset by one extra unit (`+ STEEP_OVERHANG_SCALED_EPSILON_MM`)
+/// makes the NET delta canonical's `offset_mm`.
+fn segments_exit_polylines(
+    polylines: &[Vec<Point2>],
+    lower: &[ExPolygon],
+    offset_mm: f32,
+    bbox: &BoundingBox2,
+) -> bool {
+    if polylines.iter().all(|polyline| polyline.len() < 2) {
+        return false;
+    }
+    let net_delta = offset_mm + STEEP_OVERHANG_SCALED_EPSILON_MM;
+    let offset_set = offset_orca_default(lower, net_delta);
+    if offset_set.is_empty() {
+        return true;
+    }
+    const PAD_UNITS: i64 = 10_000; // 1 mm
+    let rect = ExPolygon {
+        contour: Polygon {
+            points: vec![
+                Point2 {
+                    x: bbox.min.x - PAD_UNITS,
+                    y: bbox.min.y - PAD_UNITS,
+                },
+                Point2 {
+                    x: bbox.max.x + PAD_UNITS,
+                    y: bbox.min.y - PAD_UNITS,
+                },
+                Point2 {
+                    x: bbox.max.x + PAD_UNITS,
+                    y: bbox.max.y + PAD_UNITS,
+                },
+                Point2 {
+                    x: bbox.min.x - PAD_UNITS,
+                    y: bbox.max.y + PAD_UNITS,
+                },
+            ],
+        },
+        holes: Vec::new(),
+    };
+    let complement = difference(&[rect], &offset_set);
+    if complement.is_empty() {
+        return false;
+    }
+    !clip_polylines(polylines, &complement).is_empty()
+}
+
+fn point3_to_units(point: &Point3WithWidth) -> Point2 {
+    Point2::from_mm(point.x, point.y)
+}
+
+fn polyline_from_points(points: &[Point3WithWidth]) -> Vec<Point2> {
+    points.iter().map(point3_to_units).collect()
+}
+
+/// Canonical `detect_steep_overhang` polyline test for one wall polyline:
+/// `true` when some segment exits `offset(lower, offset_mm)`.
+///
+/// `lower` should already be the bbox-selected rings from
+/// [`select_lower_rings`]; `bbox` is the same group bbox (used only to bound
+/// the complement clip universe).
+#[must_use]
+pub fn segments_exit(
+    points: &[Point3WithWidth],
+    lower: &[ExPolygon],
+    offset_mm: f32,
+    bbox: &BoundingBox2,
+) -> bool {
+    if points.len() < 2 {
+        return false;
+    }
+    segments_exit_polylines(&[polyline_from_points(points)], lower, offset_mm, bbox)
+}
+
+/// `true` when any segment of `points` lies inside (or on) `set`.
+/// Canonical `intersection_pl` support test.
+#[must_use]
+pub fn segments_touch(points: &[Point3WithWidth], set: &[ExPolygon]) -> bool {
+    if points.len() < 2 || set.is_empty() {
+        return false;
+    }
+    !clip_polylines(&[polyline_from_points(points)], set).is_empty()
+}
+
+fn point3_bbox(points: &[Point3WithWidth], growth_units: i64) -> Option<BoundingBox2> {
+    let mut min = Point2 {
+        x: i64::MAX,
+        y: i64::MAX,
+    };
+    let mut max = Point2 {
+        x: i64::MIN,
+        y: i64::MIN,
+    };
+    for point in points {
+        let p = point3_to_units(point);
+        min.x = min.x.min(p.x);
+        min.y = min.y.min(p.y);
+        max.x = max.x.max(p.x);
+        max.y = max.y.max(p.y);
+    }
+    if min.x > max.x {
+        return None;
+    }
+    Some(BoundingBox2 {
+        min: Point2 {
+            x: min.x - growth_units,
+            y: min.y - growth_units,
+        },
+        max: Point2 {
+            x: max.x + growth_units,
+            y: max.y + growth_units,
+        },
+    })
+}
+
+fn polylines_bbox(polylines: &[Vec<Point2>], growth_units: i64) -> Option<BoundingBox2> {
+    let mut min = Point2 {
+        x: i64::MAX,
+        y: i64::MAX,
+    };
+    let mut max = Point2 {
+        x: i64::MIN,
+        y: i64::MIN,
+    };
+    for point in polylines.iter().flatten() {
+        min.x = min.x.min(point.x);
+        min.y = min.y.min(point.y);
+        max.x = max.x.max(point.x);
+        max.y = max.y.max(point.y);
+    }
+    if min.x > max.x {
+        return None;
+    }
+    Some(BoundingBox2 {
+        min: Point2 {
+            x: min.x - growth_units,
+            y: min.y - growth_units,
+        },
+        max: Point2 {
+            x: max.x + growth_units,
+            y: max.y + growth_units,
+        },
+    })
+}
+
+/// Port of canonical `thick_polyline_to_multi_path` (`VariableWidth.cpp`)
+/// width assignment on emitted wall points/widths:
+///
+/// 1. split every segment whose endpoint widths differ by more than `0.05` mm
+///    into `ceil(delta / 0.05)` equal sub-segments with linearly interpolated
+///    endpoint widths;
+/// 2. give each sub-segment `max(a_width, b_width)`;
+/// 3. merge consecutive sub-segments whose width is within `1e-4` mm of the
+///    running path's width, keeping the running path's first width.
+///
+/// Classic passes uniform role widths, so the result is one path at that
+/// width. Tiny segments below `SCALED_EPSILON` (1e-4 mm) are skipped as
+/// canonical drops them from `thick_polyline_to_multi_path`.
+#[must_use]
+pub fn canonical_segment_widths(
+    points: &[Point3WithWidth],
+    widths: &[f32],
+) -> Vec<CanonicalWidthPath> {
+    const TOLERANCE_MM: f64 = 0.05;
+    const MERGE_TOLERANCE_MM: f64 = 1e-4;
+    let count = points.len().min(widths.len());
+    if count < 2 {
+        return Vec::new();
+    }
+    let mut paths: Vec<CanonicalWidthPath> = Vec::new();
+    for i in 0..count - 1 {
+        let a = &points[i];
+        let b = &points[i + 1];
+        let dx = f64::from(b.x) - f64::from(a.x);
+        let dy = f64::from(b.y) - f64::from(a.y);
+        let line_len = (dx * dx + dy * dy).sqrt();
+        if line_len < 1e-4 {
+            continue;
+        }
+        let a_width = f64::from(widths[i]);
+        let b_width = f64::from(widths[i + 1]);
+        let delta = (a_width - b_width).abs();
+        let segments = if delta > TOLERANCE_MM {
+            (delta / TOLERANCE_MM).ceil().max(1.0) as usize
+        } else {
+            1
+        };
+        for j in 0..segments {
+            let t0 = j as f64 / segments as f64;
+            let t1 = (j + 1) as f64 / segments as f64;
+            let wa = a_width + (b_width - a_width) * t0;
+            let wb = a_width + (b_width - a_width) * t1;
+            let width = (wa.max(wb)) as f32;
+            let start = Point2::from_mm(
+                (f64::from(a.x) + dx * t0) as f32,
+                (f64::from(a.y) + dy * t0) as f32,
+            );
+            let end = Point2::from_mm(
+                (f64::from(a.x) + dx * t1) as f32,
+                (f64::from(a.y) + dy * t1) as f32,
+            );
+            let merge = paths.last().is_some_and(|path| {
+                (f64::from(path.width_mm) - f64::from(width)).abs() <= MERGE_TOLERANCE_MM
+            });
+            if merge {
+                let path = paths.last_mut().expect("checked non-empty");
+                if path.points.last() != Some(&start) {
+                    path.points.push(start);
+                }
+                path.points.push(end);
+            } else {
+                paths.push(CanonicalWidthPath {
+                    width_mm: width,
+                    points: vec![start, end],
+                });
+            }
+        }
+    }
+    paths
+}
+
+/// Canonical `detect_steep_overhang` threshold arm plus arachne's second arm.
+///
+/// The threshold arm reproduces `detect_steep_overhang` with
+/// `canonical_segment_widths` grouping each path by exact width, selecting
+/// lower rings by the group's bbox (grown by `bbox_growth_units`), and testing
+/// `diff_pl` against the offset lower footprint. The second arm (arachne only)
+/// marks the wall steep when any segment exits the lower footprint grown by
+/// `0.5 * nozzle_diameter`.
+#[must_use]
+pub fn is_steep_wall(
+    wall: &SteepWall<'_>,
+    lower: &LowerFootprint,
+    params: &SteepOverhangParams,
+) -> bool {
+    let mut paths = canonical_segment_widths(wall.points, wall.widths);
+    if paths.is_empty() {
+        return false;
+    }
+    // Canonical `std::map<double, ExtrusionPaths>` keyed by exact path width.
+    // Sorting by total order and grouping equal widths gives the same buckets.
+    paths.sort_by(|left, right| left.width_mm.total_cmp(&right.width_mm));
+    let mut start = 0usize;
+    while start < paths.len() {
+        let width = paths[start].width_mm;
+        let mut end = start + 1;
+        while end < paths.len() && paths[end].width_mm == width {
+            end += 1;
+        }
+        let group_paths: Vec<Vec<Point2>> = paths[start..end]
+            .iter()
+            .map(|path| path.points.clone())
+            .collect();
+        let w = f64::from(width);
+        let threshold = if params.threshold_is_percent {
+            params.threshold_value / 100.0 * w
+        } else {
+            params.threshold_value
+        };
+        if threshold < STEEP_OVERHANG_EPSILON_MM {
+            return true;
+        }
+        if lower.has_overhang {
+            if lower.unioned.is_empty() {
+                return true;
+            }
+            if let Some(bbox) = polylines_bbox(&group_paths, params.bbox_growth_units) {
+                let selected = select_lower_rings(&lower.unioned, &bbox);
+                let offset_mm = (threshold - 0.5 * w) as f32;
+                if segments_exit_polylines(&group_paths, &selected, offset_mm, &bbox) {
+                    return true;
+                }
+            }
+        }
+        start = end;
+    }
+    if params.second_arm && lower.has_overhang && wall.points.len() >= 2 {
+        // Canonical arachne clips lower_slices_polygons against the extrusion
+        // bbox grown by SCALED_EPSILON and marks the class steep when any
+        // erOverhangPerimeter path survives `diff_pl(extrusion, grown_lower)`.
+        if let Some(bbox) = point3_bbox(wall.points, 1) {
+            let selected = select_lower_rings(&lower.grown_half_nozzle, &bbox);
+            let polyline = polyline_from_points(wall.points);
+            if segments_exit_polylines(&[polyline], &selected, 0.0, &bbox) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether any part of the wall lies inside the lower footprint grown by
+/// `0.5 * nozzle_diameter` (canonical `lower_polygons_series->back()` /
+/// `lower_slices_polygons()` support test). A region with no overhang area has
+/// no lower-footprint departure, so it counts as supported.
+#[must_use]
+pub fn has_supported_portion(wall: &SteepWall<'_>, lower: &LowerFootprint) -> bool {
+    !lower.has_overhang || segments_touch(wall.points, &lower.grown_half_nozzle)
+}
+
+/// Island whose contour contains `(x_mm, y_mm)` and none of whose holes do,
+/// using `point_in_contour_winding` with `eps_mm = 0.001`.
+#[must_use]
+pub fn island_of(x_mm: f64, y_mm: f64, islands: &[ExPolygon]) -> Option<usize> {
+    const EPS_MM: f64 = 0.001;
+    islands.iter().position(|island| {
+        point_in_contour_winding(&island.contour, x_mm, y_mm, EPS_MM)
+            && !island
+                .holes
+                .iter()
+                .any(|hole| point_in_contour_winding(hole, x_mm, y_mm, EPS_MM))
+    })
+}
+
+/// Reverse a wall loop's path points and its parallel `widths` and
+/// `feature_flags` arrays in lockstep. The closed N+1 representation keeps its
+/// closing repeat under a full reversal.
+pub fn reverse_wall_loop(wall: &mut WallLoop) {
+    wall.path.points.reverse();
+    wall.width_profile.widths.reverse();
+    wall.feature_flags.reverse();
+}
+
+/// Per-island steep-overhang detection and class-wide wall-loop reversal.
+///
+/// Returns immediately when `!params.eligible` (keeping the default path
+/// inert). With `detect_overhang_wall == false`, both classes are marked steep
+/// on every island that has a wall. Otherwise each wall is tested with
+/// [`is_steep_wall`], short-circuiting a class once it is set for its island.
+/// Then every closed wall of a steep island/class is reversed unless
+/// `internal_only` skips an outer wall (always on the no-detect arm, and on the
+/// detect arm when it has a supported portion).
+pub fn reorient_steep_walls(
+    walls: &mut [&mut WallLoop],
+    meta: &[SteepWallMeta],
+    lower: &LowerFootprint,
+    params: &SteepOverhangParams,
+) {
+    if !params.eligible || walls.is_empty() {
+        return;
+    }
+    let mut flags: BTreeMap<usize, SteepOverhangFlags> = BTreeMap::new();
+    if !params.detect_overhang_wall {
+        for entry in meta {
+            if entry.island == NO_ISLAND {
+                continue;
+            }
+            let island_flags = flags.entry(entry.island).or_default();
+            island_flags.contour = true;
+            island_flags.hole = true;
+        }
+    } else {
+        for (wall, entry) in walls.iter().zip(meta.iter()) {
+            if entry.island == NO_ISLAND {
+                continue;
+            }
+            let island_flags = flags.entry(entry.island).or_default();
+            if island_flags.is_steep(entry.is_contour) {
+                continue;
+            }
+            let view = SteepWall {
+                points: &wall.path.points,
+                widths: &wall.width_profile.widths,
+                is_closed: entry.is_closed,
+                is_contour: entry.is_contour,
+                is_outer: entry.is_outer,
+                island: entry.island,
+            };
+            if is_steep_wall(&view, lower, params) {
+                island_flags.mark(entry.is_contour);
+            }
+        }
+    }
+    for (wall, entry) in walls.iter_mut().zip(meta.iter()) {
+        if entry.island == NO_ISLAND || !entry.is_closed {
+            continue;
+        }
+        let Some(island_flags) = flags.get(&entry.island) else {
+            continue;
+        };
+        if !island_flags.is_steep(entry.is_contour) {
+            continue;
+        }
+        if params.internal_only && entry.is_outer {
+            let skip = if !params.detect_overhang_wall {
+                true
+            } else {
+                let view = SteepWall {
+                    points: &wall.path.points,
+                    widths: &wall.width_profile.widths,
+                    is_closed: entry.is_closed,
+                    is_contour: entry.is_contour,
+                    is_outer: entry.is_outer,
+                    island: entry.island,
+                };
+                has_supported_portion(&view, lower)
+            };
+            if skip {
+                continue;
+            }
+        }
+        reverse_wall_loop(wall);
+    }
 }
 
 #[cfg(test)]

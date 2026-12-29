@@ -181,7 +181,10 @@ fn arachne_negative_spacing_config_fails_the_slice_with_actionable_error() {
     );
     fields.insert(
         "overhang_reverse_threshold".to_string(),
-        slicer_ir::ConfigValue::Float(0.0),
+        slicer_ir::ConfigValue::FloatOrPercent {
+            value: 50.0,
+            is_percent: true,
+        },
     );
     fields.insert(
         "bridge_flow".to_string(),

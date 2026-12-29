@@ -118,7 +118,10 @@ fn integrated_parity_arachne_perimeters_native_matches_wasm() {
         ),
         (
             "overhang_reverse_threshold".to_owned(),
-            ConfigValue::Float(0.0),
+            ConfigValue::FloatOrPercent {
+                value: 50.0,
+                is_percent: true,
+            },
         ),
         ("bridge_flow".to_owned(), ConfigValue::Float(1.0)),
         ("thick_bridges".to_owned(), ConfigValue::Bool(false)),

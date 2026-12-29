@@ -55,7 +55,7 @@ fn make_config(bridge_flow: f32, thick_bridges: bool) -> ConfigView {
         .bool("detect_overhang_wall", true)
         .bool("overhang_reverse", false)
         .bool("overhang_reverse_internal_only", false)
-        .float("overhang_reverse_threshold", 0.0)
+        .float_or_percent("overhang_reverse_threshold", 50.0, true)
         .float("seam_candidate_angle_threshold_deg", 30.0)
         .build()
 }

@@ -658,7 +658,6 @@ struct BuildWitness {
     bridge_present: bool,
     thin_enabled: bool,
     contour_ccw: bool,
-    g7_reverse: bool,
     /// The roster is the two-line region (outer + closed inner), so canonical
     /// `traverse_extrusions`' `pg_extrusions.size() == 2` term applies.
     two_line_region: bool,
@@ -673,7 +672,6 @@ struct BuildScene {
     lines: Vec<ExtrusionLine>,
     bridge_areas: Vec<ExPolygon>,
     contour_should_be_ccw: bool,
-    g7_reverse: bool,
     print_thin_walls: bool,
     layer_height_mm: f32,
     /// The sampled region half-extent, in slicer units. The region, every roster
@@ -730,7 +728,6 @@ fn build_scene(draw: BuildDraw, limits: &BuildLimits) -> BuildScene {
         junction_total,
     } = draw;
     let contour_should_be_ccw = mode & 1 != 0;
-    let g7_reverse = mode & 2 != 0;
     let print_thin_walls = mode & 4 != 0;
     let bridge_present = mode & 8 != 0;
     let two_line_region = mode & 16 != 0;
@@ -791,7 +788,6 @@ fn build_scene(draw: BuildDraw, limits: &BuildLimits) -> BuildScene {
             Vec::new()
         },
         contour_should_be_ccw,
-        g7_reverse,
         print_thin_walls,
         layer_height_mm: mm(i64::from(height_units.min(limits.max_height_units))),
         half_units,
@@ -800,7 +796,6 @@ fn build_scene(draw: BuildDraw, limits: &BuildLimits) -> BuildScene {
             bridge_present,
             thin_enabled: print_thin_walls,
             contour_ccw: contour_should_be_ccw,
-            g7_reverse,
             two_line_region,
             inner_ccw,
         },
@@ -882,7 +877,6 @@ fn run_build_walls(scene: &BuildScene, region: &SliceRegionView) -> Result<Vec<W
             region.polygons(),
             &params,
             scene.contour_should_be_ccw,
-            scene.g7_reverse,
             scene.layer_height_mm,
             NOZZLE_MM,
             BRIDGE_FLOW_RATIO,
@@ -890,6 +884,7 @@ fn run_build_walls(scene: &BuildScene, region: &SliceRegionView) -> Result<Vec<W
             &context,
             true,
         )
+        .map(|(walls, _is_contour_flags)| walls)
         .map_err(|error| error.to_string())
 }
 
@@ -905,21 +900,18 @@ fn run_build_walls(scene: &BuildScene, region: &SliceRegionView) -> Result<Vec<W
 /// where `is_contour` is `ExtrusionLine::is_contour` (`ExtrusionLine.cpp`):
 /// `is_closed && polygon(junctions).is_clockwise()`. Contour/hole therefore
 /// comes from the line's own input winding, never from `inset_idx`, and
-/// `region_line_count` is the region's nonempty line total. `g7_reverse`
-/// (`overhang_reverse` on the layers it applies to) flips the result. Open
-/// lines are never reoriented by canonical, so callers consult this only for
-/// closed lines. This is an independent statement, not the production
-/// expression.
+/// `region_line_count` is the region's nonempty line total. Overhang reversal
+/// is applied later by the shared primitive, not by `build_walls`. Open lines
+/// are never reoriented by canonical, so callers consult this only for closed
+/// lines. This is an independent statement, not the production expression.
 fn expected_want_ccw(
     is_closed: bool,
     input_clockwise: bool,
     region_line_count: usize,
     contour_should_be_ccw: bool,
-    g7_reverse: bool,
 ) -> bool {
     let is_contour = is_closed && input_clockwise;
-    let base_want_ccw = contour_should_be_ccw == (is_contour || region_line_count == 2);
-    base_want_ccw != g7_reverse
+    contour_should_be_ccw == (is_contour || region_line_count == 2)
 }
 
 /// Boundary type when the region carries no paint annotations: the documented
@@ -1184,7 +1176,6 @@ fn verify_build_walls(
             input_area < 0.0,
             nonempty.len(),
             scene.contour_should_be_ccw,
-            scene.g7_reverse,
         );
         let reversed = line.is_closed && count >= 3 && input_ccw != want_ccw;
 
@@ -1649,7 +1640,7 @@ fn witness_geometry() -> RosterGeometry {
     roster_geometry(WITNESS_HALF_UNITS, 0)
 }
 
-/// A bridge-free, thin-wall-off, `g7_reverse`-off scene over `lines`.
+/// A bridge-free, thin-wall-off scene over `lines`.
 fn winding_scene(
     lines: Vec<ExtrusionLine>,
     contour_should_be_ccw: bool,
@@ -1665,7 +1656,6 @@ fn winding_scene(
         lines,
         bridge_areas: Vec::new(),
         contour_should_be_ccw,
-        g7_reverse: false,
         print_thin_walls: false,
         layer_height_mm: REGRESSION_HEIGHT_MM,
         half_units: WITNESS_HALF_UNITS,
@@ -1674,7 +1664,6 @@ fn winding_scene(
             bridge_present: false,
             thin_enabled: false,
             contour_ccw: contour_should_be_ccw,
-            g7_reverse: false,
             two_line_region,
             inner_ccw,
         },
@@ -2042,7 +2031,6 @@ fn build_walls_reversed_variable_width_keeps_profiles_and_bridge_flags_attached(
         // in the region `traverse_extrusions` makes it clockwise. This
         // counter-clockwise input therefore has to be reversed.
         contour_should_be_ccw: true,
-        g7_reverse: false,
         print_thin_walls: false,
         layer_height_mm: REGRESSION_HEIGHT_MM,
         half_units: WITNESS_HALF_UNITS,
@@ -2051,7 +2039,6 @@ fn build_walls_reversed_variable_width_keeps_profiles_and_bridge_flags_attached(
             bridge_present: true,
             thin_enabled: false,
             contour_ccw: true,
-            g7_reverse: false,
             two_line_region: false,
             inner_ccw: true,
         },
@@ -2294,9 +2281,9 @@ fn build_controls() {
     verify_build_walls(&scene, &limits, &walls)
         .expect("the comparator must accept the real, unmutated result");
 
-    // Every mode word the roster distinguishes (both wall directions, both
-    // `g7_reverse` values, thin walls, bridge, the two-line region and both
-    // closed-inner windings) is accepted by the comparator on the real kernel,
+    // Every mode word the roster distinguishes (both wall directions, thin
+    // walls, bridge, the two-line region and both closed-inner windings) is
+    // accepted by the comparator on the real kernel,
     // so no branch depends on the sampler happening to draw it.
     for mode in 0..64u32 {
         let swept = build_scene(draw_for(mode), &limits);

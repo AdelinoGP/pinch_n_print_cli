@@ -49,7 +49,7 @@ fn make_config() -> ConfigView {
         .bool("detect_overhang_wall", true)
         .bool("overhang_reverse", false)
         .bool("overhang_reverse_internal_only", false)
-        .float("overhang_reverse_threshold", 0.0)
+        .float_or_percent("overhang_reverse_threshold", 50.0, true)
         .float("bridge_flow", 1.0)
         .bool("thick_bridges", false)
         .float("seam_candidate_angle_threshold_deg", 30.0)

@@ -105,7 +105,13 @@ fn live_arachne_layer_one_sandwich_reaches_path_optimizer_unchanged() {
                 ("detect_overhang_wall", ConfigValue::Bool(true)),
                 ("overhang_reverse", ConfigValue::Bool(false)),
                 ("overhang_reverse_internal_only", ConfigValue::Bool(false)),
-                ("overhang_reverse_threshold", ConfigValue::Float(0.0)),
+                (
+                    "overhang_reverse_threshold",
+                    ConfigValue::FloatOrPercent {
+                        value: 50.0,
+                        is_percent: true,
+                    },
+                ),
                 ("bridge_flow", ConfigValue::Float(1.0)),
                 ("thick_bridges", ConfigValue::Bool(false)),
                 (

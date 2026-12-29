@@ -18,7 +18,45 @@
 //! partition contract (packet 131) testable in isolation.
 
 use crate::views::SliceRegionView;
-use slicer_ir::ConfigValue;
+use slicer_ir::slice_ir::ConfigReadError;
+use slicer_ir::{ConfigValue, ConfigView};
+
+/// Required read for a `float_or_percent`-declared config key that keeps its
+/// raw `(value, is_percent)` pair instead of resolving against a single base.
+///
+/// Canonical `ConfigOptionFloatOrPercent` stores the magnitude and the percent
+/// bit; consumers that resolve per item (e.g. `overhang_reverse_threshold`
+/// resolved against each extrusion path's own width) need both. Accepts the
+/// canonical wire spellings: `FloatOrPercent`, `Percent`, `Float`, `Int`, and
+/// numeric `String` (with a trailing `%` marking percent).
+pub fn require_float_or_percent(
+    view: &ConfigView,
+    key: &str,
+) -> Result<(f64, bool), ConfigReadError> {
+    let parse_error = || ConfigReadError::new(key, "float-or-percent value");
+    match view.get(key) {
+        Some(ConfigValue::FloatOrPercent { value, is_percent }) => Ok((*value, *is_percent)),
+        Some(ConfigValue::Percent(value)) => Ok((*value, true)),
+        Some(ConfigValue::Float(value)) => Ok((*value, false)),
+        Some(ConfigValue::Int(value)) => Ok((*value as f64, false)),
+        Some(ConfigValue::String(text)) => {
+            let trimmed = text.trim();
+            if let Some(magnitude) = trimmed.strip_suffix('%') {
+                magnitude
+                    .trim()
+                    .parse::<f64>()
+                    .map(|value| (value, true))
+                    .map_err(|_| parse_error())
+            } else {
+                trimmed
+                    .parse::<f64>()
+                    .map(|value| (value, false))
+                    .map_err(|_| parse_error())
+            }
+        }
+        _ => Err(parse_error()),
+    }
+}
 
 /// Resolve a `f32` config value for a region.
 ///

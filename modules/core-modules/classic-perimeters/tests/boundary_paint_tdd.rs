@@ -55,6 +55,10 @@ fn config_1_wall() -> ConfigView {
         .bool("thick_bridges", false)
         .int("extra_perimeters", 0)
         .int("support_raft_layers", 0)
+        .bool("detect_overhang_wall", true)
+        .bool("overhang_reverse", false)
+        .bool("overhang_reverse_internal_only", false)
+        .float_or_percent("overhang_reverse_threshold", 50.0, true)
         // Fail-closed migration keys (classic-perimeters.toml manifest
         // defaults): `outer_wall_speed` (30.0), `inner_wall_speed` (45.0) and
         // `perimeter_arc_tolerance` (0.0125) are `require_*` reads since the
@@ -101,6 +105,10 @@ fn config_2_walls() -> ConfigView {
         .bool("thick_bridges", false)
         .int("extra_perimeters", 0)
         .int("support_raft_layers", 0)
+        .bool("detect_overhang_wall", true)
+        .bool("overhang_reverse", false)
+        .bool("overhang_reverse_internal_only", false)
+        .float_or_percent("overhang_reverse_threshold", 50.0, true)
         // Fail-closed migration keys (classic-perimeters.toml manifest
         // defaults): `outer_wall_speed` (30.0), `inner_wall_speed` (45.0) and
         // `perimeter_arc_tolerance` (0.0125) are `require_*` reads since the

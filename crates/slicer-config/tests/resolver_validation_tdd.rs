@@ -440,6 +440,115 @@ fn float_or_percent_literal_max_does_not_cap_a_percent_magnitude() {
     );
 }
 
+/// Packet 55 (AC-15): `overhang_reverse_threshold` declares the canonical
+/// `coFloatOrPercent` bounds (`min = 0`, literal `max = 20`, default `50%`) on
+/// both perimeter manifests. A literal `25` is rejected by the declared max,
+/// while `50%`, `100%` and `0` are accepted (ticket 184's percent-magnitude
+/// exemption keeps percent forms outside the literal cap).
+#[test]
+fn overhang_reverse_threshold_bounds_reject_literal_25_and_accept_percent_magnitudes() {
+    for (module, relative) in [
+        (
+            "classic-perimeters",
+            "../../modules/core-modules/classic-perimeters/classic-perimeters.toml",
+        ),
+        (
+            "arachne-perimeters",
+            "../../modules/core-modules/arachne-perimeters/arachne-perimeters.toml",
+        ),
+    ] {
+        let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+        let manifest: toml::Value = std::fs::read_to_string(manifest_path)
+            .unwrap_or_else(|error| panic!("{module}: read manifest: {error}"))
+            .parse()
+            .unwrap_or_else(|error| panic!("{module}: parse manifest: {error}"));
+        let field = &manifest["config"]["schema"]["overhang_reverse_threshold"];
+        assert_eq!(field["type"].as_str(), Some("float_or_percent"), "{module}");
+        assert_eq!(field["default"].as_str(), Some("50%"), "{module}");
+        assert_eq!(field["min"].as_float(), Some(0.0), "{module}");
+        assert_eq!(field["max"].as_float(), Some(20.0), "{module}");
+        assert_eq!(field["unit"].as_str(), Some("mm"), "{module}");
+
+        let entry = ConfigFieldEntry {
+            field_type: field["type"].as_str().unwrap().to_owned(),
+            default: field["default"].as_str().map(str::to_owned),
+            min: field["min"].as_float(),
+            max: field["max"].as_float(),
+            ..ConfigFieldEntry::default()
+        };
+        let registry = registry(BTreeMap::from([(
+            "overhang_reverse_threshold".to_owned(),
+            entry,
+        )]));
+
+        // Literal 25 exceeds the declared 20 mm literal max -> rejected.
+        let mut ingestor = ConfigIngestor::new(&registry);
+        ingestor
+            .ingest_delta(
+                ConfigScope::Global,
+                &HashMap::from([(
+                    "overhang_reverse_threshold".into(),
+                    ConfigValue::Float(25.0),
+                )]),
+            )
+            .unwrap();
+        let error = resolve_scope_stack(
+            &registry,
+            &ingestor.finish().scoped,
+            &ResolutionTarget::default(),
+            &expansion(),
+        )
+        .expect_err("a literal 25 must be rejected by the 20 mm max");
+        assert!(
+            matches!(
+                error,
+                ResolutionError::Application(ConfigResolutionError::OutOfRange { .. })
+            ),
+            "{module}: expected OutOfRange for literal 25, got {error:?}"
+        );
+
+        // 50%, 100% and 0 are accepted.
+        for (label, authored) in [
+            (
+                "50%",
+                ConfigValue::FloatOrPercent {
+                    value: 50.0,
+                    is_percent: true,
+                },
+            ),
+            (
+                "100%",
+                ConfigValue::FloatOrPercent {
+                    value: 100.0,
+                    is_percent: true,
+                },
+            ),
+            ("0", ConfigValue::Float(0.0)),
+        ] {
+            let mut ingestor = ConfigIngestor::new(&registry);
+            ingestor
+                .ingest_delta(
+                    ConfigScope::Global,
+                    &HashMap::from([("overhang_reverse_threshold".into(), authored)]),
+                )
+                .unwrap();
+            let resolved = resolve_scope_stack(
+                &registry,
+                &ingestor.finish().scoped,
+                &ResolutionTarget::default(),
+                &expansion(),
+            )
+            .unwrap_or_else(|error| panic!("{module}: {label} must be accepted, got {error}"));
+            assert!(
+                resolved
+                    .extensions
+                    .contains_key("overhang_reverse_threshold"),
+                "{module}: {label} must survive resolution"
+            );
+        }
+    }
+}
+
 /// Packet 63 (AC-10): `gap_fill_target` over a registry built from the real
 /// `infill-gap-fill` manifest declaration.
 ///

@@ -32,8 +32,9 @@ use slicer_core::perimeter_spatial::{
     expolygon_to_path3d_indexed, PathAnnotationMode, PerimeterSpatialContext,
 };
 use slicer_core::perimeter_utils::{
-    apply_seam_paint_bias, build_wall_flags, generate_sharp_corner_seam_candidates,
-    seam_paint_boxes, wall_sequence_reorder, WallSequence,
+    apply_seam_paint_bias, build_wall_flags, generate_sharp_corner_seam_candidates, island_of,
+    reorient_steep_walls, seam_paint_boxes, wall_sequence_reorder, LowerFootprint,
+    SteepOverhangParams, SteepWallMeta, WallSequence, NO_ISLAND,
 };
 use slicer_core::polygon_ops::{
     difference, offset2_ex, opening_ex, opening_is_empty, remove_small_and_small_holes, union,
@@ -342,6 +343,29 @@ impl LayerModule for ClassicPerimeters {
         // constrained to [1, 10], so the predicate is unconditionally true here
         // and porting it would be dead code. Revisit if that range ever admits 0.
         let raft_layers = _config.require_int("support_raft_layers")?.max(0) as u32;
+        // Steep-overhang wall reversal (packet 55): all four keys are required
+        // reads (packet 06). The threshold stays in raw float-or-percent form
+        // because classic resolves it per loop against the role width
+        // (outer_wall_line_width at perimeter_index 0, inner otherwise).
+        let overhang_reverse = _config.require_bool("overhang_reverse")?;
+        let detect_overhang_wall = _config.require_bool("detect_overhang_wall")?;
+        let overhang_reverse_internal_only =
+            _config.require_bool("overhang_reverse_internal_only")?;
+        let (threshold_value, threshold_is_percent) =
+            slicer_sdk::config_resolution::require_float_or_percent(
+                _config,
+                "overhang_reverse_threshold",
+            )?;
+        let steep_params = SteepOverhangParams {
+            eligible: overhang_reverse && layer_index % 2 == 1 && layer_index > raft_layers,
+            detect_overhang_wall,
+            internal_only: overhang_reverse_internal_only,
+            threshold_value,
+            threshold_is_percent,
+            nozzle_diameter_mm: nozzle_diameter as f64,
+            second_arm: false,
+            bbox_growth_units: 1,
+        };
         let layer_wall_count = if only_one_wall_first_layer && layer_index == raft_layers {
             1
         } else {
@@ -386,6 +410,17 @@ impl LayerModule for ClassicPerimeters {
                 continue;
             }
             let prev_layer_boundary = region.prev_layer_boundary();
+            let lower_footprint = if steep_params.eligible {
+                LowerFootprint::new(
+                    prev_layer_boundary,
+                    !region.overhang_areas().is_empty(),
+                    nozzle_diameter as f64,
+                )
+            } else {
+                // Feature off / ineligible layer: skip the union + offset work
+                // entirely; `reorient_steep_walls` returns immediately.
+                LowerFootprint::new(&[], false, nozzle_diameter as f64)
+            };
             let spatial_context = PerimeterSpatialContext::new(
                 prev_layer_boundary,
                 region.overhang_band_width_mm(),
@@ -518,6 +553,8 @@ impl LayerModule for ClassicPerimeters {
                         seam_candidate_angle_threshold_deg,
                         &spatial_context,
                         planar_annotation_mode,
+                        &steep_params,
+                        &lower_footprint,
                         None,
                     )?;
                 }
@@ -548,6 +585,8 @@ impl LayerModule for ClassicPerimeters {
                         seam_candidate_angle_threshold_deg,
                         &spatial_context,
                         planar_annotation_mode,
+                        &steep_params,
+                        &lower_footprint,
                         None,
                     )?;
                 }
@@ -593,6 +632,8 @@ impl LayerModule for ClassicPerimeters {
                     seam_candidate_angle_threshold_deg,
                     &spatial_context,
                     planar_annotation_mode,
+                    &steep_params,
+                    &lower_footprint,
                     Some(mode),
                 )?;
             } else if only_one_wall_top && top_shell == Some(0) && !is_topmost_top_region {
@@ -633,6 +674,8 @@ impl LayerModule for ClassicPerimeters {
                     seam_candidate_angle_threshold_deg,
                     &spatial_context,
                     planar_annotation_mode,
+                    &steep_params,
+                    &lower_footprint,
                     Some(mode),
                 )?;
             } else if only_one_wall_top && matches!(top_shell, Some(n) if n > 0) {
@@ -668,6 +711,8 @@ impl LayerModule for ClassicPerimeters {
                         seam_candidate_angle_threshold_deg,
                         &spatial_context,
                         planar_annotation_mode,
+                        &steep_params,
+                        &lower_footprint,
                         None,
                     )?;
                 }
@@ -698,6 +743,8 @@ impl LayerModule for ClassicPerimeters {
                         seam_candidate_angle_threshold_deg,
                         &spatial_context,
                         planar_annotation_mode,
+                        &steep_params,
+                        &lower_footprint,
                         None,
                     )?;
                 }
@@ -728,6 +775,8 @@ impl LayerModule for ClassicPerimeters {
                     seam_candidate_angle_threshold_deg,
                     &spatial_context,
                     planar_annotation_mode,
+                    &steep_params,
+                    &lower_footprint,
                     None,
                 )?;
             }
@@ -801,6 +850,8 @@ impl ClassicPerimeters {
         seam_candidate_angle_threshold_deg: f32,
         context: &PerimeterSpatialContext,
         annotation_mode: PathAnnotationMode,
+        steep_params: &SteepOverhangParams,
+        lower_footprint: &LowerFootprint,
         one_wall_top_mode: Option<OneWallTopMode<'_>>,
     ) -> Result<(), ModuleError> {
         // P109 degeneracy guard: a contour needs >=3 non-collinear vertices
@@ -1000,6 +1051,7 @@ impl ClassicPerimeters {
         }
 
         let mut walls: Vec<slicer_ir::WallLoop> = Vec::new();
+        let mut is_contour_flags: Vec<bool> = Vec::new();
 
         for (perimeter_index, wall_polys) in &all_wall_polygons {
             let is_outer = *perimeter_index == 0;
@@ -1129,6 +1181,7 @@ impl ClassicPerimeters {
             for (poly_idx, poly) in wall_polys.iter().enumerate() {
                 if let Some(wall) = build_ring_wall(&poly.contour, poly_idx, true) {
                     walls.push(wall);
+                    is_contour_flags.push(true);
                 }
                 // A hole surviving this wall depth is itself a real boundary
                 // facing open space — it needs its own wall loop, exactly
@@ -1140,9 +1193,42 @@ impl ClassicPerimeters {
                 for hole in &poly.holes {
                     if let Some(wall) = build_ring_wall(hole, poly_idx, false) {
                         walls.push(wall);
+                        is_contour_flags.push(false);
                     }
                 }
             }
+        }
+
+        // Steep-overhang wall reversal (packet 55): detect per-island, per-class
+        // flags over every wall of this call (role-width threshold test, no
+        // arachne second arm) and reverse the steep closed loops in place,
+        // before the precise_outer_wall split / wall_sequence_reorder.
+        // Thin-wall and gap-fill output is emitted separately and takes no part.
+        if steep_params.eligible {
+            let metas: Vec<SteepWallMeta> = walls
+                .iter()
+                .zip(is_contour_flags.iter())
+                .map(|(wall, &is_contour)| {
+                    let island = wall
+                        .path
+                        .points
+                        .first()
+                        .and_then(|point| island_of(point.x as f64, point.y as f64, polygons));
+                    if island.is_none() && !wall.path.points.is_empty() {
+                        slicer_sdk::host::log_warn(&format!(
+                            "classic-perimeters: wall has no island region_id={region_id}"
+                        ));
+                    }
+                    SteepWallMeta {
+                        is_closed: true,
+                        is_contour,
+                        is_outer: wall.perimeter_index == 0,
+                        island: island.unwrap_or(NO_ISLAND),
+                    }
+                })
+                .collect();
+            let mut wall_refs: Vec<&mut WallLoop> = walls.iter_mut().collect();
+            reorient_steep_walls(&mut wall_refs, &metas, lower_footprint, steep_params);
         }
 
         // R1 (P105 AC-7): precise mode reorders inner walls before outer.
