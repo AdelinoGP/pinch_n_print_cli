@@ -24,11 +24,15 @@
 //! `convert_small_sparse_islands`, `update_external_bridge_orientation` and
 //! `gate_internal_bridge_sites`. It reads each region's committed `polygons`
 //! and the previous layer's [`SliceIR::object_reference_footprint`] (canonical
-//! `lower_layer->lslices`), and unions its spans into `region.bridge_areas`
-//! (setting `region.is_bridge` when non-empty). `region.polygons` is left
-//! intact; canonical's other-surface carve is applied as a subtraction from the
-//! new bridge span so the net fill footprint matches without mutating the slice
-//! contours.
+//! `lower_layer->lslices`), authors its spans into `region.bridge_areas`
+//! (setting `region.is_bridge` when non-empty), and applies canonical
+//! `process_no_bridge`'s surface update: the removed unsupported spans are
+//! carved from `region.polygons` so perimeters are generated on the remaining
+//! supported ring instead of floating over the hole (walls land on the
+//! bridge-span boundary like canonical). `region.infill_areas` stays the
+//! pre-carve committed slice footprint for the shell prepass support reads.
+//! Canonical's other-surface carve is applied as a subtraction from the new
+//! bridge span so the net fill footprint matches.
 //!
 //! Canonical references (file + function only, never line numbers):
 //! - `PerimeterGenerator.cpp` `PerimeterGenerator::process_no_bridge`
@@ -164,6 +168,66 @@ pub fn classify_counterbore_bridges_in_slices(
             apply_counterbore_to_region(region, lower, mode, perimeter_spacing_mm, ext_width_mm);
         }
     });
+
+    // Canonical `PrintObject::detect_surfaces_type`'s `chbFilled` slice-union
+    // treatment: a `sacrificiallayer` region's authored fill is solid support
+    // for the layer above (`layerm_slices_surfaces = union_ex(slices,
+    // fill_surfaces)`). The unsupported-bottom classifier at the top of
+    // `PrePass::ShellClassification` runs before this pass on the raw slice
+    // footprints, so a layer above a filled hole may still carry a bridge
+    // claim inside that fill; drop it now that the fill exists.
+    if let Some(region_map) = region_map {
+        for lower_index in 0..slices.len().saturating_sub(1) {
+            let (below, rest) = slices.split_at_mut(lower_index + 1);
+            let lower_slice = &below[lower_index];
+            let upper_slice = &mut rest[0];
+            let mut fills: HashMap<ObjectId, Vec<ExPolygon>> = HashMap::new();
+            for region in &lower_slice.regions {
+                if region.bridge_areas.is_empty() {
+                    continue;
+                }
+                let key = RegionKey {
+                    global_layer_index: lower_slice.global_layer_index,
+                    object_id: region.object_id.clone(),
+                    region_id: region.region_id,
+                    variant_chain: region.variant_chain.clone(),
+                };
+                if !region_map.entries.contains_key(&key) {
+                    continue;
+                }
+                let config = region_map.config_for(&key);
+                let filled = matches!(
+                    config.extensions.get(COUNTERBORE_HOLE_BRIDGING_KEY),
+                    Some(ConfigValue::String(text))
+                        if CounterboreHoleBridging::parse(text)
+                            == CounterboreHoleBridging::SacrificialLayer
+                );
+                if filled {
+                    fills
+                        .entry(region.object_id.clone())
+                        .or_default()
+                        .extend(region.bridge_areas.iter().cloned());
+                }
+            }
+            if fills.is_empty() {
+                continue;
+            }
+            let fills: HashMap<ObjectId, Vec<ExPolygon>> = fills
+                .into_iter()
+                .map(|(object_id, polygons)| (object_id, union_ex(&polygons)))
+                .collect();
+            for region in &mut upper_slice.regions {
+                let Some(fill) = fills.get(&region.object_id) else {
+                    continue;
+                };
+                if region.bridge_areas.is_empty() {
+                    continue;
+                }
+                region.bridge_areas = difference(&region.bridge_areas, fill);
+                region.is_bridge = !region.bridge_areas.is_empty();
+            }
+        }
+    }
 }
 
 /// Resolve canonical `PerimeterGenerator::perimeter_spacing` (the internal
@@ -462,6 +526,22 @@ impl BridgeDetector {
     }
 
     fn direction_candidates(&self) -> Vec<f64> {
+        // Canonical `Line::direction` (`Line.cpp`) normalizes every candidate
+        // angle into [0, PI): an atan2 of PI collapses to 0 and a negative
+        // atan2 adds PI. Without this normalization contour/support edge
+        // directions enter as negative angles that sort ahead of 0, flipping
+        // the equal-coverage tie-break from canonical 0 (horizontal bridge
+        // spans) to -PI/2 (rotated 90 degrees).
+        let line_direction = |dx: f64, dy: f64| -> f64 {
+            let angle = dy.atan2(dx);
+            if (angle - std::f64::consts::PI).abs() < 1.0e-4 {
+                0.0
+            } else if angle < 0.0 {
+                angle + std::f64::consts::PI
+            } else {
+                angle
+            }
+        };
         let mut angles: Vec<f64> = Vec::new();
         let steps = (std::f64::consts::PI / self.resolution).floor() as i32;
         for i in 0..=steps {
@@ -475,7 +555,7 @@ impl BridgeDetector {
                     let dx = (pair[1].x - pair[0].x) as f64;
                     let dy = (pair[1].y - pair[0].y) as f64;
                     if dx != 0.0 || dy != 0.0 {
-                        angles.push(dy.atan2(dx));
+                        angles.push(line_direction(dx, dy));
                     }
                 }
             }
@@ -485,7 +565,7 @@ impl BridgeDetector {
                 if first != last {
                     let dx = (last.x - first.x) as f64;
                     let dy = (last.y - first.y) as f64;
-                    angles.push(dy.atan2(dx));
+                    angles.push(line_direction(dx, dy));
                 }
             }
         }
@@ -863,12 +943,50 @@ fn get_trapezoids3_half(expoly: &ExPolygon, spacing: i64) -> Vec<ExPolygon> {
 // Counterbore pass (canonical `PerimeterGenerator::process_no_bridge`)
 // ============================================================================
 
+/// Canonical `PerimeterGenerator::process_no_bridge`'s post-bridge surface
+/// update: subtract the authored fill span from the perimeter surface with a
+/// safety offset, then move "thin air" remainders (pieces with no overlap in
+/// the supported remainder) into the fill — the C++
+/// `last = diff_ex(last, unsupported_filtered, ApplySafetyOffset::Yes)` plus
+/// `intersection_ex(support, last[i]).empty()` branch.
+///
+/// Returns `(remaining_surface, fill_polygons)`.
+fn carve_surface_after_bridges(
+    last: &[ExPolygon],
+    spans: Vec<ExPolygon>,
+    support: &[ExPolygon],
+) -> (Vec<ExPolygon>, Vec<ExPolygon>) {
+    let mut fill = spans;
+    let rest = diff_ex_safety(last, &fill);
+    let mut kept = Vec::with_capacity(rest.len());
+    for poly in rest {
+        if intersection(std::slice::from_ref(&poly), support).is_empty() {
+            fill.push(poly);
+        } else {
+            kept.push(poly);
+        }
+    }
+    (kept, fill)
+}
+
 /// Apply canonical `PerimeterGenerator::process_no_bridge` to one region.
 ///
 /// `lower_slices` is the previous layer's object reference footprint
 /// (canonical `lower_layer->lslices`). `mode` must not be
 /// [`CounterboreHoleBridging::None`]; callers short-circuit that case.
-/// Mutates only `region.bridge_areas` and `region.is_bridge`.
+///
+/// Mirrors the C++ function's two outputs:
+/// * `region.bridge_areas` / `region.is_bridge` receive the authored
+///   sacrificial or partial bridge spans (`fill_surfaces->append(...)`). The
+///   layer's ordinary unsupported-bottom bridge rim that lies inside the
+///   carved surface is replaced by these spans, matching canonical's
+///   `last = remaining` + typed-slice clipping to `fill_expolygons`.
+/// * `region.polygons` becomes the carved perimeter surface (`all_surfaces`'
+///   `last` after `process_no_bridge`): unsupported spans removed so perimeters
+///   are generated on the remaining supported ring rather than floating over
+///   the hole, with walls relocated to the bridge-span boundary exactly as
+///   canonical does. `region.infill_areas` is deliberately left at the
+///   pre-carve committed slice footprint for the shell prepass support reads.
 pub fn apply_counterbore_to_region(
     region: &mut SlicedRegion,
     lower_slices: &[ExPolygon],
@@ -896,21 +1014,26 @@ pub fn apply_counterbore_to_region(
 
     let surfaces = region.polygons.clone();
     let mut authored: Vec<ExPolygon> = Vec::new();
+    let mut remaining_surfaces: Vec<ExPolygon> = Vec::new();
+    let mut carved_regions: Vec<ExPolygon> = Vec::new();
 
     for surface_idx in 0..surfaces.len() {
         let surface = &surfaces[surface_idx];
         let last = vec![surface.clone()];
         let unsupported = diff_ex_safety(&last, lower_slices);
         if unsupported.is_empty() {
+            remaining_surfaces.push(surface.clone());
             continue;
         }
         let mut unsupported_filtered = opening_miter(&unsupported, spacing_mm);
         if unsupported_filtered.is_empty() {
+            remaining_surfaces.push(surface.clone());
             continue;
         }
 
         let support = diff_ex_safety(&last, &unsupported);
         if support.is_empty() {
+            remaining_surfaces.push(surface.clone());
             continue;
         }
         let support_union = union_ex(&support);
@@ -934,6 +1057,7 @@ pub fn apply_counterbore_to_region(
         // Canonical only bridges surfaces whose outer expolygon has holes; a
         // hole-free overhang is left to the normal bridge classifier.
         if bridgeable.is_empty() || surface.holes.is_empty() {
+            remaining_surfaces.push(surface.clone());
             continue;
         }
 
@@ -1013,9 +1137,9 @@ pub fn apply_counterbore_to_region(
                 // Canonical re-carves every other surface that fell inside an
                 // erased hole: `new_poly = offset2(other, -margin - spacing,
                 // +spacing)` becomes a hole in `expol` and replaces the other
-                // surface. This port leaves `region.polygons` intact and
-                // subtracts `new_poly` from the authored bridge span instead,
-                // yielding the same net fill footprint.
+                // surface. This port keeps one flat surface list and subtracts
+                // `new_poly` from the authored bridge span instead, yielding the
+                // same net fill footprint (recorded in DEV-242).
                 let mut carved_sources: Vec<ExPolygon> = Vec::new();
                 for (other_idx, other) in surfaces.iter().enumerate() {
                     if other_idx == surface_idx {
@@ -1040,7 +1164,16 @@ pub fn apply_counterbore_to_region(
                     spans.extend(difference(std::slice::from_ref(&expol), &carved));
                 }
             }
-            authored.extend(spans);
+            let (rest, surface_spans) = carve_surface_after_bridges(&last, spans, &support_union);
+            if surface_spans.is_empty() {
+                remaining_surfaces.push(surface.clone());
+            } else {
+                // Replace the normal unsupported-bottom rim inside the carved
+                // region with the sacrificial span (canonical `last` update).
+                carved_regions.extend(difference(std::slice::from_ref(surface), &rest));
+                authored.extend(surface_spans);
+                remaining_surfaces.extend(rest);
+            }
         } else {
             // `chbBridges`: partial counterbore bridging. Derive the
             // bridgeable span from simplified BridgeDetector coverage anchored
@@ -1071,8 +1204,17 @@ pub fn apply_counterbore_to_region(
             spans.extend(anchor_band);
             let spans = union_ex(&spans);
             let spans = opening_miter(&spans, bridge_anchor_offset);
-            if !spans.is_empty() {
-                authored.extend(spans);
+            if spans.is_empty() {
+                remaining_surfaces.push(surface.clone());
+            } else {
+                // Canonical sets `last = remaining` once a partial span
+                // survives, then subtracts the span itself; the whole opened
+                // unsupported ring leaves the perimeter surface.
+                let (rest, surface_spans) =
+                    carve_surface_after_bridges(&remaining, spans, &support_union);
+                carved_regions.extend(difference(std::slice::from_ref(surface), &rest));
+                authored.extend(surface_spans);
+                remaining_surfaces.extend(rest);
             }
         }
     }
@@ -1080,8 +1222,17 @@ pub fn apply_counterbore_to_region(
     if authored.is_empty() {
         return;
     }
-    let mut combined = region.bridge_areas.clone();
+    // The carved surface no longer carries the unsupported rim inside the
+    // perimeter input; replace that rim's ordinary bridge claim with the
+    // authored spans (canonical `fill_surfaces` clipped by the carved
+    // `fill_expolygons`).
+    let carved = union_ex(&carved_regions);
+    let mut combined = difference(&region.bridge_areas, &carved);
     combined.extend(authored);
     region.bridge_areas = union_ex(&combined);
     region.is_bridge = !region.bridge_areas.is_empty();
+    // The perimeter surface is carved; `infill_areas` stays the pre-carve
+    // committed slice footprint at prepass time (the shell prepass reads it
+    // as the raw/support reference, mirroring canonical `layer->lslices`).
+    region.polygons = remaining_surfaces;
 }

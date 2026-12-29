@@ -16,7 +16,7 @@
 //! conditional on `W` and on whether the donor has walls:
 //!
 //! ```text
-//! nonempty W:   bridge   = bridge_areas ∩ W
+//! nonempty W:   bridge   = (bridge_areas ∩ W) ∪ (bridge_areas − offset(slice_polygons, +safety))
 //!               bottom   = (exposed bottom_solid_fill ∩ W) − bridge
 //!               top      = (exposed top_solid_fill ∩ W) − (bridge ∪ bottom)
 //!               internal = ((internal_solid_fill ∪ interior bottom_solid_fill
@@ -28,6 +28,16 @@
 //!                    internal = interior original top_solid_fill − bridge
 //!                    bottom = sparse = empty
 //! ```
+//!
+//! The `bridge_areas − offset(slice_polygons, +safety)` term is canonical
+//! `Layer::make_perimeters`'s counterbore extra-fill recovery: the
+//! `counterbore_hole_bridging` (`chbFilled` / `chbBridges`) pass carves its
+//! authored span out of `slice_region.polygons`, so that span lies outside the
+//! wall-inset `W` and the ordinary intersection would drop it. Recovering the
+//! part outside the (safety-offset-grown) slice polygons keeps the sacrificial
+//! bridge across the cleared hole interior in the `bridge` role. For ordinary
+//! regions `bridge_areas` already lies inside `polygons`, so the recovered set
+//! is empty and the partition is unchanged.
 //!
 //! Precedence is `bridge > bottom > top > internal > sparse`, mirroring
 //! canonical `PrintObject::prepare_infill`. `bottom` and `top` are the exposed
@@ -87,8 +97,16 @@
 
 use std::collections::HashMap;
 
-use slicer_core::polygon_ops::{difference, expolygon_area, intersection, union};
+use slicer_core::polygon_ops::{
+    difference, expolygon_area, intersection, offset, union, union_ex, OffsetJoinType,
+};
 use slicer_ir::{ExPolygon, LayerStageError, MeshIR, Point2, StageId};
+
+/// Canonical `ApplySafetyOffset::Yes` / `SCALED_EPSILON` in workspace
+/// millimetres (one workspace unit = 100 nm), matching
+/// `classify_unsupported_bridge_areas` and `counterbore_bridge`'s safety
+/// offset convention.
+const SAFETY_OFFSET_MM: f32 = 0.0001;
 
 use crate::LayerArena;
 
@@ -638,7 +656,7 @@ pub fn sync_perimeter_infill_areas_into_slice(
         // `solid_fill_role`.
         let bottom_is_interior = shell_is_interior(slice_region.bottom_shell_index);
         let top_is_interior = shell_is_interior(slice_region.top_shell_index);
-        let bridge = if walls_consumed_region {
+        let mut bridge = if walls_consumed_region {
             Vec::new()
         } else if wall_inset.is_empty() {
             slice_region.bridge_areas.clone()
@@ -652,6 +670,34 @@ pub fn sync_perimeter_infill_areas_into_slice(
         } else {
             intersection(&slice_region.bridge_areas, &wall_inset)
         };
+        // Canonical `Layer::make_perimeters` extra-fill recovery
+        // (`counterbore_hole_bridging != chbNone`): `process_no_bridge` may
+        // author fill surfaces outside the region's slice polygons — the
+        // sacrificial bridge spanning a cleared hole, which the carved
+        // perimeter surface no longer contains. The wall-inset intersection
+        // above would clip that fill away; recover the part of the bridge
+        // claim outside the (safety-offset-grown) slice polygons and assign it
+        // to the bridge role, exactly as canonical appends
+        // `diff_ex(fill_surfaces, all_region_slices, ApplySafetyOffset::Yes)`
+        // to the first merged region.
+        if !slice_region.bridge_areas.is_empty() && !slice_region.polygons.is_empty() {
+            let grown_region = offset(
+                &slice_region.polygons,
+                SAFETY_OFFSET_MM,
+                OffsetJoinType::Miter,
+                0.0,
+            );
+            let extra_bridge = difference(&slice_region.bridge_areas, &grown_region);
+            if !extra_bridge.is_empty() {
+                bridge = if bridge.is_empty() {
+                    extra_bridge
+                } else {
+                    let mut combined = bridge;
+                    combined.extend(extra_bridge);
+                    union_ex(&combined)
+                };
+            }
+        }
         let bottom = if wall_inset.is_empty() || bottom_is_interior {
             Vec::new()
         } else {

@@ -325,10 +325,17 @@ pub fn commit_shell_classification_builtin(
                 .entry(region.object_id.clone())
                 .or_default()
                 .insert(slice.global_layer_index);
-            lower_layer_polygons
+            let entry = lower_layer_polygons
                 .entry((region.object_id.clone(), slice.global_layer_index))
-                .or_default()
-                .extend(region.infill_areas.iter().cloned());
+                .or_default();
+            entry.extend(region.infill_areas.iter().cloned());
+            // Counterbore `sacrificiallayer` fill inside the cleared hole is
+            // solid support for the layer above (`detect_surfaces_type`'s
+            // `chbFilled` slice union), so orientation / internal-bridge
+            // support maps include fill outside the committed slice footprint.
+            if !region.bridge_areas.is_empty() {
+                entry.extend(difference(&region.bridge_areas, &region.infill_areas));
+            }
         }
     }
     // Each slice reads only the immutable lower-layer maps and mutates its own
@@ -801,10 +808,17 @@ fn compute_region_updates_for_mode(
         .par_iter()
         .enumerate()
         .map(|(pos, &slice_idx)| {
+            // Canonical `detect_surfaces_type`'s `layerm_slices_surfaces`:
+            // the region's slices plus (for `chbFilled`) the perimeter
+            // generator's fill surfaces. After the counterbore carve the
+            // carved `polygons` no longer carry the authored sacrificial span,
+            // so unioning `bridge_areas` restores the raw slice footprint for
+            // `partiallybridge` and adds the sacrificial hole fill for
+            // `sacrificiallayer` — counting it as solid layer geometry.
             let region_polys = |slice: &SliceIR| {
                 slice
                     .find_region(source_key)
-                    .map(|region| region.polygons.clone())
+                    .map(region_classification_surfaces)
                     .unwrap_or_default()
             };
             let r_polys = region_polys(&snapshot[slice_idx]);
@@ -828,16 +842,27 @@ fn compute_region_updates_for_mode(
             // is the un-compensated outline (packet 60, D8). At
             // `interface_shells = true` the source narrows to the region's own
             // previous-timeline polygons (canonical's same-region lower diff
-            // unioned with its extra non-bridging bottom).
+            // unioned with its extra non-bridging bottom). Counterbore
+            // `sacrificiallayer` fill inside the lower layer's hole also counts
+            // as solid support for the layer above (issue 277).
             let lower_polys = if pos == 0 {
                 Vec::new()
             } else if interface_shells {
                 region_polys(&snapshot[timeline[pos - 1]])
             } else {
-                collective_polys
+                let lower_slice = &snapshot[timeline[pos - 1]];
+                let mut footprint = collective_polys
                     .get(timeline[pos - 1])
                     .cloned()
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                let has_carved_region = lower_slice.regions.iter().any(|region| {
+                    region.object_id == source_key.object_id
+                        && region.infill_areas != region.polygons
+                });
+                if has_carved_region {
+                    footprint.extend(layer_support_footprint(lower_slice, &source_key.object_id));
+                }
+                footprint
             };
 
             let mut update = RegionUpdate::default();
@@ -1150,7 +1175,7 @@ fn apply_vertical_shell_projection(
         .collect();
     let slice_footprints: Vec<Vec<ExPolygon>> = timeline
         .iter()
-        .map(|&slice_idx| snapshot[slice_idx].object_reference_footprint(&source_key.object_id))
+        .map(|&slice_idx| layer_support_footprint(&snapshot[slice_idx], &source_key.object_id))
         .collect();
 
     let combine_holes = |holes: &mut Vec<ExPolygon>, holes2: &[ExPolygon]| {
@@ -3060,6 +3085,60 @@ fn gate_internal_bridge_sites_clustered(
         }
     }
     stats
+}
+
+/// The surfaces `detect_surfaces_type` compares against neighbours for one
+/// region: its current printable polygons unioned with any bridge fill.
+///
+/// For an ordinary region `bridge_areas` lies inside `polygons`, so this is
+/// the plain slice polygon set. After the counterbore pass carves the
+/// unsupported spans out of `polygons`, unioning `bridge_areas` restores the
+/// raw slice footprint for `partiallybridge` and — for `sacrificiallayer` —
+/// adds the sacrificial fill inside the hole, matching canonical's `chbFilled`
+/// `union_ex(layerm->slices, fill_surfaces)`.
+fn region_classification_surfaces(region: &slicer_ir::SlicedRegion) -> Vec<ExPolygon> {
+    if region.infill_areas != region.polygons {
+        // Counterbore carve: `polygons` is the carved perimeter surface while
+        // `infill_areas` still holds the raw committed slice footprint.
+        if region.bridge_areas.is_empty() {
+            region.infill_areas.clone()
+        } else {
+            union(&region.infill_areas, &region.bridge_areas)
+        }
+    } else {
+        region.polygons.clone()
+    }
+}
+
+/// Support/reference footprint of one committed layer for the layer above.
+///
+/// Mirrors canonical `lower_layer->lslices` plus the `chbFilled` sacrificial
+/// fill that `detect_surfaces_type` counts as solid support: the layer's
+/// reference polygons (uncompensated outline when elephant-foot-compensated,
+/// else `polygons`) plus the pre-carve committed slice footprint and the
+/// counterbore fill outside it, so a layer above never treats a filled
+/// counterbore hole as unsupported air and never sees the carved perimeter
+/// surface as missing material. Ordinary (uncarved) regions keep their exact
+/// previous footprint with no union pass.
+fn layer_support_footprint(slice: &SliceIR, object_id: &ObjectId) -> Vec<ExPolygon> {
+    let mut footprint = slice.object_reference_footprint(object_id);
+    for region in slice
+        .regions
+        .iter()
+        .filter(|region| &region.object_id == object_id)
+    {
+        if region.infill_areas == region.polygons {
+            continue;
+        }
+        // Pre-carve slice footprint (canonical `layer->lslices`).
+        footprint.extend(region.infill_areas.iter().cloned());
+        if !region.bridge_areas.is_empty() {
+            // Sacrificial fill outside the raw slice footprint (hole interior)
+            // counts as solid support for layers above.
+            footprint.extend(difference(&region.bridge_areas, &region.infill_areas));
+        }
+    }
+    footprint
 }
 
 fn build_region_timelines(
