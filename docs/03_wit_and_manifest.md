@@ -1413,12 +1413,14 @@ requires = []                     # claim slots that MUST be held by another mod
 | `claim:support-base-fill` | Held by traditional support body holders (`traditional-support-body`, `traditional-support-body-grid`, `traditional-support-body-honeycomb`); each also holds `support-family:traditional` (no `support-generator`), selected per region by the ADR-0076 `support_base_fill_holder` host runtime key, exempt from global single-winner dedup/conflict (`SUPPORT_FILL_CLAIM_IDS`; packets orca-feature-gaps_61 and orca-feature-gaps_53). |
 | `claim:support-interface-fill` | Held by traditional support interface holders (`traditional-support`, the default renderer-holder, and `traditional-support-interface-grid`); multiple holders, selection by `support_interface_fill_holder` per region, exempt from global single-winner dedup/conflict (`SUPPORT_FILL_CLAIM_IDS`; packet orca-feature-gaps_16). |
 | `claim:support-link`      | Held by the support body linker (`support-linker`) at `Layer::SupportPostProcess` (ADR-0025 support post-process seam; packet orca-feature-gaps_61). |
+| `claim:fuzzy-skin-generator` | Held by the six fuzzy-skin noise generator modules at `Layer::PerimetersPostProcess`: `com.core.fuzzy-skin` (`classic`), `com.core.perlin-fuzzy-skin` (`perlin`), `com.core.billow-fuzzy-skin` (`billow`), `com.core.ridged-multi-fuzzy-skin` (`ridgedmulti`), `com.core.voronoi-fuzzy-skin` (`voronoi`), and `com.core.ripple-fuzzy-skin` (`ripple`). Resolved at module-load dedup time by the host-side selector key `fuzzy_skin_noise_type` (default `classic`; an unrecognised value is rejected naming the key, value, and six legal values — never silently defaulted). |
 
 | Claim ID                 | Kind     | Dedup          | Owner                                                                    |
 |--------------------------|----------|----------------|--------------------------------------------------------------------------|
 | `claim:infill-link`      | non-fill | first-winner   | `infill-linker` (`Layer::InfillPostProcess`, packet 130; ADR-0025)       |
 | `claim:infill-gap-fill`  | non-fill | first-winner   | `infill-gap-fill` (`Layer::InfillPostProcess`, packet 63; ADR-0028 §Amendment) |
 | `claim:support-link`     | non-fill | first-winner   | `support-linker` (`Layer::SupportPostProcess`, packet orca-feature-gaps_61; ADR-0025) |
+| `claim:fuzzy-skin-generator` | non-fill | selection-key (`fuzzy_skin_noise_type`) | six holders — `fuzzy-skin` (classic), `perlin-fuzzy-skin`, `billow-fuzzy-skin`, `ridged-multi-fuzzy-skin`, `voronoi-fuzzy-skin`, `ripple-fuzzy-skin` (packet orca-feature-gaps_10) |
 
 ### Support-family claims (Normative — packet 220)
 
@@ -2507,16 +2509,23 @@ set is listed by `slicer_schema::VALID_CONFIG_TYPES`.
 | `tags`    | array of strings | UI taxonomy tags for sub-tab filtering and search (free-form). Emitted as `[]` when absent. |
 | `config_block` | bool (optional) | Whether the key is emitted in the G-code `CONFIG_BLOCK`. Default `true`: any declaration (host or module manifest) that does not set the flag emits the key whenever the resolved config carries it. A `false` on any declaration wins — reconciliation marks the key `omit_from_config_block` when any host row or declaring module sets it. |
 
-Exactly five keys carry explicit `config_block = false`: `thumbnail_path`,
-`silent_mode`, `mmu_segmented_region_max_width`,
-`mmu_segmented_region_interlocking_depth`, and
-`mmu_segmented_region_interlocking_beam`. The three `mmu_segmented_region_*`
+The live registry's `config_block = false` roster (pinned by
+`resolved_config_view_tdd`) includes `thumbnail_path`, `silent_mode`,
+`mmu_segmented_region_max_width`, `mmu_segmented_region_interlocking_depth`,
+`mmu_segmented_region_interlocking_beam`, the wipe-tower fast-purge keys, the
+lifecycle/holder keys, and the six fuzzy-skin noise parameters
+(`fuzzy_skin_scale`, `fuzzy_skin_octaves`, `fuzzy_skin_persistence`,
+`fuzzy_skin_ripples_per_layer`, `fuzzy_skin_ripple_offset`,
+`fuzzy_skin_layers_between_ripple_offset`) plus the host-only
+`fuzzy_skin_noise_type` selector row. The three `mmu_segmented_region_*`
 keys are excluded because their emission would change `CONFIG_BLOCK` bytes for
 every print; `silent_mode` is excluded because it only selects the stealth
 variant of the configured `machine_max_*` pairs for the time estimator (the
 emitted envelope keeps the normal entry), so it must not move the block's
-bytes; `thumbnail_path` is the fork-only runtime key. Emission order is
-deterministic (`BTreeMap`).
+bytes; `thumbnail_path` is the fork-only runtime key; the fuzzy-skin noise
+parameters are excluded so adding the five noise generator modules keeps
+default `CONFIG_BLOCK` bytes identical to the post-259a baseline (packet
+orca-feature-gaps_10 AC-N1). Emission order is deterministic (`BTreeMap`).
 
 When a `CONFIG_BLOCK` value is a string, the serializer escapes it per
 canonical `escape_string_cstyle` (`ConfigOptionString::serialize`, OrcaSlicer

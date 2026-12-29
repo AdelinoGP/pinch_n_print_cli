@@ -1,0 +1,25 @@
+[package]
+name = "fuzzy-skin-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Shared gate, mode switch, and noise-parameterised resampling walk for fuzzy-skin generator modules"
+
+[dependencies]
+slicer-sdk = { path = "../slicer-sdk", default-features = false }
+slicer-ir = { path = "../slicer-ir" }
+
+[dev-dependencies]
+slicer-sdk = { path = "../slicer-sdk", features = ["test"] }
+slicer-config = { path = "../slicer-config" }
+slicer-scheduler = { path = "../slicer-scheduler" }
+fuzzy-skin = { path = "../../modules/core-modules/fuzzy-skin" }
+perlin-fuzzy-skin = { path = "../../modules/core-modules/perlin-fuzzy-skin" }
+billow-fuzzy-skin = { path = "../../modules/core-modules/billow-fuzzy-skin" }
+ridged-multi-fuzzy-skin = { path = "../../modules/core-modules/ridged-multi-fuzzy-skin" }
+voronoi-fuzzy-skin = { path = "../../modules/core-modules/voronoi-fuzzy-skin" }
+ripple-fuzzy-skin = { path = "../../modules/core-modules/ripple-fuzzy-skin" }
+toml = "0.8"
+
+[lints]
+workspace = true

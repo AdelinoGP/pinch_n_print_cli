@@ -16,6 +16,11 @@ arachne-perimeters = { path = "../../modules/core-modules/arachne-perimeters", o
 tree-support-planner = { path = "../../modules/core-modules/tree-support-planner", optional = true }
 traditional-support-planner = { path = "../../modules/core-modules/traditional-support-planner", optional = true }
 fuzzy-skin = { path = "../../modules/core-modules/fuzzy-skin", optional = true }
+perlin-fuzzy-skin = { path = "../../modules/core-modules/perlin-fuzzy-skin", optional = true }
+billow-fuzzy-skin = { path = "../../modules/core-modules/billow-fuzzy-skin", optional = true }
+ridged-multi-fuzzy-skin = { path = "../../modules/core-modules/ridged-multi-fuzzy-skin", optional = true }
+voronoi-fuzzy-skin = { path = "../../modules/core-modules/voronoi-fuzzy-skin", optional = true }
+ripple-fuzzy-skin = { path = "../../modules/core-modules/ripple-fuzzy-skin", optional = true }
 gyroid-infill = { path = "../../modules/core-modules/gyroid-infill", optional = true }
 monotonic-infill = { path = "../../modules/core-modules/monotonic-infill", optional = true }
 monotonicline-infill = { path = "../../modules/core-modules/monotonicline-infill", optional = true }
@@ -71,6 +76,11 @@ integrated-all = [
     "crosshatch-infill",
     "fan-mover",
     "fuzzy-skin",
+    "perlin-fuzzy-skin",
+    "billow-fuzzy-skin",
+    "ridged-multi-fuzzy-skin",
+    "voronoi-fuzzy-skin",
+    "ripple-fuzzy-skin",
     "gyroid-infill",
     "infill-linker",
     "infill-gap-fill",
@@ -119,6 +129,11 @@ arachne-perimeters = ["dep:arachne-perimeters"]
 tree-support-planner = ["dep:tree-support-planner"]
 traditional-support-planner = ["dep:traditional-support-planner"]
 fuzzy-skin = ["dep:fuzzy-skin"]
+perlin-fuzzy-skin = ["dep:perlin-fuzzy-skin"]
+billow-fuzzy-skin = ["dep:billow-fuzzy-skin"]
+ridged-multi-fuzzy-skin = ["dep:ridged-multi-fuzzy-skin"]
+voronoi-fuzzy-skin = ["dep:voronoi-fuzzy-skin"]
+ripple-fuzzy-skin = ["dep:ripple-fuzzy-skin"]
 gyroid-infill = ["dep:gyroid-infill"]
 monotonic-infill = ["dep:monotonic-infill"]
 monotonicline-infill = ["dep:monotonicline-infill"]

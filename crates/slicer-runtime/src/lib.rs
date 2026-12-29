@@ -124,11 +124,12 @@ pub use dag_cli::{
 };
 pub use execution_plan::{
     bind_module_config_view, build_execution_plan, dedup_same_claim_modules_for_test,
-    dedup_same_claim_modules_with_wall_generator, parse_cli_config_source, CompiledModuleBuilder,
-    CompiledModuleStatic, CompiledStage, ConfigSourceParseError, ExecutionModuleBinding,
-    ExecutionPlan, ExecutionPlanError, ExecutionPlanRequest, IrAccessMask, SortedStageModules,
-    DEFAULT_REGION_MAP_CAP, DEFAULT_WALL_GENERATOR, MAX_LAYER_INDEX, STAGE_ORDER,
-    WALL_GENERATOR_CONFIG_KEY,
+    dedup_same_claim_modules_with_selectors, dedup_same_claim_modules_with_wall_generator,
+    parse_cli_config_source, ClaimSelectionError, CompiledModuleBuilder, CompiledModuleStatic,
+    CompiledStage, ConfigSourceParseError, ExecutionModuleBinding, ExecutionPlan,
+    ExecutionPlanError, ExecutionPlanRequest, IrAccessMask, SortedStageModules,
+    DEFAULT_FUZZY_SKIN_NOISE_TYPE, DEFAULT_REGION_MAP_CAP, DEFAULT_WALL_GENERATOR,
+    FUZZY_SKIN_NOISE_TYPE_CONFIG_KEY, MAX_LAYER_INDEX, STAGE_ORDER, WALL_GENERATOR_CONFIG_KEY,
 };
 // Live-path symbols moved to slicer-wasm-host (Step 3.5).
 pub use slicer_wasm_host::{

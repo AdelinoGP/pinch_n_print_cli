@@ -2482,6 +2482,21 @@ impl HostKeyMeta {
 /// Default `wall_generator` value used when the config key is absent.
 pub const DEFAULT_WALL_GENERATOR: &str = "classic";
 
+/// Default `fuzzy_skin_noise_type` value used when the config key is absent
+/// (canonical `NoiseType::Classic`).
+pub const DEFAULT_FUZZY_SKIN_NOISE_TYPE: &str = "classic";
+
+/// Canonical `fuzzy_skin_noise_type` enum domain (`PrintConfig.cpp`
+/// `s_keys_map_NoiseType` / `init_fff_params`), in declaration order.
+pub const FUZZY_SKIN_NOISE_TYPE_VALUES: &[&str] = &[
+    "classic",
+    "perlin",
+    "billow",
+    "ridgedmulti",
+    "voronoi",
+    "ripple",
+];
+
 /// Reserved config key carrying the complete disabled-module set.
 pub const DISABLED_MODULES_CONFIG_KEY: &str = "pnp_disabled_modules";
 /// Reserved config key carrying explicit `claim_id=module_id` holder entries.
@@ -5427,6 +5442,37 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_10: canonical `fuzzy_skin_noise_type`
+    // (`PrintConfig.cpp` `s_keys_map_NoiseType`: six values, default Classic).
+    // A whole-print selector read by the host at module-load dedup time to pick
+    // the `claim:fuzzy-skin-generator` holder (`com.core.fuzzy-skin` for
+    // `classic`, one module per remaining value). `selector = true` keeps it
+    // out of `ResolvedConfig.extensions` seeding, so an absent key adds no
+    // CONFIG_BLOCK line (AC-N1).
+    HostRuntimeKey {
+        key: "fuzzy_skin_noise_type",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some(DEFAULT_FUZZY_SKIN_NOISE_TYPE),
+        meta: HostKeyMeta {
+            display: Some("Fuzzy skin noise type"),
+            group: Some("Fuzzy Skin"),
+            description: Some(
+                "Noise generator for fuzzy skin; selects the claim:fuzzy-skin-generator holder at module-load dedup time (canonical get_noise_module).",
+            ),
+            values: FUZZY_SKIN_NOISE_TYPE_VALUES,
+            wire_type: Some("enum"),
+            // Selection-only host key: absent from `CONFIG_BLOCK` (like
+            // `thumbnail_path`), so an absent/default selector never changes
+            // default G-code bytes (AC-N1) and an explicit selection is not
+            // echoed as a config line.
+            omit_from_config_block: true,
+            ..HostKeyMeta::NONE
+        },
+        selector: true,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -8225,6 +8271,7 @@ mod config_map_parity_tests {
             omitted,
             [
                 "belt_z_shift",
+                "fuzzy_skin_noise_type",
                 "mmu_segmented_region_interlocking_beam",
                 "mmu_segmented_region_interlocking_depth",
                 "mmu_segmented_region_max_width",
@@ -8390,6 +8437,17 @@ mod scope_eligibility_tests {
         "z_offset",
         // Packet orca-feature-gaps_30: arc fitting toggle.
         "enable_arc_fitting",
+        // Packet orca-feature-gaps_24: G-code output mode rows carrying
+        // WHOLE_PRINT_ONLY_SCOPES (reconciled from branch tip).
+        "exclude_object",
+        "gcode_label_objects",
+        "gcode_comments",
+        "gcode_skip_config_block",
+        // Packet orca-feature-gaps_37: first-layer slow-down ramp row carrying
+        // WHOLE_PRINT_ONLY_SCOPES (reconciled from branch tip).
+        "slow_down_layers",
+        // Packet orca-feature-gaps_10: fuzzy-skin noise-type selector.
+        "fuzzy_skin_noise_type",
     ];
 
     /// AC-1 tool-capable host keys. `nozzle_diameter` and `extruder_offset`
@@ -8471,6 +8529,12 @@ mod scope_eligibility_tests {
     /// (`object` stays statable so the host can publish there).
     const MODEL_ROTATION_HOST_KEYS: &[&str] = &["model_rotation_deg"];
 
+    /// Packet orca-feature-gaps_31: canonical `PrintRegionConfig` `seam_gap`
+    /// denies only the whole-print-ish `extruder` and `tool` scopes (reconciled
+    /// from branch tip; matches the slicer-config AC-1 roster).
+    const EXTRUDER_AND_TOOL_HOST_KEYS: &[&str] = &["seam_gap"];
+    const EXTRUDER_AND_TOOL_DENIED_SCOPES: &[&str] = &["extruder", "tool"];
+
     #[test]
     fn host_declaration_channels_carry_exactly_the_ac1_policies() {
         let mut seen: Vec<(&'static str, &'static [&'static str])> = Vec::new();
@@ -8520,6 +8584,18 @@ mod scope_eligibility_tests {
             );
         }
 
+        for key in EXTRUDER_AND_TOOL_HOST_KEYS {
+            let policy = seen
+                .iter()
+                .find(|(declared, _)| declared == key)
+                .unwrap_or_else(|| panic!("{key} is not declared on any host channel"))
+                .1;
+            assert_eq!(
+                policy, EXTRUDER_AND_TOOL_DENIED_SCOPES,
+                "{key} must deny extruder/tool in order and keep object scopes statable"
+            );
+        }
+
         // Every authored denial names an AC-1 key; otherwise a policy rides on
         // a key the roster does not account for.
         for (key, policy) in &seen {
@@ -8529,7 +8605,8 @@ mod scope_eligibility_tests {
             assert!(
                 WHOLE_PRINT_ONLY_HOST_KEYS.contains(key)
                     || TOOL_CAPABLE_HOST_KEYS.contains(key)
-                    || MODEL_ROTATION_HOST_KEYS.contains(key),
+                    || MODEL_ROTATION_HOST_KEYS.contains(key)
+                    || EXTRUDER_AND_TOOL_HOST_KEYS.contains(key),
                 "{key} carries authored denials but is absent from AC-1's host roster"
             );
         }

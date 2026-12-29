@@ -2311,3 +2311,109 @@ fn p09_fuzzy_skin_enum_and_bounds() {
         );
     }
 }
+
+/// AC-10 (packet `orca-feature-gaps_10`): the scheduler's config bounds index
+/// loaded from the real coherent fuzzy-skin module manifests enforces the
+/// canonical ranges for `fuzzy_skin_scale` (0.1..=500), `fuzzy_skin_octaves`
+/// (1..=10), and `fuzzy_skin_persistence` (0.01..=1.0): out-of-range values
+/// reject with `OutOfRange` and both boundary values resolve.
+#[test]
+fn p10_fuzzy_skin_noise_parameter_bounds() {
+    let modules = [
+        "perlin-fuzzy-skin",
+        "billow-fuzzy-skin",
+        "ridged-multi-fuzzy-skin",
+        "voronoi-fuzzy-skin",
+    ];
+    for stem in modules {
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../modules/core-modules")
+            .join(stem)
+            .join(format!("{stem}.toml"));
+        let wasm = manifest.with_extension("wasm");
+        let module = load_module_from_paths(&manifest, &wasm)
+            .unwrap_or_else(|error| panic!("real {stem} manifest must load: {error:?}"));
+        let bounds =
+            ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
+        let expansion = ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        };
+        let resolve =
+            |source: &HashMap<String, ConfigValue>| -> Result<ResolvedConfig, ResolutionError> {
+                let scoped = ingest_resolution_config(source, &bounds)?;
+                resolve_scope_stack(
+                    bounds.registry(),
+                    &scoped,
+                    &ResolutionTarget::default(),
+                    &expansion,
+                )
+            };
+
+        let defaults = resolve(&HashMap::new()).expect("noise-parameter defaults resolve");
+        assert_eq!(
+            defaults.extensions.get("fuzzy_skin_scale"),
+            Some(&ConfigValue::Float(1.0)),
+            "{stem}: fuzzy_skin_scale default 1.0"
+        );
+        assert_eq!(
+            defaults.extensions.get("fuzzy_skin_octaves"),
+            Some(&ConfigValue::Int(4)),
+            "{stem}: fuzzy_skin_octaves default 4"
+        );
+        assert_eq!(
+            defaults.extensions.get("fuzzy_skin_persistence"),
+            Some(&ConfigValue::Float(0.5)),
+            "{stem}: fuzzy_skin_persistence default 0.5"
+        );
+
+        let rejected_cases: [(&str, ConfigValue, f64); 6] = [
+            ("fuzzy_skin_octaves", ConfigValue::Int(0), 0.0),
+            ("fuzzy_skin_octaves", ConfigValue::Int(11), 11.0),
+            ("fuzzy_skin_persistence", ConfigValue::Float(0.0), 0.0),
+            ("fuzzy_skin_persistence", ConfigValue::Float(1.5), 1.5),
+            ("fuzzy_skin_scale", ConfigValue::Float(0.05), 0.05),
+            ("fuzzy_skin_scale", ConfigValue::Float(600.0), 600.0),
+        ];
+        for (key, value, expected_value) in rejected_cases {
+            let source = HashMap::from([(key.to_string(), value)]);
+            let error = resolve(&source).expect_err("out-of-range noise parameter must reject");
+            match error {
+                ResolutionError::Application(ConfigResolutionError::OutOfRange {
+                    key: rejected_key,
+                    value: rejected_value,
+                    ..
+                }) => {
+                    assert_eq!(rejected_key, key, "{stem}: OutOfRange must name the key");
+                    assert_eq!(
+                        rejected_value, expected_value,
+                        "{stem}: OutOfRange must carry the offending value"
+                    );
+                }
+                other => {
+                    panic!("{stem}: expected OutOfRange for {key}={expected_value}, got {other:?}")
+                }
+            }
+        }
+
+        let boundary_cases: [(&str, ConfigValue); 6] = [
+            ("fuzzy_skin_octaves", ConfigValue::Int(1)),
+            ("fuzzy_skin_octaves", ConfigValue::Int(10)),
+            ("fuzzy_skin_persistence", ConfigValue::Float(0.01)),
+            ("fuzzy_skin_persistence", ConfigValue::Float(1.0)),
+            ("fuzzy_skin_scale", ConfigValue::Float(0.1)),
+            ("fuzzy_skin_scale", ConfigValue::Float(500.0)),
+        ];
+        for (key, value) in boundary_cases {
+            let source = HashMap::from([(key.to_string(), value.clone())]);
+            let resolved = resolve(&source).unwrap_or_else(|error| {
+                panic!("{stem}: boundary {key}={value:?} must resolve: {error:?}")
+            });
+            assert_eq!(
+                resolved.extensions.get(key),
+                Some(&value),
+                "{stem}: boundary {key}={value:?} must be retained in extensions"
+            );
+        }
+    }
+}

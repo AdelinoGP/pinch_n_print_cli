@@ -45,7 +45,15 @@ use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
 use slicer_sdk::test_support::property_testing::domains::DomainError;
 use slicer_sdk::test_support::property_testing::PropertyRun;
 
-use super::{apply_fuzzy_skin, FuzzySkinMode};
+use fuzzy_skin_core::{apply_fuzzy_skin, FuzzySkinMode, NoiseRng, NoiseSampler, SamplePoint};
+
+struct ClassicTestSampler;
+
+impl NoiseSampler for ClassicTestSampler {
+    fn sample(&self, rng: &mut NoiseRng, _point: &SamplePoint) -> f32 {
+        rng.next_f32()
+    }
+}
 
 const REPEATABILITY_ID: &str = "M-FUZZY-REPEATABILITY";
 const REPEATABILITY_TEST: &str = "property_tests::proptest_fuzzy_repeatability";
@@ -365,6 +373,7 @@ fn run_fuzzy(case: &FuzzyCase) -> FuzzyOutput {
         case.point_distance,
         case.layer_index,
         case.wall_index,
+        &ClassicTestSampler,
     );
     FuzzyOutput {
         points,

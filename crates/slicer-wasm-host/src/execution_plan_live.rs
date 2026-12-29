@@ -21,10 +21,11 @@ use slicer_sdk::native::NativeStageEntry;
 
 use slicer_scheduler::dag::{build_intra_stage_dag, Producer};
 use slicer_scheduler::execution_plan::{
-    bind_module_config_view, build_execution_plan, dedup_same_claim_modules_with_lifecycle,
+    bind_module_config_view, build_execution_plan, dedup_same_claim_modules_with_selectors,
     validate_support_family_pairing, ExecutionModuleBinding, ExecutionPlan, ExecutionPlanError,
-    ExecutionPlanRequest, SortedStageModules, SPIRAL_MODE_CONFIG_KEY, STAGE_ORDER,
-    SUPPORT_FAMILY_CONFIG_KEY, SUPPORT_GENERATOR_CONFIG_KEY, WALL_GENERATOR_CONFIG_KEY,
+    ExecutionPlanRequest, SortedStageModules, FUZZY_SKIN_NOISE_TYPE_CONFIG_KEY,
+    SPIRAL_MODE_CONFIG_KEY, STAGE_ORDER, SUPPORT_FAMILY_CONFIG_KEY, SUPPORT_GENERATOR_CONFIG_KEY,
+    WALL_GENERATOR_CONFIG_KEY,
 };
 use slicer_scheduler::manifest::{
     load_modules_from_roots_with_integrated, LoadDiagnostic, LoadError, LoadedModule,
@@ -190,6 +191,9 @@ pub enum LiveModuleLoadError {
     Registry(RegistryLoadError),
     /// An authored config value could not be ingested according to the registry.
     ConfigIngestion(ConfigIngestionError),
+    /// A selection-key-resolved claim rejected its selector value (for example
+    /// an unrecognised `fuzzy_skin_noise_type`).
+    ClaimSelection(slicer_scheduler::ClaimSelectionError),
     /// Authored layer ranges could not be ingested according to the registry.
     LayerRangeIngestion(LayerRangeLoadError),
     /// Support planner and renderer family claims do not form pairs.
@@ -246,6 +250,7 @@ impl std::fmt::Display for LiveModuleLoadError {
             }
             Self::Registry(e) => write!(f, "config registry assembly failed: {e}"),
             Self::ConfigIngestion(e) => write!(f, "config ingestion failed: {e}"),
+            Self::ClaimSelection(e) => write!(f, "claim selection failed: {e}"),
             Self::LayerRangeIngestion(e) => write!(f, "layer range ingestion failed: {e}"),
             Self::SupportFamilyPairing(e) => write!(f, "{e}"),
             Self::ModuleLifecycle(errors) => {
@@ -558,6 +563,9 @@ pub fn load_live_modules_for_plan_manifest_first(
         .map_err(|e| Box::new(LiveModuleLoadError::SupportFamilyPairing(e)))?;
 
     let wall_generator = ingestion.selector_values.get(WALL_GENERATOR_CONFIG_KEY);
+    let fuzzy_skin_noise_type = ingestion
+        .selector_values
+        .get(FUZZY_SKIN_NOISE_TYPE_CONFIG_KEY);
     let global = ingestion.scoped.global();
     // Canonical `spiral_mode` (alias `spiral_vase` via `CONFIG_KEY_ALIASES`).
     // Authored canonical spelling arrives in `selector_values`; the legacy
@@ -600,15 +608,19 @@ pub fn load_live_modules_for_plan_manifest_first(
 
     // Explicit global holders win before legacy wall/support selectors;
     // claims with scoped overrides retain all candidates for regional dispatch.
-    let filtered_modules = dedup_same_claim_modules_with_lifecycle(
+    // The selector-driven rules cover both `wall_generator` and
+    // `fuzzy_skin_noise_type`; an unknown noise type aborts the load loudly.
+    let filtered_modules = dedup_same_claim_modules_with_selectors(
         &mut report.modules,
         &mut report.diagnostics,
         wall_generator,
+        fuzzy_skin_noise_type,
         spiral_mode,
         support_type.or(support_family),
         &explicit_claim_holders,
         &region_overridden_claims,
-    );
+    )
+    .map_err(|error| Box::new(LiveModuleLoadError::ClaimSelection(error)))?;
     report.modules = filtered_modules;
     seed_default_claim_holders(
         &mut ingestion.scoped,

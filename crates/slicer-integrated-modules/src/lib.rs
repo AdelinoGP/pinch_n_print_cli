@@ -5,6 +5,8 @@ use slicer_sdk::native::NativeStageEntry;
 use alignedrectilinear_infill::AlignedRectilinearInfill;
 #[cfg(feature = "archimedean-chords-infill")]
 use archimedean_chords_infill::ArchimedeanChordsInfill;
+#[cfg(feature = "billow-fuzzy-skin")]
+use billow_fuzzy_skin::BillowFuzzySkin;
 #[cfg(feature = "concentric-infill")]
 use concentric_infill::ConcentricInfill;
 #[cfg(feature = "conical-overhang")]
@@ -47,12 +49,18 @@ use overhang_classifier_default::OverhangClassifierDefault;
 use part_cooling::PartCooling;
 #[cfg(feature = "path-optimization-default")]
 use path_optimization_default::PathOptimizationDefault;
+#[cfg(feature = "perlin-fuzzy-skin")]
+use perlin_fuzzy_skin::PerlinFuzzySkin;
 #[cfg(feature = "polyhole")]
 use polyhole::PolyholeModule;
 #[cfg(feature = "pressure-equalizer")]
 use pressure_equalizer::PressureEqualizer;
 #[cfg(feature = "rectilinear-infill")]
 use rectilinear_infill::RectilinearInfill;
+#[cfg(feature = "ridged-multi-fuzzy-skin")]
+use ridged_multi_fuzzy_skin::RidgedMultiFuzzySkin;
+#[cfg(feature = "ripple-fuzzy-skin")]
+use ripple_fuzzy_skin::RippleFuzzySkin;
 #[cfg(feature = "seam-placer")]
 use seam_placer::SeamPlacer;
 #[cfg(feature = "seam-planner-default")]
@@ -79,6 +87,8 @@ use traditional_support_body_honeycomb::TraditionalSupportBodyHoneycomb;
 use traditional_support_interface_grid::TraditionalSupportInterfaceGrid;
 #[cfg(feature = "tree-support")]
 use tree_support::TreeSupport;
+#[cfg(feature = "voronoi-fuzzy-skin")]
+use voronoi_fuzzy_skin::VoronoiFuzzySkin;
 #[cfg(feature = "wave-overhangs")]
 use wave_overhangs::WaveOverhangs;
 #[cfg(feature = "wipe-tower")]
@@ -121,6 +131,31 @@ manifest_const!(
     FUZZY_SKIN_MANIFEST,
     "fuzzy-skin",
     "../../../modules/core-modules/fuzzy-skin/fuzzy-skin.toml"
+);
+manifest_const!(
+    PERLIN_FUZZY_SKIN_MANIFEST,
+    "perlin-fuzzy-skin",
+    "../../../modules/core-modules/perlin-fuzzy-skin/perlin-fuzzy-skin.toml"
+);
+manifest_const!(
+    BILLOW_FUZZY_SKIN_MANIFEST,
+    "billow-fuzzy-skin",
+    "../../../modules/core-modules/billow-fuzzy-skin/billow-fuzzy-skin.toml"
+);
+manifest_const!(
+    RIDGED_MULTI_FUZZY_SKIN_MANIFEST,
+    "ridged-multi-fuzzy-skin",
+    "../../../modules/core-modules/ridged-multi-fuzzy-skin/ridged-multi-fuzzy-skin.toml"
+);
+manifest_const!(
+    VORONOI_FUZZY_SKIN_MANIFEST,
+    "voronoi-fuzzy-skin",
+    "../../../modules/core-modules/voronoi-fuzzy-skin/voronoi-fuzzy-skin.toml"
+);
+manifest_const!(
+    RIPPLE_FUZZY_SKIN_MANIFEST,
+    "ripple-fuzzy-skin",
+    "../../../modules/core-modules/ripple-fuzzy-skin/ripple-fuzzy-skin.toml"
 );
 manifest_const!(
     GYROID_INFILL_MANIFEST,
@@ -413,6 +448,41 @@ integrated_registry!(
         FuzzySkinModule,
         "com.core.fuzzy-skin",
         "integrated://fuzzy-skin"
+    ),
+    (
+        "perlin-fuzzy-skin",
+        PERLIN_FUZZY_SKIN_MANIFEST,
+        PerlinFuzzySkin,
+        "com.core.perlin-fuzzy-skin",
+        "integrated://perlin-fuzzy-skin"
+    ),
+    (
+        "billow-fuzzy-skin",
+        BILLOW_FUZZY_SKIN_MANIFEST,
+        BillowFuzzySkin,
+        "com.core.billow-fuzzy-skin",
+        "integrated://billow-fuzzy-skin"
+    ),
+    (
+        "ridged-multi-fuzzy-skin",
+        RIDGED_MULTI_FUZZY_SKIN_MANIFEST,
+        RidgedMultiFuzzySkin,
+        "com.core.ridged-multi-fuzzy-skin",
+        "integrated://ridged-multi-fuzzy-skin"
+    ),
+    (
+        "voronoi-fuzzy-skin",
+        VORONOI_FUZZY_SKIN_MANIFEST,
+        VoronoiFuzzySkin,
+        "com.core.voronoi-fuzzy-skin",
+        "integrated://voronoi-fuzzy-skin"
+    ),
+    (
+        "ripple-fuzzy-skin",
+        RIPPLE_FUZZY_SKIN_MANIFEST,
+        RippleFuzzySkin,
+        "com.core.ripple-fuzzy-skin",
+        "integrated://ripple-fuzzy-skin"
     ),
     (
         "gyroid-infill",
@@ -794,6 +864,11 @@ mod classic_perimeters_tests {
     not(feature = "tree-support-planner"),
     not(feature = "traditional-support-planner"),
     not(feature = "fuzzy-skin"),
+    not(feature = "perlin-fuzzy-skin"),
+    not(feature = "billow-fuzzy-skin"),
+    not(feature = "ridged-multi-fuzzy-skin"),
+    not(feature = "voronoi-fuzzy-skin"),
+    not(feature = "ripple-fuzzy-skin"),
     not(feature = "gyroid-infill"),
     not(feature = "crosshatch-infill"),
     not(feature = "monotonic-infill"),
@@ -849,6 +924,11 @@ fn integrated_registrations_are_empty_by_default() {
     feature = "tree-support-planner",
     not(feature = "traditional-support-planner"),
     not(feature = "fuzzy-skin"),
+    not(feature = "perlin-fuzzy-skin"),
+    not(feature = "billow-fuzzy-skin"),
+    not(feature = "ridged-multi-fuzzy-skin"),
+    not(feature = "voronoi-fuzzy-skin"),
+    not(feature = "ripple-fuzzy-skin"),
     not(feature = "gyroid-infill"),
     not(feature = "crosshatch-infill"),
     not(feature = "monotonic-infill"),
@@ -955,6 +1035,11 @@ mod hybrid_pilot_tests {
     feature = "tree-support-planner",
     feature = "traditional-support-planner",
     feature = "fuzzy-skin",
+    feature = "perlin-fuzzy-skin",
+    feature = "billow-fuzzy-skin",
+    feature = "ridged-multi-fuzzy-skin",
+    feature = "voronoi-fuzzy-skin",
+    feature = "ripple-fuzzy-skin",
     feature = "gyroid-infill",
     feature = "crosshatch-infill",
     feature = "monotonic-infill",
@@ -1161,8 +1246,8 @@ mod full_coverage_tests {
         // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
         // + Packet 13 (3) + Packet 14 (6) + Packet 74 (1) + Packet 43 (1)
         // + Packet 53 (1) + Packet 49 (1) + Packet 36 (1) + Packet 50 (1)
-        // + Packet 63 (1) = 47.
-        assert_eq!(dependency_features.len(), 47);
+        // + Packet 63 (1) + Packet orca-feature-gaps_10 (5) = 52.
+        assert_eq!(dependency_features.len(), 52);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }

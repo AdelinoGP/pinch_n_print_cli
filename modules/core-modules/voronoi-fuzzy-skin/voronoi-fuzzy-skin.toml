@@ -1,0 +1,134 @@
+[module]
+id           = "com.core.voronoi-fuzzy-skin"
+version      = "0.1.0"
+display-name = "Voronoi Fuzzy Skin"
+description  = "Core voronoi cell-noise fuzzy skin module"
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "Layer::PerimetersPostProcess"
+
+[ir-access]
+reads  = ["PerimeterIR"]
+writes = ["PerimeterIR"]
+
+[claims]
+holds    = ["claim:fuzzy-skin-generator"]
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema]
+[config.schema.fuzzy_skin_thickness]
+type    = "float"
+default = 0.2
+min     = 0.0
+max     = 2.0
+display = "Fuzzy Skin Thickness"
+group   = "Fuzzy Skin"
+
+[config.schema.fuzzy_skin_point_distance]
+type    = "float"
+default = 0.3
+min     = 0.01
+max     = 5.0
+display = "Point Distance"
+group   = "Fuzzy Skin"
+
+# Canonical `FuzzySkinType` (`PrintConfig.cpp` `s_keys_map_FuzzySkinType`):
+# six-value loop-selection gate consumed by `should_fuzzify` (`FuzzySkin.cpp`).
+# Canonical declares the fuzzy-skin keys on `PrintRegionConfig` (per-region), so
+# they stay statable at object/layer-range/modifier/paint scopes and are denied
+# at the whole-print-ish extruder/tool scopes.
+[config.schema.fuzzy_skin]
+type          = "enum"
+values        = ["none", "external", "hole", "all", "allwalls", "disabled_fuzzy"]
+default       = "disabled_fuzzy"
+display       = "Fuzzy Skin"
+group         = "Fuzzy Skin"
+description   = "Loop-selection gate consumed by canonical should_fuzzify (FuzzySkin.cpp): selects contour/hole loops to fuzzify by loop index; allwalls is the canonical replacement for the retired apply_to_all boolean."
+denied_scopes = ["extruder", "tool"]
+
+# Canonical `fuzzy_skin_first_layer` (default false): consumed by
+# `should_fuzzify`'s `layer_id <= 0 && !fuzzy_first_layer` clause.
+[config.schema.fuzzy_skin_first_layer]
+type          = "bool"
+default       = false
+display       = "Apply Fuzzy Skin to First Layer"
+group         = "Fuzzy Skin"
+description   = "Layer-0 gate consumed by canonical should_fuzzify (FuzzySkin.cpp) in its `layer_id <= 0 && !fuzzy_first_layer` clause."
+denied_scopes = ["extruder", "tool"]
+
+# Canonical `FuzzySkinMode` (`PrintConfig.cpp` `s_keys_map_FuzzySkinMode`):
+# displacement / extrusion / combined, consumed by `fuzzy_extrusion_line`'s
+# mode switch (`FuzzySkin.cpp`). This port applies the mode uniformly on both
+# wall generators (DIV-1; canonical's classic `fuzzy_polyline` ignores it).
+[config.schema.fuzzy_skin_mode]
+type          = "enum"
+values        = ["displacement", "extrusion", "combined"]
+default       = "displacement"
+display       = "Fuzzy Skin Mode"
+group         = "Fuzzy Skin"
+description   = "Per-vertex perturbation mode consumed by canonical fuzzy_extrusion_line's mode switch (Displacement / Extrusion / Combined); applied uniformly on both wall generators in this port."
+denied_scopes = ["extruder", "tool"]
+
+# Canonical `PrintConfigDef::init_fff_params` coherent-noise parameters,
+# consumed by `get_noise_module` / `SetFrequency` / `SetOctaveCount` /
+# `SetPersistence` (`FuzzySkin.cpp`). Declared identically on every coherent
+# noise generator so bounds reconcile whichever claim holder is selected.
+# `config_block = false` keeps the default G-code CONFIG_BLOCK byte-identical
+# to the post-259a baseline (AC-N1).
+[config.schema.fuzzy_skin_scale]
+type          = "float"
+default       = 1.0
+min           = 0.1
+max           = 500.0
+unit          = "mm"
+config_block  = false
+display       = "Fuzzy Skin Noise Scale"
+group         = "Fuzzy Skin"
+description   = "Base feature size of the coherent noise; canonical get_noise_module applies SetFrequency(1 / fuzzy_skin_scale) to all four coherent generators."
+denied_scopes = ["extruder", "tool"]
+
+[config.schema.fuzzy_skin_octaves]
+type          = "int"
+default       = 4
+min           = 1
+max           = 10
+config_block  = false
+display       = "Fuzzy Skin Noise Octaves"
+group         = "Fuzzy Skin"
+description   = "Fractal octave count; canonical get_noise_module applies SetOctaveCount(fuzzy_skin_octaves) to Perlin, Billow and RidgedMulti only (Voronoi ignores it)."
+denied_scopes = ["extruder", "tool"]
+
+[config.schema.fuzzy_skin_persistence]
+type          = "float"
+default       = 0.5
+min           = 0.01
+max           = 1.0
+config_block  = false
+display       = "Fuzzy Skin Noise Persistence"
+group         = "Fuzzy Skin"
+description   = "Per-octave amplitude falloff; canonical get_noise_module applies SetPersistence(fuzzy_skin_persistence) to Perlin and Billow only (RidgedMulti and Voronoi ignore it)."
+denied_scopes = ["extruder", "tool"]
+
+# Region-split activation. `fuzzy_skin` is declared so the aggregate knows the
+# semantic and painted fuzzy-skin regions get a variant chain. `paint_only` is
+# deliberately absent (defaults to false) and MUST STAY ABSENT: the module gates
+# on the canonical `should_fuzzify` loop-selection gate driven by `fuzzy_skin`,
+# not on paint presence, so the module stays dispatch-transparent and runs on
+# every layer; per-wall gating remains module-internal. See ADR-0071.
+[[region_split]]
+semantic   = "fuzzy_skin"
+priority   = 200
+value_type = "flag"
+
+[hints]
+estimated-ms-per-layer = 10
+layer-parallel-safe    = true

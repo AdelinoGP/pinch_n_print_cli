@@ -630,11 +630,12 @@ fn core_modules_directory_is_discoverable_and_all_load() {
     //   hilbert-curve-infill, archimedean-chords-infill, octagram-spiral-infill)
     // + Packet 74 (z-anti-aliasing) + Packet 43 (conical-overhang)
     // + Packet 53 (traditional-support-body-grid) + Packet 49 (slice-compensation)
-    // + Packet 36 (pressure-equalizer) + Packet 50 (polyhole) + Packet 63 (infill-gap-fill) = 47.
+    // + Packet 36 (pressure-equalizer) + Packet 50 (polyhole) + Packet 63 (infill-gap-fill)
+    // + Packet orca-feature-gaps_10 (perlin, billow, ridged-multi, voronoi, ripple fuzzy-skin) = 52.
     assert_eq!(
         report.modules.len(),
-        47,
-        "the core-module tree must report exactly 47 core modules"
+        52,
+        "the core-module tree must report exactly 52 core modules"
     );
 
     // Verify no errors in diagnostics (warnings are ok)
@@ -768,6 +769,55 @@ fn core_finalization_modules_have_parallel_safe_false() {
 }
 
 // â”€â”€ Placeholder .wasm detection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+/// AC-1 (packet `orca-feature-gaps_10`): the six fuzzy-skin noise-module
+/// manifests load from the real core-module root with zero `Error` diagnostics,
+/// each declares the `Layer::PerimetersPostProcess` stage, and all six hold the
+/// shared `claim:fuzzy-skin-generator` claim (the load-time conflict check runs
+/// after dedup, so six holders are not a load-time error).
+#[test]
+fn fuzzy_skin_noise_modules_load_with_shared_claim_and_no_error_diagnostics() {
+    let root = core_modules_root();
+    let report = load_modules_from_roots(&[root]).expect("core modules must load");
+
+    let expected = [
+        "com.core.fuzzy-skin",
+        "com.core.perlin-fuzzy-skin",
+        "com.core.billow-fuzzy-skin",
+        "com.core.ridged-multi-fuzzy-skin",
+        "com.core.voronoi-fuzzy-skin",
+        "com.core.ripple-fuzzy-skin",
+    ];
+    for id in expected {
+        let module = report
+            .modules
+            .iter()
+            .find(|module| module.id() == id)
+            .unwrap_or_else(|| panic!("core module {id} must load from the core-module root"));
+        assert_eq!(
+            module.stage(),
+            "Layer::PerimetersPostProcess",
+            "{id} must declare [stage] Layer::PerimetersPostProcess"
+        );
+        assert!(
+            module
+                .claims()
+                .iter()
+                .any(|claim| claim == "claim:fuzzy-skin-generator"),
+            "{id} must hold claim:fuzzy-skin-generator; got {:?}",
+            module.claims()
+        );
+    }
+    let errors: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.level == DiagnosticLevel::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "six holders of claim:fuzzy-skin-generator must not be a load-time conflict; errors: {errors:?}"
+    );
+}
 
 #[test]
 fn placeholder_wasm_is_detected_during_ingestion() {

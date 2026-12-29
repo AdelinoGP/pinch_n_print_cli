@@ -10,6 +10,7 @@ slicer-sdk = { path = "../../../crates/slicer-sdk", default-features = false }
 wit-bindgen = { workspace = true, optional = true }
 slicer-schema = { path = "../../../crates/slicer-schema" }
 slicer-ir = { path = "../../../crates/slicer-ir" }
+fuzzy-skin-core = { path = "../../../crates/fuzzy-skin-core" }
 
 [features]
 default = ["native-host"]

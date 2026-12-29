@@ -14,7 +14,7 @@ reads  = ["PerimeterIR"]
 writes = ["PerimeterIR"]
 
 [claims]
-holds    = []
+holds    = ["claim:fuzzy-skin-generator"]
 requires = []
 
 [compatibility]

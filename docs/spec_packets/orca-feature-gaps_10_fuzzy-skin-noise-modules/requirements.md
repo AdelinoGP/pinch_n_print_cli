@@ -4,7 +4,7 @@
 
 - **Packet directory:** `docs/spec_packets/orca-feature-gaps_10_fuzzy-skin-noise-modules/`
 - **Slug:** `fuzzy-skin-noise-modules`
-- **Status:** `draft`
+- **Status:** `implemented` (2026-12-28)
 - **Task IDs:** none (queue packet — `task_ids: []`)
 - **Backlog source:** wayfinder ticket 14, map packet P07
 - **Tier:** **C** — re-derived. Builds decision points (map Authoring rule 1 forbids Tier A for such a packet) across five new core-module crates plus one new library crate and a generalization of the scheduler's claim-dedup path. Above the Tier B single-module ceiling.

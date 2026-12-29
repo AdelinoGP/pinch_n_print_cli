@@ -645,26 +645,29 @@ Selection rules, in order:
 1. **`wall_generator` typed global selector** — the value arrives as a typed
    global value decoded once by `slicer-config`'s ingestion
    (`ConfigIngestor` in `crates/slicer-config/src/ingestion.rs`): the
-   assembled registry marks `wall_generator` as the only current startup
-   claim selector (`selector = true` on its `HOST_RUNTIME_KEYS` row,
-   ordinary host rows carrying `selector = false`, the `spiral_vase`
-   manifest declarations omitting selector metadata so it defaults false,
-   and `support_family` undeclared), so `finish()` derives
-   `IngestionOutcome.selector_values` containing exactly
-   `wall_generator`. Selection reads it from that map — not from the raw
-   config source map — as a `ConfigScope::Global`-scope value via
-   `dedup_same_claim_modules_with_typed_wall_generator`
-   (`crates/slicer-scheduler/src/execution_plan.rs`, called from
+   assembled registry marks a key as a startup claim selector via
+   `selector = true` on its `HOST_RUNTIME_KEYS` row (today `wall_generator`,
+   `spiral_mode`, and `fuzzy_skin_noise_type`; ordinary host rows and module
+   manifest fields carry `selector = false`, and `support_family` is
+   undeclared), so `finish()` derives `IngestionOutcome.selector_values` with
+   the authored values of the registry-declared selectors. Selection reads it
+   from that map — not from the raw config source map — as a
+   `ConfigScope::Global`-scope value through the selection-key claim
+   registry (`CLAIM_SELECTOR_RULES` in
+   `crates/slicer-scheduler/src/execution_plan.rs`; production calls
+   `dedup_same_claim_modules_with_selectors` from
    `load_live_modules_for_plan_manifest_first` /
-   `load_live_modules_for_plan_with_integrated`
-   in `crates/slicer-wasm-host/src/execution_plan_live.rs`). Values:
-   `"classic"` (default) or `"arachne"`; an absent or unrecognised value
-   falls back to `DEFAULT_WALL_GENERATOR`
+   `load_live_modules_for_plan_with_integrated` in
+   `crates/slicer-wasm-host/src/execution_plan_live.rs`; the compatibility
+   wrappers `dedup_same_claim_modules_with_typed_wall_generator` and
+   `dedup_same_claim_modules_with_lifecycle` leave the fuzzy selector unset).
+   Values: `"classic"` (default) or `"arachne"`; an absent or unrecognised
+   value falls back to `DEFAULT_WALL_GENERATOR`
    (`crates/slicer-ir/src/resolved_config.rs`, `"classic"`), and when the
    preferred module is not among the loaded candidates the dedup falls
    through to its alphabetical default. Because only a registry entry
-   declared `selector = true` enters the selector channel, `spiral_vase` and
-   `support_type` remain ordinary typed global values (read from the global
+   declared `selector = true` enters the selector channel, `support_type`
+   remains an ordinary typed global value (read from the global
    `ScopeDelta`), and undeclared `support_family` is warn-and-kept. This
    closes the wall-generator selection record (before it, dedup silently
    kept the alphabetically-first candidate — `arachne-perimeters` — with no
@@ -686,6 +689,47 @@ Selection rules, in order:
 Unlike the fill claims, `perimeter-generator` is a stable single-owner claim
 (see the Allowed Claim Transition Matrix in `docs/01_system_architecture.md`):
 the resolved holder must remain constant across every layer for a given object.
+
+### Selection-key-resolved claims (`fuzzy_skin_noise_type` → `claim:fuzzy-skin-generator`)
+
+Packet orca-feature-gaps_10 generalizes the `wall_generator` precedent into
+`CLAIM_SELECTOR_RULES`: each entry is
+`(claim_id, config_key, default_value, value→module map, unknown_value_policy)`.
+Two claims are registered today:
+
+| Claim ID | Selector key | Default | Values → module |
+|---|---|---|---|
+| `perimeter-generator` | `wall_generator` | `classic` | `classic` → `com.core.classic-perimeters`; `arachne` → `com.core.arachne-perimeters`; unknown → fallback to `classic` (unchanged historical behaviour) |
+| `claim:fuzzy-skin-generator` | `fuzzy_skin_noise_type` | `classic` | `classic` → `com.core.fuzzy-skin`; `perlin` → `com.core.perlin-fuzzy-skin`; `billow` → `com.core.billow-fuzzy-skin`; `ridgedmulti` → `com.core.ridged-multi-fuzzy-skin`; `voronoi` → `com.core.voronoi-fuzzy-skin`; `ripple` → `com.core.ripple-fuzzy-skin`; unknown → **reject** |
+
+`fuzzy_skin_noise_type` is a host-side selection key declared in no module
+manifest: it is a `HOST_RUNTIME_KEYS` row with `selector = true`, wire type
+`enum`, default `classic`, and canonical six-value domain
+(`PrintConfig.cpp` `s_keys_map_NoiseType`), admitted at print scope only
+(`WHOLE_PRINT_ONLY_SCOPES`). Its authored value travels in
+`IngestionOutcome.selector_values`; the production loader passes it into
+`dedup_same_claim_modules_with_selectors`, which keeps exactly one of the six
+`claim:fuzzy-skin-generator` holders before `validate_startup_dag` runs (so
+six candidates in the catalog are not a load-time conflict, while two
+un-deduped holders still fail startup validation with the standard
+`SchedulerError::ClaimConflict` naming both module ids).
+
+**Reject-unknown rule (DIV-1).** An unrecognised `fuzzy_skin_noise_type`
+value fails the module load loudly with `ClaimSelectionError::UnknownSelectorValue`
+naming the key (`fuzzy_skin_noise_type`), the authored value, and the six
+legal values (`classic`, `perlin`, `billow`, `ridgedmulti`, `voronoi`,
+`ripple`). It never silently resolves to the alphabetically-first candidate
+and never falls back to `classic`. This is deliberately asymmetric with the
+sibling `wall_generator` rule, which keeps its historical fallback to
+`classic` for backward compatibility; harmonizing them is a follow-up packet.
+The six generator manifests also declare the three coherent-noise parameters
+(`fuzzy_skin_scale`, `fuzzy_skin_octaves`, `fuzzy_skin_persistence`)
+identically on the four coherent generators; `ripple-fuzzy-skin` alone declares
+`fuzzy_skin_ripples_per_layer`, `fuzzy_skin_ripple_offset`, and
+`fuzzy_skin_layers_between_ripple_offset`. Each generator honours only what
+canonical's `get_noise_module` / ripple path gives it: `classic` and `ripple`
+ignore all three coherent parameters, `ridgedmulti` ignores persistence, and
+`voronoi` ignores octaves and persistence.
 
 ### Support-base-fill holder selection (ADR-0076)
 
