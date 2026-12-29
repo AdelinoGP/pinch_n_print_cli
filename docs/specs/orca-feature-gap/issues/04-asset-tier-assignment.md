@@ -517,10 +517,10 @@ findings (the one flagged row was a stale-asset artifact).
 | `ironing_type` | B | top-surface-ironing + support-surface-ironing | (ticket 07 reclassification — enum modes unexpressible via the shared `ironing_enabled` bool; mode-selection logic) |
 
 ### Quality / Layer height
-| `first_layer_print_sequence` | B | `crates/slicer-gcode` (emission stage; packet 295) |
+| `first_layer_print_sequence` | B | **implemented** by packet `orca-feature-gaps_41` (P66, 2026-12-29, `295-print-sequence-tool-ordering`): `crates/slicer-gcode` emission stage `DefaultGCodeEmitter` post-rotation stable re-sort (`HOST_RUNTIME_KEYS` `float-list` extension carrier; `DEV-258(a)-(e)`) |
 | `first_layer_sequence_choice` | X | out of scope — dead alternate spelling |
-| `other_layers_print_sequence` | B | `crates/slicer-gcode` (emission stage; packet 295) |
-| `other_layers_print_sequence_nums` | B | `crates/slicer-gcode` (emission stage; packet 295) |
+| `other_layers_print_sequence` | B | **implemented** by packet `orca-feature-gaps_41` (P66, 2026-12-29, `295-print-sequence-tool-ordering`): `crates/slicer-gcode` emission stage `DefaultGCodeEmitter` post-rotation stable re-sort (`HOST_RUNTIME_KEYS` `float-list` extension carrier; `DEV-258(a)-(e)`) |
+| `other_layers_print_sequence_nums` | B | **implemented** by packet `orca-feature-gaps_41` (P66, 2026-12-29, `295-print-sequence-tool-ordering`): `crates/slicer-gcode` emission stage cycle-coverage gate (`HOST_RUNTIME_KEYS` `int` extension carrier; `DEV-258(b)`) |
 | `other_layers_sequence_choice` | X | out of scope — dead alternate spelling |
 
 ### Quality / Line width

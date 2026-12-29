@@ -1959,3 +1959,70 @@ fn packet39_small_perimeter_keys_match_host_runtime_declarations() {
     );
     assert_eq!(configured.small_perimeter_threshold(), 10.0);
 }
+
+/// Packet `orca-feature-gaps_41` (P66): locks the three print-sequence rows in
+/// `docs/config/host-keys.toml` against their `HOST_RUNTIME_KEYS` declarations
+/// and pins canonical defaults plus the extension accessors.
+#[test]
+fn print_sequence_rows_match_host_runtime_declarations() {
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    for (key, field_type, default) in [
+        ("first_layer_print_sequence", "float-list", "0"),
+        ("other_layers_print_sequence", "float-list", "0"),
+        ("other_layers_print_sequence_nums", "int", "0"),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(row.field_type, field_type, "{key} field type");
+        assert_eq!(row.scope, "print", "{key} scope");
+        assert_eq!(row.default, Some(default), "{key} default");
+        assert!(
+            row.denied_scopes.contains(&"extruder") && row.denied_scopes.contains(&"tool"),
+            "{key} must deny extruder/tool scopes"
+        );
+        assert_eq!(row.vector_scope, slicer_ir::VectorScope::None, "{key} axis");
+        assert!(!row.meta.omit_from_config_block, "{key} emits naturally");
+
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(doc["type"].as_str(), Some(field_type), "{key} doc type");
+        assert_eq!(
+            doc["default"].as_integer(),
+            Some(0),
+            "{key} doc default must mirror HOST_RUNTIME_KEYS default {default}"
+        );
+    }
+
+    let default = ResolvedConfig::default();
+    assert_eq!(default.first_layer_print_sequence(), Ok(vec![0]));
+    assert_eq!(default.other_layers_print_sequence(), Ok(vec![0]));
+    assert_eq!(default.other_layers_print_sequence_nums(), Ok(0));
+
+    let mut config = ResolvedConfig::default();
+    config.extensions.insert(
+        "first_layer_print_sequence".to_owned(),
+        ConfigValue::List(vec![ConfigValue::Float(1.0), ConfigValue::Float(0.0)]),
+    );
+    config.extensions.insert(
+        "other_layers_print_sequence".to_owned(),
+        ConfigValue::List(vec![ConfigValue::Float(1.0), ConfigValue::Float(0.0)]),
+    );
+    config.extensions.insert(
+        "other_layers_print_sequence_nums".to_owned(),
+        ConfigValue::Int(2),
+    );
+    assert_eq!(config.first_layer_print_sequence(), Ok(vec![1, 0]));
+    assert_eq!(config.other_layers_print_sequence(), Ok(vec![1, 0]));
+    assert_eq!(config.other_layers_print_sequence_nums(), Ok(2));
+    assert_eq!(
+        config
+            .to_config_map()
+            .get("other_layers_print_sequence_nums"),
+        Some(&ConfigValue::Int(2))
+    );
+}

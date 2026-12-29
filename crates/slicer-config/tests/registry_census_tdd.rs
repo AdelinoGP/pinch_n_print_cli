@@ -381,8 +381,9 @@ fn host_runtime_rows_are_exact() {
     // infill-combination rows + one packet orca-feature-gaps_42 slicing_mode
     // row + one packet orca-feature-gaps_47 interface_shells row + two packet
     // orca-feature-gaps_46 top/bottom shell-thickness rows + two packet
-    // orca-feature-gaps_39 small-perimeter rows = 208.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 208);
+    // orca-feature-gaps_39 small-perimeter rows + three packet
+    // orca-feature-gaps_41 print-sequence rows = 211.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 211);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -818,6 +819,10 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             // Packet orca-feature-gaps_39 (P60): small-perimeter speed gate.
             "small_perimeter_speed",
             "small_perimeter_threshold",
+            // Packet orca-feature-gaps_41 (P66): print-sequence tool ordering.
+            "first_layer_print_sequence",
+            "other_layers_print_sequence",
+            "other_layers_print_sequence_nums",
         ]
     );
 
