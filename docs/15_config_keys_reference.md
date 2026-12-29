@@ -537,13 +537,19 @@ is the authoritative catalog of their defaults and ranges.
 | `brim_object_gap` | float | `0.0` | [0.0, 2.0] | — | `skirt-brim` |
 | `brim_type` | enum | `"auto_brim"` | — (values: auto_brim|brim_ears|painted|outer_only|inner_only|outer_and_inner|no_brim) | — | `skirt-brim` |
 | `brim_width` | float | `8.0` | [0.0, 30.0] | — | `skirt-brim` |
+| `draft_shield` | enum | `"disabled"` | — (values: disabled|enabled) | — | `skirt-brim` |
+| `filament_diameter` | float | `1.75` | >= 0.1 | — | `skirt-brim` |
 | `initial_layer_print_height` | float | `0.2` | [0.01, 1.0] | — | `skirt-brim` |
+| `layer_height` | float | `0.2` | >= 0.01 | — | `skirt-brim` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `skirt-brim` |
-| `min_skirt_length` | float | `0.0` | [0.0, 10000.0] | — | `skirt-brim` |
+| `min_skirt_length` | float | `0.0` | >= 0.0 | — | `skirt-brim` |
+| `single_loop_draft_shield` | bool | `false` | — | — | `skirt-brim` |
 | `skirt_brim_enabled` | bool | `true` | — | — | `skirt-brim` |
 | `skirt_distance` | float | `3.0` | [0.0, 20.0] | — | `skirt-brim` |
 | `skirt_height` | int | `1` | [1.0, 10.0] | — | `skirt-brim` |
 | `skirt_loops` | int | `6` | [0.0, 20.0] | — | `skirt-brim` |
+| `skirt_start_angle` | float | `-135.0` | [-180.0, 180.0] | — | `skirt-brim` |
+| `skirt_type` | enum | `"combined"` | — (values: combined|perobject) | — | `skirt-brim` |
 | `elefant_foot_compensation` | float | `0.0` | >= 0.0 | — | `slice-compensation` |
 | `elefant_foot_compensation_layers` | int | `1` | >= 1.0 | — | `slice-compensation` |
 | `initial_layer_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `slice-compensation` |

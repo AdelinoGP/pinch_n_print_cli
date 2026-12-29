@@ -1867,6 +1867,44 @@ mod tests {
     /// record of OrcaSlicer's declared keys; `handle_legacy` renames are accepted
     /// too because the loader applies them before the map lookup.
     #[test]
+    fn config_block_filament_diameter_uses_resolved_scalar_and_raw_list_wins() {
+        let resolved = ResolvedConfig {
+            filament_diameter: 2.85,
+            ..Default::default()
+        };
+        let map = resolved_config_to_map(&resolved);
+        let block = serialize_config_block(&map, &filament_colour_csv(2), GcodeFlavor::Marlin);
+        let lines: Vec<&str> = block
+            .lines()
+            .filter(|line| line.starts_with("; filament_diameter = "))
+            .collect();
+        assert_eq!(
+            lines,
+            vec!["; filament_diameter = 2.85,2.85"],
+            "resolved filament_diameter must be comma-joined once per tool:\n{block}"
+        );
+        assert!(
+            !block.contains("; filament_diameter = 1.75,1.75"),
+            "the pre-packet hardcoded 1.75 array must not appear:\n{block}"
+        );
+
+        let raw = HashMap::from([(
+            "filament_diameter".to_string(),
+            ConfigValue::List(vec![ConfigValue::Float(1.75), ConfigValue::Float(2.85)]),
+        )]);
+        let block = serialize_config_block(&raw, &filament_colour_csv(2), GcodeFlavor::Marlin);
+        let lines: Vec<&str> = block
+            .lines()
+            .filter(|line| line.starts_with("; filament_diameter = "))
+            .collect();
+        assert_eq!(
+            lines,
+            vec!["; filament_diameter = 1.75,2.85"],
+            "a raw ConfigValue::List must pass through verbatim:\n{block}"
+        );
+    }
+
+    #[test]
     fn config_block_padding_rows_name_orca_loadable_keys() {
         let reference = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

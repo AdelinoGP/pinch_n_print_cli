@@ -120,6 +120,85 @@ fn custom_config(
     ConfigView::from_map(fields)
 }
 
+fn config_with_pairs(
+    loops: u32,
+    distance: f32,
+    height: u32,
+    brim: f32,
+    line_w: f32,
+    pairs: &[(&str, ConfigValue)],
+) -> ConfigView {
+    let mut fields = HashMap::new();
+    fields.insert("skirt_brim_enabled".to_string(), ConfigValue::Bool(true));
+    fields.insert("skirt_loops".to_string(), ConfigValue::Int(loops as i64));
+    fields.insert(
+        "skirt_distance".to_string(),
+        ConfigValue::Float(distance as f64),
+    );
+    fields.insert("skirt_height".to_string(), ConfigValue::Int(height as i64));
+    fields.insert("brim_width".to_string(), ConfigValue::Float(brim as f64));
+    fields.insert("brim_object_gap".to_string(), ConfigValue::Float(0.1));
+    fields.insert(
+        "brim_type".to_string(),
+        ConfigValue::String("auto_brim".to_string()),
+    );
+    fields.insert("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0));
+    fields.insert(
+        "brim_ears_detection_length".to_string(),
+        ConfigValue::Float(1.0),
+    );
+    fields.insert("line_width".to_string(), ConfigValue::Float(line_w as f64));
+    for (key, value) in pairs {
+        fields.insert((*key).to_string(), value.clone());
+    }
+    ConfigView::from_map(fields)
+}
+
+fn make_loop_for(x: f32, y: f32, half: f32, z: f32, object_id: &str) -> PrintEntity {
+    let mut entity = make_loop_at(x, y, half, z);
+    entity.region_key.object_id = object_id.to_string();
+    entity
+}
+
+fn push_fingerprint(pushes: &[EntityPush]) -> String {
+    let mut fingerprint = String::new();
+    for (layer, path, rk) in pushes {
+        let pts: Vec<String> = path
+            .points
+            .iter()
+            .map(|p| format!("{:?},{:?},{:?},{:?}", p.x, p.y, p.z, p.width))
+            .collect();
+        fingerprint.push_str(&format!(
+            "{layer}|{:?}|{}|{}|{}|{}\n",
+            path.role,
+            path.speed_factor,
+            rk.object_id,
+            rk.region_id,
+            pts.join(";")
+        ));
+    }
+    fingerprint
+}
+
+fn skirt_pushes(pushes: &[EntityPush]) -> Vec<&(u32, ExtrusionPath3D, RegionKey)> {
+    pushes
+        .iter()
+        .filter(|(_, path, _)| path.role == ExtrusionRole::Skirt)
+        .collect()
+}
+
+fn path_bbox(push: &EntityPush) -> (f32, f32, f32, f32) {
+    let (_, path, _) = push;
+    let mut bbox = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for point in &path.points {
+        bbox.0 = bbox.0.min(point.x);
+        bbox.1 = bbox.1.min(point.y);
+        bbox.2 = bbox.2.max(point.x);
+        bbox.3 = bbox.3.max(point.y);
+    }
+    bbox
+}
+
 type EntityPush = (u32, ExtrusionPath3D, RegionKey);
 
 /// Drive the live finalization seam, preserving its records before `apply_to`
@@ -159,6 +238,12 @@ fn from_config_defaults() {
     assert_eq!(sb.brim_type(), "auto_brim");
     assert!((sb.min_skirt_length() - 0.0).abs() < 0.001);
     assert!((sb.line_width() - 0.4).abs() < 0.001);
+    assert_eq!(sb.skirt_type(), "combined");
+    assert!((sb.skirt_start_angle() + 135.0).abs() < 0.001);
+    assert!(!sb.draft_shield_enabled());
+    assert!(!sb.single_loop_draft_shield());
+    assert!((sb.layer_height() - 0.2).abs() < 0.001);
+    assert!((sb.filament_diameter() - 1.75).abs() < 0.001);
 }
 
 #[test]
@@ -708,32 +793,488 @@ fn skirt_hull_folds_the_brim_area_contour_not_the_bead_centreline() {
     );
 }
 
-#[test]
-fn non_zero_min_skirt_length_fails_closed() {
-    let mut fields = HashMap::new();
-    fields.insert("skirt_brim_enabled".to_string(), ConfigValue::Bool(true));
-    fields.insert("skirt_loops".to_string(), ConfigValue::Int(2));
-    fields.insert("skirt_distance".to_string(), ConfigValue::Float(3.0));
-    fields.insert("skirt_height".to_string(), ConfigValue::Int(1));
-    fields.insert("brim_width".to_string(), ConfigValue::Float(0.0));
-    fields.insert("brim_object_gap".to_string(), ConfigValue::Float(0.0));
-    fields.insert(
-        "brim_type".to_string(),
-        ConfigValue::String("auto_brim".to_string()),
-    );
-    fields.insert("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0));
-    fields.insert(
-        "brim_ears_detection_length".to_string(),
-        ConfigValue::Float(1.0),
-    );
-    fields.insert("min_skirt_length".to_string(), ConfigValue::Float(250.0));
-    fields.insert("line_width".to_string(), ConfigValue::Float(0.4));
-    let cfg = ConfigView::from_map(fields);
-    let err = match SkirtBrim::from_config(&cfg) {
-        Ok(_) => panic!("non-zero min_skirt_length must fail closed"),
-        Err(e) => e,
+fn expected_min_length_ring_count(
+    loops: u32,
+    bbox_width: f64,
+    bbox_height: f64,
+    skirt_distance: f64,
+    line_width: f64,
+    layer_height: f64,
+    filament_diameter: f64,
+    target_mm: f64,
+) -> u32 {
+    let e_per_mm = ((line_width - layer_height) * layer_height
+        + std::f64::consts::PI * (layer_height * 0.5).powi(2))
+        / (std::f64::consts::PI * (filament_diameter * 0.5).powi(2));
+    let mut count = loops.min(skirt_brim::MAX_MIN_LENGTH_LOOPS);
+    let mut accumulated = 0.0_f64;
+    let ring_filament = |ring: u32| -> f64 {
+        let offset = skirt_distance + f64::from(ring) * line_width;
+        2.0 * ((bbox_width + 2.0 * offset) + (bbox_height + 2.0 * offset)) * e_per_mm
     };
-    assert_eq!(err.code, 2);
+    for ring in 0..count {
+        accumulated += ring_filament(ring);
+    }
+    while accumulated < target_mm && count < skirt_brim::MAX_MIN_LENGTH_LOOPS {
+        accumulated += ring_filament(count);
+        count += 1;
+    }
+    count
+}
+
+#[test]
+fn min_skirt_length_expands_outward_until_target_met() {
+    let layers = vec![make_layer_with_entities(
+        0,
+        0.2,
+        vec![make_loop_at(50.0, 50.0, 1.0, 0.2)],
+    )];
+    let cfg = config_with_pairs(
+        1,
+        3.0,
+        1,
+        0.0,
+        0.4,
+        &[
+            ("min_skirt_length", ConfigValue::Float(20.0)),
+            ("layer_height", ConfigValue::Float(0.2)),
+            ("filament_diameter", ConfigValue::Float(1.75)),
+        ],
+    );
+    let sb = SkirtBrim::from_config(&cfg).expect("min_skirt_length > 0 must be supported");
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
+    let skirts = skirt_pushes(&pushes);
+    let expected_count = expected_min_length_ring_count(1, 2.0, 2.0, 3.0, 0.4, 0.2, 1.75, 20.0);
+    assert!(
+        expected_count > 1 && expected_count < skirt_brim::MAX_MIN_LENGTH_LOOPS,
+        "fixture must exercise expansion below the cap, got {expected_count}"
+    );
+    assert_eq!(
+        skirts.len(),
+        expected_count as usize,
+        "emitted ring count must be the smallest n reaching 20 mm of extruded filament"
+    );
+
+    let spacing = (0.4_f64 - 0.2_f64 * (1.0 - std::f64::consts::FRAC_PI_4)) as f32;
+    let mut previous_bbox: Option<(f32, f32, f32, f32)> = None;
+    for (emission_index, ring) in skirts.iter().enumerate() {
+        let ring_index = expected_count - 1 - emission_index as u32;
+        let distance = 3.0 + spacing * 0.5 + ring_index as f32 * 0.4;
+        let expected = (
+            49.0 - distance,
+            49.0 - distance,
+            51.0 + distance,
+            51.0 + distance,
+        );
+        let actual = path_bbox(ring);
+        assert!(
+            (actual.0 - expected.0).abs() < 0.03
+                && (actual.1 - expected.1).abs() < 0.03
+                && (actual.2 - expected.2).abs() < 0.03
+                && (actual.3 - expected.3).abs() < 0.03,
+            "ring {emission_index} bbox {actual:?} must match {expected:?}"
+        );
+        if let Some(previous) = previous_bbox {
+            let step = (previous.0 - actual.0).abs();
+            assert!(
+                (step - 0.4).abs() < 0.01,
+                "successive rings must step outward by one line_width (0.4 mm), got step {step} (previous {previous:?}, actual {actual:?})"
+            );
+        }
+        previous_bbox = Some(actual);
+    }
+
+    let zero_cfg = config_with_pairs(
+        1,
+        3.0,
+        1,
+        0.0,
+        0.4,
+        &[
+            ("min_skirt_length", ConfigValue::Float(0.0)),
+            ("layer_height", ConfigValue::Float(0.2)),
+            ("filament_diameter", ConfigValue::Float(1.75)),
+        ],
+    );
+    let zero_sb = SkirtBrim::from_config(&zero_cfg).unwrap();
+    let (zero_pushes, _) = run_live(&zero_sb, &layers, &zero_cfg);
+    assert_eq!(
+        skirt_pushes(&zero_pushes).len(),
+        1,
+        "min_skirt_length = 0 must emit exactly skirt_loops rings"
+    );
+}
+
+#[test]
+fn unreachable_min_skirt_length_terminates_at_cap() {
+    let layers = vec![make_layer_with_entities(
+        0,
+        0.2,
+        vec![make_loop_at(50.0, 50.0, 1.0, 0.2)],
+    )];
+    let cfg = config_with_pairs(
+        1,
+        3.0,
+        1,
+        0.0,
+        0.4,
+        &[
+            ("min_skirt_length", ConfigValue::Float(1.0e9)),
+            ("layer_height", ConfigValue::Float(0.2)),
+            ("filament_diameter", ConfigValue::Float(1.75)),
+        ],
+    );
+    let sb = SkirtBrim::from_config(&cfg).expect("unreachable target must not error");
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
+    assert_eq!(
+        skirt_pushes(&pushes).len(),
+        skirt_brim::MAX_MIN_LENGTH_LOOPS as usize,
+        "1.0e9 min_skirt_length must terminate at the MAX_MIN_LENGTH_LOOPS cap"
+    );
+}
+
+// Pre-packet baseline captured from `master` before the five skirt keys were
+// wired. `AC-N1`: with every one of the five keys absent from the config map,
+// `run_finalization` must emit exactly this entity sequence (count, order,
+// every vertex).
+const DEFAULT_PATH_BASELINE: &str = concat!(
+    "0|Skirt|1|__skirt__|0|11.8731,5.5075,0.2,0.4;31.8731,10.5075,0.2,0.4;33.367,11.2875,0.2,0.4;34.3421,12.662,0.2,0.4;34.6,14.0,0.2,0.4;34.6,16.0,0.2,0.4;34.2056,17.6384,0.2,0.4;33.1087,18.9178,0.2,0.4;31.5497,19.5578,0.2,0.4;31.0,19.6,0.2,0.4;29.0,19.6,0.2,0.4;28.1269,19.4925,0.2,0.4;8.1269,14.4925,0.2,0.4;6.633,13.7125,0.2,0.4;5.6579,12.338,0.2,0.4;5.4,11.0,0.2,0.4;5.4,9.0,0.2,0.4;5.7944,7.3616,0.2,0.4;6.8913,6.0822,0.2,0.4;8.4503,5.4422,0.2,0.4;9.0,5.4,0.2,0.4;11.0,5.4,0.2,0.4;11.8731,5.5075,0.2,0.4\n",
+    "0|Skirt|1|__skirt__|0|11.7761,5.8955,0.2,0.4;31.7761,10.8955,0.2,0.4;33.1725,11.6505,0.2,0.4;34.0343,12.9837,0.2,0.4;34.2,14.0,0.2,0.4;34.2,16.0,0.2,0.4;33.8063,17.5378,0.2,0.4;32.7219,18.6972,0.2,0.4;31.2138,19.1928,0.2,0.4;31.0,19.2,0.2,0.4;29.0,19.2,0.2,0.4;28.2239,19.1045,0.2,0.4;8.2239,14.1045,0.2,0.4;6.8275,13.3495,0.2,0.4;5.9657,12.0163,0.2,0.4;5.8,11.0,0.2,0.4;5.8,9.0,0.2,0.4;6.1937,7.4622,0.2,0.4;7.2781,6.3028,0.2,0.4;8.7862,5.8072,0.2,0.4;9.0,5.8,0.2,0.4;11.0,5.8,0.2,0.4;11.7761,5.8955,0.2,0.4\n"
+);
+
+fn default_skirt_layers() -> Vec<LayerCollectionIR> {
+    vec![
+        make_layer_with_entities(
+            0,
+            0.2,
+            vec![
+                make_loop_at(10.0, 10.0, 1.0, 0.2),
+                make_loop_for(30.0, 15.0, 1.0, 0.2, "obj_b"),
+            ],
+        ),
+        make_layer_with_entities(
+            1,
+            0.4,
+            vec![
+                make_loop_at(10.0, 10.0, 1.0, 0.4),
+                make_loop_for(30.0, 15.0, 1.0, 0.4, "obj_b"),
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn default_path_matches_pre_packet_baseline() {
+    // Every one of the five skirt keys is absent from this map: the tracker
+    // stores only the pre-packet required keys.
+    let cfg = ConfigView::from_map(HashMap::from([
+        ("skirt_brim_enabled".to_string(), ConfigValue::Bool(true)),
+        ("skirt_loops".to_string(), ConfigValue::Int(2)),
+        ("skirt_distance".to_string(), ConfigValue::Float(3.0)),
+        ("skirt_height".to_string(), ConfigValue::Int(1)),
+        ("brim_width".to_string(), ConfigValue::Float(0.0)),
+        ("brim_object_gap".to_string(), ConfigValue::Float(0.1)),
+        (
+            "brim_type".to_string(),
+            ConfigValue::String("auto_brim".to_string()),
+        ),
+        ("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0)),
+        (
+            "brim_ears_detection_length".to_string(),
+            ConfigValue::Float(1.0),
+        ),
+        ("line_width".to_string(), ConfigValue::Float(0.4)),
+    ]));
+    let sb = SkirtBrim::from_config(&cfg).unwrap();
+    let layers = default_skirt_layers();
+    let (pushes, _) = run_live(&sb, &layers, &cfg);
+    assert_eq!(pushes.len(), 2, "default path pushes two skirt rings");
+    assert_eq!(
+        push_fingerprint(&pushes),
+        DEFAULT_PATH_BASELINE,
+        "default path must be byte-identical to the pre-packet baseline"
+    );
+}
+
+fn single_object_layers() -> Vec<LayerCollectionIR> {
+    vec![
+        make_layer_with_entities(0, 0.2, vec![make_loop_at(50.0, 50.0, 1.0, 0.2)]),
+        make_layer_with_entities(1, 0.4, vec![make_loop_at(50.0, 50.0, 1.0, 0.4)]),
+    ]
+}
+
+#[test]
+fn skirt_start_angle_rotates_first_layer_innermost_loop_only() {
+    let layers = single_object_layers();
+    let default_cfg = config_with_pairs(2, 3.0, 2, 0.0, 0.4, &[]);
+    let default_sb = SkirtBrim::from_config(&default_cfg).unwrap();
+    let (default_pushes, _) = run_live(&default_sb, &layers, &default_cfg);
+    assert_eq!(default_pushes.len(), 4, "2 loops x 2 layers");
+
+    let rotated_cfg = config_with_pairs(
+        2,
+        3.0,
+        2,
+        0.0,
+        0.4,
+        &[("skirt_start_angle", ConfigValue::Float(45.0))],
+    );
+    let rotated_sb = SkirtBrim::from_config(&rotated_cfg).unwrap();
+    let (rotated_pushes, _) = run_live(&rotated_sb, &layers, &rotated_cfg);
+    assert_eq!(rotated_pushes.len(), default_pushes.len());
+
+    // Default output order per layer is outermost first, innermost last:
+    // layer 0 pushes are [outer, inner], layer 1 pushes are [outer, inner].
+    for index in [0usize, 2, 3] {
+        assert_eq!(
+            push_fingerprint(std::slice::from_ref(&rotated_pushes[index])),
+            push_fingerprint(std::slice::from_ref(&default_pushes[index])),
+            "push {index} is not the first-layer innermost loop and must not rotate"
+        );
+    }
+
+    let base_inner = &default_pushes[1].1.points;
+    let base_distinct = &base_inner[..base_inner.len() - 1];
+    let (x_min, x_max) = base_distinct
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            (lo.min(p.x), hi.max(p.x))
+        });
+    let (y_min, y_max) = base_distinct
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            (lo.min(p.y), hi.max(p.y))
+        });
+    let center_x = 0.5 * (x_min + x_max);
+    let center_y = 0.5 * (y_min + y_max);
+    let half_diagonal = 0.5 * ((x_max - x_min).powi(2) + (y_max - y_min).powi(2)).sqrt();
+    let radians = 45.0_f32.to_radians();
+    let target = (
+        center_x + half_diagonal * radians.cos(),
+        center_y + half_diagonal * radians.sin(),
+    );
+    let (expected_index, _) = base_distinct
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            let da = (a.x - target.0).powi(2) + (a.y - target.1).powi(2);
+            let db = (b.x - target.0).powi(2) + (b.y - target.1).powi(2);
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .expect("distinct ring vertices");
+    let expected_first = (
+        base_distinct[expected_index].x,
+        base_distinct[expected_index].y,
+    );
+    // For a 45° target, `bbox_center + half_diagonal * (cos, sin)` is the
+    // rect's top-right corner `(x_max, y_max)`.
+    assert!((target.0 - x_max).abs() < 1.0e-3 && (target.1 - y_max).abs() < 1.0e-3);
+
+    let rotated_inner = &rotated_pushes[1].1.points;
+    assert_eq!(
+        rotated_inner.len(),
+        base_inner.len(),
+        "rotation must preserve the point count"
+    );
+    let rotated_first = rotated_inner[0];
+    let rotated_last = *rotated_inner.last().expect("non-empty");
+    assert_eq!(
+        (rotated_first.x, rotated_first.y),
+        (rotated_last.x, rotated_last.y),
+        "rotated loop must stay closed"
+    );
+    assert_eq!(
+        (rotated_first.x, rotated_first.y),
+        expected_first,
+        "rotated loop must start at the vertex nearest the 45° target"
+    );
+    assert_ne!(
+        (rotated_first.x, rotated_first.y),
+        (base_inner[0].x, base_inner[0].y),
+        "45° must change the first-layer innermost start vertex"
+    );
+    let rotated_distinct = &rotated_inner[..rotated_inner.len() - 1];
+    assert_eq!(
+        rotated_distinct.len(),
+        base_distinct.len(),
+        "rotation must not insert or drop vertices"
+    );
+
+    // Explicit default -135.0 must reproduce the pre-packet sequence exactly.
+    let explicit_default_cfg = config_with_pairs(
+        2,
+        3.0,
+        2,
+        0.0,
+        0.4,
+        &[("skirt_start_angle", ConfigValue::Float(-135.0))],
+    );
+    let explicit_default_sb = SkirtBrim::from_config(&explicit_default_cfg).unwrap();
+    let (explicit_default_pushes, _) =
+        run_live(&explicit_default_sb, &layers, &explicit_default_cfg);
+    assert_eq!(
+        push_fingerprint(&explicit_default_pushes),
+        push_fingerprint(&default_pushes),
+        "default -135° must be byte-identical to the pre-packet output"
+    );
+}
+
+fn perobject_fixture(obj_b_x: f32) -> Vec<LayerCollectionIR> {
+    vec![make_layer_with_entities(
+        0,
+        0.2,
+        vec![
+            make_loop_for(10.0, 10.0, 1.0, 0.2, "obj_a"),
+            make_loop_for(obj_b_x, 10.0, 1.0, 0.2, "obj_b"),
+        ],
+    )]
+}
+
+#[test]
+fn skirt_type_perobject_groups_and_merges_envelopes() {
+    let grouping_offset = 3.0_f32 + 2.0 * 0.4;
+    let expected_rings = |bbox: (f32, f32, f32, f32)| -> [(f32, f32, f32, f32); 2] {
+        let spacing = 0.4_f32;
+        // Emission order is outermost first, then innermost.
+        [1_u32, 0_u32].map(|i| {
+            let distance = 3.0 + spacing * 0.5 + i as f32 * spacing;
+            (
+                bbox.0 - distance,
+                bbox.1 - distance,
+                bbox.2 + distance,
+                bbox.3 + distance,
+            )
+        })
+    };
+    let assert_ring_matches =
+        |actual: (f32, f32, f32, f32), expected: (f32, f32, f32, f32), label: &str| {
+            assert!(
+                (actual.0 - expected.0).abs() < 0.03
+                    && (actual.1 - expected.1).abs() < 0.03
+                    && (actual.2 - expected.2).abs() < 0.03
+                    && (actual.3 - expected.3).abs() < 0.03,
+                "{label}: ring bbox {actual:?} must match expected {expected:?}"
+            );
+        };
+
+    // Far apart: gap 28 mm > 2 * grouping_offset (7.6 mm).
+    let far_x = 40.0_f32;
+    let far_layers = perobject_fixture(far_x);
+    assert!(
+        (far_x - 1.0) - (10.0 + 1.0) > 2.0 * grouping_offset,
+        "fixture must place far objects outside the grouping offset"
+    );
+    let perobject_cfg = config_with_pairs(
+        2,
+        3.0,
+        1,
+        0.0,
+        0.4,
+        &[("skirt_type", ConfigValue::String("perobject".to_string()))],
+    );
+    let perobject_sb = SkirtBrim::from_config(&perobject_cfg).unwrap();
+    let (far_pushes, _) = run_live(&perobject_sb, &far_layers, &perobject_cfg);
+    let far_skirts = skirt_pushes(&far_pushes);
+    assert_eq!(
+        far_skirts.len(),
+        4,
+        "two far objects must receive 2 * skirt_loops rings"
+    );
+    assert!(
+        far_skirts
+            .iter()
+            .all(|(layer, _, rk)| *layer == 0 && rk.object_id == "__skirt__"),
+        "per-object skirts keep the __skirt__ identity and layer 0"
+    );
+    // Sorted group order: obj_a's two rings first, then obj_b's two rings.
+    let obj_a_expected_bbox = (9.0, 9.0, 11.0, 11.0);
+    let obj_b_far_expected_bbox = (far_x - 1.0, 9.0, far_x + 1.0, 11.0);
+    let obj_a_rings = &far_skirts[0..2];
+    let obj_b_rings = &far_skirts[2..4];
+    for (index, ring) in obj_a_rings.iter().enumerate() {
+        assert_ring_matches(
+            path_bbox(ring),
+            expected_rings(obj_a_expected_bbox)[index],
+            &format!("far obj_a ring {index}"),
+        );
+    }
+    for (index, ring) in obj_b_rings.iter().enumerate() {
+        assert_ring_matches(
+            path_bbox(ring),
+            expected_rings(obj_b_far_expected_bbox)[index],
+            &format!("far obj_b ring {index}"),
+        );
+    }
+    for ring in &far_skirts {
+        let bbox = path_bbox(ring);
+        assert!(
+            bbox.2 - bbox.0 < 15.0,
+            "a per-object ring must be sized to its own object, not the combined bbox: {bbox:?}"
+        );
+    }
+    // Deterministic order across repeated runs (INV-4).
+    let (repeat_pushes, _) = run_live(&perobject_sb, &far_layers, &perobject_cfg);
+    assert_eq!(
+        push_fingerprint(&far_pushes),
+        push_fingerprint(&repeat_pushes),
+        "per-object grouping order must be deterministic"
+    );
+
+    // Within grouping offset: obj_b at x=15 → bbox gap = 3 mm < 7.6 mm → merge.
+    let near_x = 15.0_f32;
+    let near_layers = perobject_fixture(near_x);
+    assert!(
+        (near_x - 1.0) - (10.0 + 1.0) < 2.0 * grouping_offset,
+        "fixture must place near objects inside the grouping offset"
+    );
+    let (near_pushes, _) = run_live(&perobject_sb, &near_layers, &perobject_cfg);
+    let near_skirts = skirt_pushes(&near_pushes);
+    assert_eq!(
+        near_skirts.len(),
+        2,
+        "near objects merge into one group with exactly skirt_loops rings"
+    );
+    let merged_bbox = (9.0, 9.0, near_x + 1.0, 11.0);
+    for (index, ring) in near_skirts.iter().enumerate() {
+        assert_ring_matches(
+            path_bbox(ring),
+            expected_rings(merged_bbox)[index],
+            &format!("merged ring {index}"),
+        );
+    }
+
+    // Combined mode: exactly skirt_loops rings around the all-object bbox in
+    // both the far and near layouts.
+    let combined_cfg = config_with_pairs(
+        2,
+        3.0,
+        1,
+        0.0,
+        0.4,
+        &[("skirt_type", ConfigValue::String("combined".to_string()))],
+    );
+    let combined_sb = SkirtBrim::from_config(&combined_cfg).unwrap();
+    let (combined_far_pushes, _) = run_live(&combined_sb, &far_layers, &combined_cfg);
+    let combined_far = skirt_pushes(&combined_far_pushes);
+    assert_eq!(combined_far.len(), 2, "combined emits skirt_loops rings");
+    let combined_far_bbox = (9.0, 9.0, far_x + 1.0, 11.0);
+    for (index, ring) in combined_far.iter().enumerate() {
+        assert_ring_matches(
+            path_bbox(ring),
+            expected_rings(combined_far_bbox)[index],
+            &format!("combined far ring {index}"),
+        );
+    }
+    let (combined_near_pushes, _) = run_live(&combined_sb, &near_layers, &combined_cfg);
+    let combined_near = skirt_pushes(&combined_near_pushes);
+    assert_eq!(combined_near.len(), 2, "combined emits skirt_loops rings");
+    for (index, ring) in combined_near.iter().enumerate() {
+        assert_ring_matches(
+            path_bbox(ring),
+            expected_rings(merged_bbox)[index],
+            &format!("combined near ring {index}"),
+        );
+    }
 }
 
 #[test]
