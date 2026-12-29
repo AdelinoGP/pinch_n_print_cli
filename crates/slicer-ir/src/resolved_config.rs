@@ -33,7 +33,9 @@ use std::collections::HashMap;
 use crate::bed_temp::{BedTempFormula, BedType};
 use crate::config_schema::VectorScope;
 
-use crate::slice_ir::{ConfigValue, InfillType, SupportType, WallGenerator};
+use crate::slice_ir::{
+    ConfigValue, InfillType, SlicingMode, SupportType, WallGenerator, SLICING_MODE_VALUES,
+};
 
 /// A host-side `float_or_percent` value, retaining whether the literal is a
 /// percentage until the consuming module supplies its base.
@@ -489,6 +491,41 @@ impl ResolvedConfig {
         match self.extensions.get("slow_down_layers") {
             Some(ConfigValue::Int(value)) if *value >= 0 => *value as u32,
             _ => 0,
+        }
+    }
+
+    /// Effective mesh-slice fill rule (`slicing_mode`, canonical
+    /// `PrintObjectConfig` coEnum `regular` / `even_odd` / `close_holes`,
+    /// default `regular`).
+    ///
+    /// Carried in [`ResolvedConfig::extensions`] (a [`HOST_RUNTIME_KEYS`] row)
+    /// rather than as a typed field so the frozen `RegionMapIR` Postcard layout
+    /// is untouched; per-object overrides ride the existing scope overlay.
+    /// Absent reads as [`SlicingMode::Regular`]. A non-string or unknown value
+    /// is rejected with a [`ConfigResolutionError::TypeMismatch`] naming
+    /// `slicing_mode` (strict rejection; canonical only hints).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigResolutionError::TypeMismatch`] when the carrier holds
+    /// a value outside the canonical three-value enum domain.
+    pub fn slicing_mode(&self) -> Result<SlicingMode, ConfigResolutionError> {
+        match self.extensions.get("slicing_mode") {
+            None => Ok(SlicingMode::Regular),
+            Some(ConfigValue::String(raw)) => {
+                SlicingMode::from_canonical_str(raw).ok_or_else(|| {
+                    ConfigResolutionError::TypeMismatch {
+                        key: "slicing_mode".to_owned(),
+                        expected: "SlicingMode (regular | even_odd | close_holes)",
+                        actual: format!("String({raw:?})"),
+                    }
+                })
+            }
+            Some(other) => Err(ConfigResolutionError::TypeMismatch {
+                key: "slicing_mode".to_owned(),
+                expected: "SlicingMode (regular | even_odd | close_holes)",
+                actual: variant_name(other),
+            }),
         }
     }
 
@@ -5502,6 +5539,33 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: &[],
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_42: canonical `slicing_mode` (`PrintObjectConfig`
+    // coEnum regular | even_odd | close_holes, default regular;
+    // `PrintConfigDef::init_fff_params` in `PrintConfig.cpp`). Consumed by the
+    // host `PrePass::Slice` mesh-slicer fill rule (`PrintObjectSlice.cpp` maps
+    // CloseHoles to `MeshSlicingParams::SlicingMode::Positive`). Carried in
+    // `extensions` to keep the frozen `RegionMapIR` Postcard layout untouched;
+    // per-object overrides ride the existing scope overlay. Denied at extruder
+    // and tool scopes (not a ticket-125 axis).
+    HostRuntimeKey {
+        key: "slicing_mode",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some("regular"),
+        meta: HostKeyMeta {
+            display: Some("Slicing mode"),
+            group: Some("Others"),
+            description: Some(
+                "Mesh-slice fill rule: regular, even_odd, or close_holes (fill all holes).",
+            ),
+            values: SLICING_MODE_VALUES,
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &["extruder", "tool"],
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -8472,6 +8536,13 @@ mod scope_eligibility_tests {
         "z_offset",
         // Packet orca-feature-gaps_30: arc fitting toggle.
         "enable_arc_fitting",
+        // Packet orca-feature-gaps_24: G-code output modes.
+        "exclude_object",
+        "gcode_label_objects",
+        "gcode_comments",
+        "gcode_skip_config_block",
+        // Packet orca-feature-gaps_37: first-layer speed ramp.
+        "slow_down_layers",
     ];
 
     /// AC-1 tool-capable host keys. `nozzle_diameter` and `extruder_offset`
@@ -8553,9 +8624,9 @@ mod scope_eligibility_tests {
     /// (`object` stays statable so the host can publish there).
     const MODEL_ROTATION_HOST_KEYS: &[&str] = &["model_rotation_deg"];
 
-    /// Packet 31: object/region-capable host keys denied at extruder and tool
-    /// scopes (`["extruder", "tool"]`).
-    const EXTRUDER_AND_TOOL_DENIED_HOST_KEYS: &[&str] = &["seam_gap"];
+    /// Packet 31 & 42: object/region-capable host keys denied at extruder and
+    /// tool scopes (`["extruder", "tool"]`).
+    const EXTRUDER_AND_TOOL_DENIED_HOST_KEYS: &[&str] = &["seam_gap", "slicing_mode"];
 
     #[test]
     fn host_declaration_channels_carry_exactly_the_ac1_policies() {

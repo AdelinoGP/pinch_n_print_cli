@@ -99,6 +99,8 @@ inner_wall_filament_id    = { default = 0, owner = "resolved_config.rs::HOST_RUN
 outer_wall_filament_id    = { default = 0, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt, 1-based tool for outer-wall roles; 0 = inherit (wayfinder ticket 46 / P39)" }
 nozzle_temperature_range_high = { default = 240, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts, first entry scalar-subset; fallback for a zero filament_flush_temp" }
 enable_arc_fitting        = { default = false, type = "bool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coBool, default false; enables G2/G3 arc fitting in the G-code emitter and the 0.2 x resolution contour tightening in classic/arachne perimeters" }
+# Packet orca-feature-gaps_42: mesh-slice fill rule (PrintObjectConfig coEnum).
+slicing_mode              = { default = "regular", type = "enum", values = ["regular", "even_odd", "close_holes"], owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coEnum slicing_mode, default regular; PrePass::Slice fill rule (regular/even_odd = EvenOdd union, close_holes = Positive union); denied at extruder/tool scopes" }
 
 # Packet 57: sequential-print clearance validation. `print_sequence` gates the
 # pre-slice validator; the four hardware keys feed its horizontal and vertical

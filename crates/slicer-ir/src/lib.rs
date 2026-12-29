@@ -200,6 +200,8 @@ pub use slice_ir::{
     // Slice types
     SliceIR,
     SlicedRegion,
+    // Mesh-slicing fill rule
+    SlicingMode,
     StageId,
     // Support types
     SupportAnalysisIR,
@@ -239,6 +241,7 @@ pub use slice_ir::{
     ZHop,
     // Region map types
     DEFAULT_REGION_MAP_CAP,
+    SLICING_MODE_VALUES,
     SUPPORT_FAMILY_TRADITIONAL,
     SUPPORT_FAMILY_TREE,
 };

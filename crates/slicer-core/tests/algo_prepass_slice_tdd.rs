@@ -9,9 +9,9 @@ use slicer_core::algos::prepass_slice::{
 };
 use slicer_core::polygon_ops::{difference, intersection};
 use slicer_ir::{
-    ActiveRegion, BoundingBox3, ExPolygon, GlobalLayer, IndexedTriangleSet, MeshIR, ObjectConfig,
-    ObjectMesh, Point2, Point3, Polygon, RegionId, RegionKey, RegionMapIR, RegionPlan,
-    ResolvedConfig, SemVer, SlicedRegion, Transform3d,
+    ActiveRegion, BoundingBox3, ConfigValue, ExPolygon, GlobalLayer, IndexedTriangleSet, MeshIR,
+    ObjectConfig, ObjectMesh, Point2, Point3, Polygon, RegionId, RegionKey, RegionMapIR,
+    RegionPlan, ResolvedConfig, SemVer, SlicedRegion, Transform3d,
 };
 
 fn sv(major: u32, minor: u32, patch: u32) -> SemVer {
@@ -788,5 +788,220 @@ fn zaa_compute_slice_z() {
     assert!(
         layer1_disabled.is_empty(),
         "midpoint 0.30 is above the 0.245 box"
+    );
+}
+
+/// Square-annulus prism object (`object_id = "annulus"`): outer 10x10 mm,
+/// square through-hole 3..7 mm, z 0..10 mm. Closed manifold shell.
+fn annulus_mesh() -> MeshIR {
+    let v = |x: f32, y: f32, z: f32| p3(x, y, z);
+    let vertices = vec![
+        v(0.0, 0.0, 0.0),
+        v(10.0, 0.0, 0.0),
+        v(10.0, 10.0, 0.0),
+        v(0.0, 10.0, 0.0),
+        v(0.0, 0.0, 10.0),
+        v(10.0, 0.0, 10.0),
+        v(10.0, 10.0, 10.0),
+        v(0.0, 10.0, 10.0),
+        v(3.0, 3.0, 0.0),
+        v(7.0, 3.0, 0.0),
+        v(7.0, 7.0, 0.0),
+        v(3.0, 7.0, 0.0),
+        v(3.0, 3.0, 10.0),
+        v(7.0, 3.0, 10.0),
+        v(7.0, 7.0, 10.0),
+        v(3.0, 7.0, 10.0),
+    ];
+    #[rustfmt::skip]
+    let indices = vec![
+        0, 1, 5,  0, 5, 4,
+        1, 2, 6,  1, 6, 5,
+        2, 3, 7,  2, 7, 6,
+        3, 0, 4,  3, 4, 7,
+        8, 9, 13,  8, 13, 12,
+        9, 10, 14,  9, 14, 13,
+        10, 11, 15,  10, 15, 14,
+        11, 8, 12,  11, 12, 15,
+        0, 1, 9,  0, 9, 8,
+        1, 2, 10,  1, 10, 9,
+        2, 3, 11,  2, 11, 10,
+        3, 0, 8,  3, 8, 11,
+        4, 13, 5,  4, 12, 13,
+        5, 14, 6,  5, 13, 14,
+        6, 15, 7,  6, 14, 15,
+        7, 12, 4,  7, 15, 12,
+    ];
+    MeshIR {
+        schema_version: sv(1, 0, 0),
+        objects: vec![ObjectMesh {
+            id: "annulus".to_string(),
+            mesh: IndexedTriangleSet { vertices, indices },
+            transform: identity_transform(),
+            ..Default::default()
+        }],
+        build_volume: build_volume(),
+    }
+}
+
+fn annulus_region_map(slicing_mode: Option<&str>) -> RegionMapIR {
+    let mut config = ResolvedConfig {
+        slice_closing_radius: 0.0,
+        ..ResolvedConfig::default()
+    };
+    if let Some(mode) = slicing_mode {
+        config.extensions.insert(
+            "slicing_mode".to_string(),
+            ConfigValue::String(mode.to_string()),
+        );
+    }
+    let key = RegionKey {
+        global_layer_index: 0,
+        object_id: "annulus".to_string(),
+        region_id: 0,
+        variant_chain: Vec::new(),
+    };
+    let mut region_map = RegionMapIR::default();
+    let config = region_map.intern_config(config);
+    region_map.entries.insert(
+        key,
+        RegionPlan {
+            config,
+            ..Default::default()
+        },
+    );
+    region_map
+}
+
+fn prepass_annulus_area_mm2(slice: &slicer_ir::SliceIR) -> f64 {
+    slice.regions[0]
+        .polygons
+        .iter()
+        .map(expolygon_area_units2)
+        .sum::<f64>()
+        / 1.0e8
+}
+
+#[test]
+fn slicing_mode_default_reproduces_baseline() {
+    let mesh = annulus_mesh();
+    let layer = make_global_layer(0, 5.0, "annulus");
+
+    let baseline =
+        execute_prepass_slice_single_layer(&mesh, &layer, None).expect("baseline slice succeeds");
+    let omitted =
+        execute_prepass_slice_single_layer(&mesh, &layer, Some(&annulus_region_map(None)))
+            .expect("region-map slice without slicing_mode succeeds");
+    let explicit_regular = execute_prepass_slice_single_layer(
+        &mesh,
+        &layer,
+        Some(&annulus_region_map(Some("regular"))),
+    )
+    .expect("region-map slice with regular succeeds");
+    let explicit_even_odd = execute_prepass_slice_single_layer(
+        &mesh,
+        &layer,
+        Some(&annulus_region_map(Some("even_odd"))),
+    )
+    .expect("region-map slice with even_odd succeeds");
+
+    assert_eq!(
+        omitted.regions[0].polygons, baseline.regions[0].polygons,
+        "absent slicing_mode must match the pre-packet baseline"
+    );
+    assert_eq!(
+        explicit_regular.regions[0].polygons, baseline.regions[0].polygons,
+        "regular must match the pre-packet baseline"
+    );
+    assert_eq!(
+        explicit_even_odd.regions[0].polygons, baseline.regions[0].polygons,
+        "even_odd must match regular on a valid manifold annulus"
+    );
+    let holes: usize = baseline.regions[0]
+        .polygons
+        .iter()
+        .map(|ep| ep.holes.len())
+        .sum();
+    assert_eq!(holes, 1, "precondition: baseline annulus carries one hole");
+}
+
+#[test]
+fn slicing_mode_close_holes_changes_slice_ir() {
+    let mesh = annulus_mesh();
+    let layer = make_global_layer(0, 5.0, "annulus");
+    let regular_map = annulus_region_map(Some("regular"));
+    let close_map = annulus_region_map(Some("close_holes"));
+
+    let regular = execute_prepass_slice_single_layer(&mesh, &layer, Some(&regular_map))
+        .expect("regular region-map slice succeeds");
+    let closed = execute_prepass_slice_single_layer(&mesh, &layer, Some(&close_map))
+        .expect("close_holes region-map slice succeeds");
+
+    assert_eq!(regular.regions.len(), 1);
+    assert_eq!(closed.regions.len(), 1);
+    let regular_holes: usize = regular.regions[0]
+        .polygons
+        .iter()
+        .map(|ep| ep.holes.len())
+        .sum();
+    let closed_holes: usize = closed.regions[0]
+        .polygons
+        .iter()
+        .map(|ep| ep.holes.len())
+        .sum();
+    assert_eq!(
+        regular_holes, 1,
+        "regular region-map config must carry the annulus hole"
+    );
+    assert_eq!(
+        closed_holes, 0,
+        "close_holes region-map config must close every hole in SliceIR"
+    );
+    let regular_area = prepass_annulus_area_mm2(&regular);
+    let closed_area = prepass_annulus_area_mm2(&closed);
+    assert!(
+        (regular_area - 84.0).abs() < 0.84,
+        "regular annulus area {regular_area} mm2 must equal 84 mm2"
+    );
+    assert!(
+        (closed_area - 100.0).abs() <= 1.0,
+        "close_holes area {closed_area} mm2 must equal the 100 mm2 outer contour within 1%"
+    );
+
+    // Production cache path: batch raw polygons are default EvenOdd; the
+    // region's close_holes selection must still reach the cached slice.
+    let layers = vec![layer.clone()];
+    let raw = batch_slice_objects_by_layer(&mesh, &layers, Some(&regular_map))
+        .expect("batch slice succeeds");
+    let cache = PrepassSliceCache {
+        raw_polygons: raw.get(&0).expect("layer 0 raw polygons"),
+    };
+    let cached_regular =
+        execute_prepass_slice_single_layer_with_cache(&mesh, &layer, Some(&regular_map), &cache)
+            .expect("cached regular slice succeeds");
+    let cached_closed =
+        execute_prepass_slice_single_layer_with_cache(&mesh, &layer, Some(&close_map), &cache)
+            .expect("cached close_holes slice succeeds");
+    assert_eq!(
+        cached_regular.regions[0]
+            .polygons
+            .iter()
+            .map(|ep| ep.holes.len())
+            .sum::<usize>(),
+        1,
+        "cached regular slice carries the hole"
+    );
+    assert_eq!(
+        cached_closed.regions[0]
+            .polygons
+            .iter()
+            .map(|ep| ep.holes.len())
+            .sum::<usize>(),
+        0,
+        "cached close_holes slice closes the hole"
+    );
+    assert_eq!(
+        cached_closed.regions[0].polygons, closed.regions[0].polygons,
+        "cached close_holes must equal the direct mode-aware slice"
     );
 }

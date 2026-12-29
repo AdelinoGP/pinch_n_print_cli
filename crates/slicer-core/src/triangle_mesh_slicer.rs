@@ -12,7 +12,7 @@
 //!
 //! Converts a 3D triangle mesh into a series of 2D ExPolygon layers at specified Z heights.
 
-use slicer_ir::{mm_to_units, ExPolygon, IndexedTriangleSet, Point2, Point3, Polygon};
+use slicer_ir::{mm_to_units, ExPolygon, IndexedTriangleSet, Point2, Point3, Polygon, SlicingMode};
 
 use std::collections::{HashMap, HashSet};
 
@@ -130,6 +130,23 @@ pub fn sort_slice_planes(zs: &[f32]) -> Result<Vec<f32>, SlicePlaneError> {
 /// # Returns
 /// A vector of exactly `zs.len()` layers, where each layer is a vector of ExPolygons
 pub fn slice_mesh_ex(mesh: &IndexedTriangleSet, zs: &[f32]) -> Vec<Vec<ExPolygon>> {
+    slice_mesh_ex_with_mode(mesh, zs, SlicingMode::Regular)
+}
+
+/// Mode-aware variant of [`slice_mesh_ex`] (`slicing_mode`, canonical
+/// `PrintObjectSlice.cpp` switch into `MeshSlicingParams::SlicingMode`).
+///
+/// - [`SlicingMode::Regular`] / [`SlicingMode::EvenOdd`]: the existing
+///   orientation-agnostic EvenOdd union path (byte-identical to
+///   [`slice_mesh_ex`]; regular and even-odd agree on valid manifold meshes).
+/// - [`SlicingMode::CloseHoles`]: every ring is oriented CCW and unioned under
+///   `FillRule::Positive`, closing holes while keeping nested islands solid
+///   (canonical `CloseHoles` → `Positive` mapping).
+pub fn slice_mesh_ex_with_mode(
+    mesh: &IndexedTriangleSet,
+    zs: &[f32],
+    mode: SlicingMode,
+) -> Vec<Vec<ExPolygon>> {
     if zs.is_empty() || mesh.vertices.is_empty() || mesh.indices.is_empty() {
         return vec![vec![]; zs.len()];
     }
@@ -137,10 +154,11 @@ pub fn slice_mesh_ex(mesh: &IndexedTriangleSet, zs: &[f32]) -> Vec<Vec<ExPolygon
     // Phase 1: Generate intersection lines for each layer
     let layers_lines = slice_make_lines(mesh, zs);
 
-    // Phase 2: Chain lines into polygons and convert to ExPolygons
+    // Phase 2: Chain lines into polygons and convert to ExPolygons under the
+    // requested fill rule.
     layers_lines
         .into_iter()
-        .map(chain_lines_to_expolygons)
+        .map(|lines| chain_lines_to_expolygons_with_mode(lines, mode))
         .collect()
 }
 
@@ -189,7 +207,7 @@ pub fn slice_mesh_ex_parallel(mesh: &IndexedTriangleSet, zs: &[f32]) -> Vec<Vec<
     // Phase 2: Chain lines into polygons and convert to ExPolygons in parallel.
     layers_lines
         .into_par_iter()
-        .map(chain_lines_to_expolygons)
+        .map(|lines| chain_lines_to_expolygons_with_mode(lines, SlicingMode::Regular))
         .collect()
 }
 
@@ -440,7 +458,17 @@ fn edge_key(id1: i32, id2: i32) -> u64 {
 }
 
 /// Phase 2: Chain intersection lines into polygons and convert to ExPolygons
+#[cfg(test)]
 fn chain_lines_to_expolygons(lines: Vec<IntersectionLine>) -> Vec<ExPolygon> {
+    chain_lines_to_expolygons_with_mode(lines, SlicingMode::Regular)
+}
+
+/// Mode-aware chaining: chain the same loops, then apply the requested fill
+/// rule in [`polygons_to_expolygons_with_mode`].
+fn chain_lines_to_expolygons_with_mode(
+    lines: Vec<IntersectionLine>,
+    mode: SlicingMode,
+) -> Vec<ExPolygon> {
     if lines.is_empty() {
         return Vec::new();
     }
@@ -450,7 +478,7 @@ fn chain_lines_to_expolygons(lines: Vec<IntersectionLine>) -> Vec<ExPolygon> {
     // Convert Polygons to ExPolygons using boolean union
     // For simple cases (no holes), this just wraps each polygon
     // For complex cases, union handles nesting
-    let mut expolygons = polygons_to_expolygons(&polygons);
+    let mut expolygons = polygons_to_expolygons_with_mode(&polygons, mode);
     // Canonical sort by min contour point so island ordering is independent
     // of Clipper2's internal path traversal order across process runs.
     expolygons.sort_by_key(|ep| ep.contour.points.iter().copied().min());
@@ -936,7 +964,18 @@ pub fn apply_slice_closing_radius(polygons: Vec<ExPolygon>, r: f32) -> Vec<ExPol
 /// contours CCW (positive signed area), holes CW (negative area), matching what
 /// OrcaSlicer's `union_ex` PolyTree emits and what perimeter/Arachne consumers
 /// downstream expect.
+#[cfg(test)]
 fn polygons_to_expolygons(polygons: &[Polygon]) -> Vec<ExPolygon> {
+    polygons_to_expolygons_with_mode(polygons, SlicingMode::Regular)
+}
+
+/// Fill-rule-aware union of chained slice loops.
+///
+/// `Regular` and `EvenOdd` share the orientation-agnostic EvenOdd union.
+/// `CloseHoles` orients every input ring CCW (positive signed area) before
+/// unioning under `FillRule::Positive`, which fills holes and keeps nested
+/// islands solid (canonical `MeshSlicingParams::SlicingMode::Positive`).
+fn polygons_to_expolygons_with_mode(polygons: &[Polygon], mode: SlicingMode) -> Vec<ExPolygon> {
     use clipper2_rust::{boolean_op_tree_64, ClipType, FillRule, Point64, PolyTree64};
 
     if polygons.is_empty() {
@@ -946,27 +985,52 @@ fn polygons_to_expolygons(polygons: &[Polygon]) -> Vec<ExPolygon> {
     let paths: Vec<Vec<Point64>> = polygons
         .iter()
         .map(|poly| {
-            poly.points
+            let mut path: Vec<Point64> = poly
+                .points
                 .iter()
                 .map(|p| Point64 { x: p.x, y: p.y })
-                .collect()
+                .collect();
+            if matches!(mode, SlicingMode::CloseHoles)
+                && slicer_ir::polygon_measure::signed_area_units2(&poly.points) < 0.0
+            {
+                path.reverse();
+            }
+            path
         })
         .collect();
 
+    let fill_rule = match mode {
+        SlicingMode::Regular | SlicingMode::EvenOdd => FillRule::EvenOdd,
+        SlicingMode::CloseHoles => FillRule::Positive,
+    };
+
     let mut tree = PolyTree64::new();
     let clips: Vec<Vec<Point64>> = Vec::new();
-    boolean_op_tree_64(
-        ClipType::Union,
-        FillRule::EvenOdd,
-        &paths,
-        &clips,
-        &mut tree,
-    );
+    boolean_op_tree_64(ClipType::Union, fill_rule, &paths, &clips, &mut tree);
 
     // The shared raw walk preserves this function's existing vertex-for-vertex
     // ring contract; polygon_ops' boolean/offset callers opt into their own
     // zero-width-excursion normalization separately.
     crate::polygon_ops::expolygons_from_tree(&tree)
+}
+
+/// Apply [`SlicingMode::CloseHoles`] to already-unioned slice polygons.
+///
+/// The batch slice cache (`batch_slice_objects_by_layer`) stores the default
+/// (EvenOdd) cross-sections; when a region selects `close_holes`, its rings are
+/// re-unioned under the Positive fill rule here (all rings CCW), producing the
+/// same hole-closed solid as `slice_mesh_ex_with_mode`.
+pub(crate) fn close_holes_in_expolygons(polygons: &[ExPolygon]) -> Vec<ExPolygon> {
+    if polygons.is_empty() {
+        return Vec::new();
+    }
+    let rings: Vec<Polygon> = polygons
+        .iter()
+        .flat_map(|ep| std::iter::once(ep.contour.clone()).chain(ep.holes.iter().cloned()))
+        .collect();
+    let mut expolygons = polygons_to_expolygons_with_mode(&rings, SlicingMode::CloseHoles);
+    expolygons.sort_by_key(|ep| ep.contour.points.iter().copied().min());
+    expolygons
 }
 
 /// Project a mesh face (upward or downward facing) onto the XY plane as a `Polygon`.

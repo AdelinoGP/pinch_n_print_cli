@@ -1112,6 +1112,21 @@ fn validate_extension(
                         allowed: slicer_ir::resolved_config::ENSURE_VERTICAL_SHELL_THICKNESS_VALUES,
                     });
                 }
+                // `slicing_mode` (packet orca-feature-gaps_42) rejects unknown
+                // enum spellings at resolution with a TypeMismatch-family error
+                // naming the key (DEV-256: canonical config parsing is lenient
+                // here, this port is strict).
+                if key == "slicing_mode"
+                    && !slicer_ir::slice_ir::SLICING_MODE_VALUES.contains(&text.as_str())
+                {
+                    return Err(ResolutionError::Application(
+                        ConfigResolutionError::TypeMismatch {
+                            key: "slicing_mode".to_owned(),
+                            expected: "SlicingMode (regular | even_odd | close_holes)",
+                            actual: format!("{text:?}"),
+                        },
+                    ));
+                }
                 Ok(())
             }
             other => Err(type_mismatch(key, "String", other)),

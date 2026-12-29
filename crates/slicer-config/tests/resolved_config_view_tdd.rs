@@ -1272,6 +1272,77 @@ fn percent_max_bound_is_enforced() {
     ));
 }
 
+// ── Packet orca-feature-gaps_42: slicing_mode resolution ───────────────────
+
+#[test]
+fn slicing_mode_object_override_reaches_resolved_config() {
+    let registry = live_host_registry();
+
+    let resolved = resolve_scope_stack(
+        &registry,
+        &scoped([(
+            ConfigScope::Object("obj-a".to_owned()),
+            delta([(
+                "slicing_mode",
+                ConfigValue::String("close_holes".to_owned()),
+            )]),
+        )]),
+        &ResolutionTarget {
+            object_id: "obj-a".to_owned(),
+            ..ResolutionTarget::default()
+        },
+        &expansion(),
+    )
+    .expect("object-scope slicing_mode override must resolve");
+    assert_eq!(
+        resolved.slicing_mode(),
+        Ok(slicer_ir::SlicingMode::CloseHoles),
+        "the per-object overlay must preserve the non-default slicing_mode"
+    );
+    assert_eq!(
+        resolved.extensions.get("slicing_mode"),
+        Some(&ConfigValue::String("close_holes".to_owned()))
+    );
+
+    let default_resolved = resolve_scope_stack(
+        &registry,
+        &scoped(std::iter::empty()),
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect("empty scope stack must resolve");
+    assert_eq!(
+        default_resolved.slicing_mode(),
+        Ok(slicer_ir::SlicingMode::Regular),
+        "an untouched config must resolve the canonical regular default"
+    );
+}
+
+#[test]
+fn slicing_mode_unknown_value_is_rejected_at_resolution() {
+    let registry = live_host_registry();
+    let error = resolve_scope_stack(
+        &registry,
+        &scoped([(
+            ConfigScope::Global,
+            delta([("slicing_mode", ConfigValue::String("diagonal".to_owned()))]),
+        )]),
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect_err("unknown slicing_mode must be rejected at resolution");
+    match &error {
+        ResolutionError::Application(ConfigResolutionError::TypeMismatch { key, .. }) => {
+            assert_eq!(key, "slicing_mode");
+        }
+        other => panic!("expected a TypeMismatch-family error naming slicing_mode, got {other:?}"),
+    }
+    assert!(
+        error.to_string().contains("slicing_mode"),
+        "rejection must name the key, got {error}"
+    );
+}
+
 // ── Packet orca-feature-gaps_25: spiral_mode alias and validation ──────────
 
 fn live_host_registry() -> ConfigSchemaRegistry {
