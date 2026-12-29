@@ -1677,6 +1677,14 @@ the prepass without invoking any module. This guard short-circuits before
 dispatch so module-side error handling for "the IR I need wasn't committed"
 is unnecessary.
 
+`PrePass::MeshAnalysis` hosts guest validator modules (for example
+`com.core.print-validator`, which checks `bed_exclude_area`) alongside its host
+built-in `host:mesh_analysis`: the built-in still commits
+`SurfaceClassificationIR`, while a guest validator may inspect object geometry
+through host services and veto the print. A fatal module error returned at this
+stage aborts the slice as `PrepassExecutionError::FatalModule`, wrapped in
+`PipelineError::Prepass`.
+
 Bridge classification runs inside `PrePass::ShellClassification`:
 `classify_unsupported_bridge_areas`
 (`crates/slicer-runtime/src/slice_postprocess_prepass.rs`) applies canonical

@@ -287,6 +287,7 @@ description  = "Host-owned layer height (mm) used by tower depth and brim spacin
 [config.schema.bed_exclude_area]
 type          = "float-list"
 vector_scope  = "none"
+config_block  = false
 display       = "Bed exclude area"
 group         = "Wipe Tower"
 description   = "OrcaSlicer coPoints key bed_exclude_area; unprintable bed polygon the tower footprint (including brim) must stay outside of. Accepts interleaved floats or Orca point strings."

@@ -317,6 +317,7 @@ use crate::progress_events::{
 use crate::progress_instrumentation::{now_unix_ms, ProgressPipelineInstrumentation, ProgressTier};
 #[cfg(feature = "report")]
 use crate::report::{allocator as report_alloc, Collector};
+use crate::travel_path::{compute_travel_path, object_world_xy_bounds, ObjectXyBounds};
 use crate::validation::{
     validate_startup_dag_with_configured_holders, DagValidationPass, SchedulerError, StageDag,
 };
@@ -668,6 +669,22 @@ fn validate_bed_plate_compatibility(
         }
     }
     Ok(())
+}
+
+/// Read an optional point-list config key from `config_source` as flat floats.
+///
+/// Returns `None` when the key is absent. A present-but-unparsable value
+/// yields `Some(Vec::new())` so `compute_travel_path` treats it as malformed
+/// and returns its canonical safe-default path instead of failing the slice.
+fn read_optional_float_list(
+    config_source: &std::collections::HashMap<String, ConfigValue>,
+    key: &str,
+) -> Option<Vec<f64>> {
+    let value = config_source.get(key)?;
+    match slicer_ir::resolved_config::extract_float_list(key, value) {
+        Ok(values) => Some(values),
+        Err(_) => Some(Vec::new()),
+    }
 }
 
 /// Whether the model's paint references two or more distinct tool indices —
@@ -2939,6 +2956,40 @@ fn run_slice_shared(
         && paint_references_multiple_tools(&mesh_ir)
     {
         config_source.insert("enable_prime_tower".to_string(), ConfigValue::Bool(true));
+    }
+
+    // Filament-change travel path (packet 05 / `start_end_points`): on a
+    // multi-tool slice the host computes canonical
+    // `GCode.cpp::get_path_of_change_filament` from `start_end_points`,
+    // `bed_exclude_area` and every object's world-space XY bounds, then seeds
+    // the six `travel_point_*` keys into `config_source` (the
+    // `slice_has_paint` host-injected-key pattern). `machine-gcode-emit`
+    // declares those keys, so its existing `config.keys()` placeholder sweep
+    // resolves them without a third lookup source (ADR-0050 §2). Single-tool
+    // prints get no injection and stay byte-identical.
+    if paint_references_multiple_tools(&mesh_ir) {
+        let object_xy_bounds: Vec<ObjectXyBounds> = mesh_ir
+            .objects
+            .iter()
+            .filter_map(object_world_xy_bounds)
+            .collect();
+        let start_end_points = read_optional_float_list(&config_source, "start_end_points");
+        let bed_exclude_area = read_optional_float_list(&config_source, "bed_exclude_area");
+        let points = compute_travel_path(
+            start_end_points.as_deref(),
+            bed_exclude_area.as_deref(),
+            &object_xy_bounds,
+        );
+        for (key, value) in [
+            ("travel_point_1_x", points[0].0),
+            ("travel_point_1_y", points[0].1),
+            ("travel_point_2_x", points[1].0),
+            ("travel_point_2_y", points[1].1),
+            ("travel_point_3_x", points[2].0),
+            ("travel_point_3_y", points[2].1),
+        ] {
+            config_source.insert(key.to_string(), ConfigValue::Float(value));
+        }
     }
 
     // Discover and plan every module under --module-dir.

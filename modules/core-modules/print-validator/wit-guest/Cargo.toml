@@ -1,0 +1,16 @@
+[package]
+name = "print-validator-guest"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+print-validator = { path = "..", default-features = false }
+
+[workspace]
+
+[features]
+default = []
+wasm-guest = ["print-validator/wasm-guest"]

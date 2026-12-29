@@ -1,5 +1,5 @@
 ---
-status: draft
+status: implemented
 packet: orca-feature-gaps_05_wipe-tower-bed-exclude-area
 legacy_id: 256-wipe-tower-bed-exclude-area (P04)
 task_ids: []
@@ -94,3 +94,95 @@ This packet was generated against the context_discipline preamble shared by `spe
 - obey the shared absolute context bands: 120k reading budget with hand-off at 150k (standard); the extended band (240k reading / 300k hard stop) only via swarm's escalation protocol
 
 Aggregate context cost above is the sum of per-step costs in `implementation-plan.md`. If any single step is rated L, the packet must be split before activation (an extended-band run may carry a single L step only when `design.md` justifies why it cannot be split).
+
+## Implementation closure record (2026-12-29)
+
+Implemented on branch `pkt/05-wipe-tower-bed-exclude-area` (from `master` `cbc1d9c90`). Frontmatter `status` set to `implemented`.
+
+### Reconciliation with current master
+
+- **Subpart 05(b) already landed — AC-7 is owned and satisfied by packet 20.** `orca-feature-gaps_20_prime-tower-body-parity` (`status: implemented`) absorbed the wipe-tower `bed_exclude_area` corner check into its widened `printable_area` + `bed_exclude_area` tower-extent validation; `modules/core-modules/wipe-tower/tests/bed_bounds_tdd.rs` already carries the AC-7 rejection, clear-tower, degenerate and rotated-vertex arms. This packet still declares the same `bed_exclude_area` metadata key pattern on `wipe-tower.toml` (it adds `config_block = false` so a non-default exclusion polygon leaves the CONFIG_BLOCK byte-identical per AC-3; registry omission is the union across declarers). No WIT change and no IR schema bump were needed: the `mesh-analysis` world already exposes `object-bounds` and `raycast-z-down` / `raycast-z-down-batch` through `slicer:common/host-services`.
+- **Core-module count re-derived from disk at implementation time: 48 → 49.** `modules/core-modules/print-validator/` is the 49th module; `manifest_ingestion_tdd`'s discovery count and `slicer-integrated-modules`'s full-coverage roster/feature-count pins updated to 49.
+- **`HOST_RUNTIME_KEYS` count unchanged (202).** All new keys ride `ResolvedConfig.extensions`; no new `ResolvedConfig` field or host runtime key.
+- **`ORCA_CONFIG_PADDING` untouched.** No padding row was added or removed; this packet's keys are registry keys from first declaration and no padding twin exists for them.
+- **`DEVIATION_LOG.md` next free ID / no row.** Per `requirements.md` § Parity Evidence Standard this packet files no deviation row; the two port-level design divergences remain recorded in `design.md` § Divergences (DIV-1 sampled probe, DIV-2 tower check, DIV-3 host-injected travel-point keys, DIV-4 painted-multi-tool gate).
+- **Byte-identical AC-3 / AC-11 output reconciliation (`config_block = false`).** The new registry-declared keys would otherwise be emitted into the resolved CONFIG_BLOCK whenever configured, breaking AC-3's byte-identical clear-object slice and AC-11's single-tool absence. `bed_exclude_area` (declared on `print-validator`, `wipe-tower`, `machine-gcode-emit`) and `start_end_points` (declared on `machine-gcode-emit`) carry `config_block = false`; the six host-injected `travel_point_*` keys keep default emission so multi-tool G-code carries exactly the six DIV-3 lines. This is consistent with the existing fast-purge `config_block = false` precedent (`prime_volume_mode`, `filament_flush_temp_fast`).
+- **Host contract-test reconciliation.** `crates/slicer-scheduler/tests/contract/core_module_ir_access_contract_tdd.rs` now accepts `writes = []` at `PrePass::MeshAnalysis` (the host built-in `host:mesh_analysis` owns the `SurfaceClassificationIR` write; `print-validator` is an observation-only guest validator), matching AC-1's `reads = ["MeshIR"], writes = []`.
+- **SDK test-double support.** `crates/slicer-sdk/src/test_support/mock_host.rs` `MockHost` now auto-counts its `MeshSource` calls (`raycast_z_down`, `surface_normal_at`, `object_bounds`) through shared `MockHostCounts` returned by `MockHost::install`, so AC-4's zero-raycast assertion counts the live SDK mock path instead of a manual `record_call`.
+
+### Files changed
+
+- New `modules/core-modules/print-validator/`: `Cargo.toml`, `print-validator.toml` (AC-1 manifest: stage `PrePass::MeshAnalysis`, `reads = ["MeshIR"]`, `writes = []`, `holds = []`, exactly `bed_exclude_area` + `printable_area`), `wit-guest/{Cargo.toml,src/lib.rs,Cargo.lock}`, `src/lib.rs` (`PrintValidator` `PrepassModule::run_mesh_analysis`: polygon parse with Orca point-string support, object-bounds cheap reject, 1.0 mm grid inside-polygon probe, single `raycast_z_down_batch` with single-point fallback, fatal `ModuleError` naming object id + `bed_exclude_area` + colliding point), `tests/bed_exclusion_tdd.rs` (AC-2, AC-4, AC-5, AC-6, AC-N3 incl. falsifiable manifest guard mutations).
+- Registration: root `Cargo.toml` workspace member; `crates/slicer-integrated-modules/{Cargo.toml,src/lib.rs}` (optional dep, `print-validator` feature, integrated-all, manifest const, registry row, full-coverage cfg lists, count 49); `crates/pnp-cli/Cargo.toml` `integrated-print-validator`; `crates/slicer-runtime/Cargo.toml` integrated tier feature list; `crates/slicer-scheduler/tests/integration/manifest_ingestion_tdd.rs` count 49.
+- `modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml`: eight new `[config.schema]` keys `start_end_points`, `bed_exclude_area`, `travel_point_{1,2,3}_{x,y}` (float-list / float, no defaults, canonical displays/groups; `config_block = false` on the two input keys; manifest-only, no module code change).
+- `crates/slicer-runtime/src/travel_path.rs` (new): verbatim canonical `get_path_of_change_filament` port — `compute_travel_path` (safe default `(54,0),(54,0),(54,245)`, absent `start_end_points` → default `(30,-3),(54,245)`, cutter Y from `bed_exclude_area[2].y + 2`, ±2 mm intervals with touching-merge, `[0,255]` free gaps, four-branch `new_path`, left/right point construction), `object_world_xy_bounds` (transform-aware with zero-matrix-is-identity), 11 unit tests (AC-10, AC-N4).
+- `crates/slicer-runtime/src/run.rs` + `src/lib.rs`: multi-tool-gated host computation + six `travel_point_*` injections into `config_source` after the `slice_has_paint` / MMU auto-enable block; `read_optional_float_list` treats malformed values as safe default.
+- `crates/slicer-runtime/tests/integration/bed_exclusion_abort_tdd.rs` + `travel_path_injection_tdd.rs` (new, registered in `integration/main.rs`): AC-2 abort, AC-3 byte-identical clear slice, AC-N2 inert; AC-9 placeholder substitution, AC-11 single-tool absence and multi-tool six lines.
+- `crates/slicer-runtime/tests/contract/config_view_binding_tdd.rs`: AC-N1 leak guard for `bed_exclude_area`, `start_end_points` and six `travel_point_*` keys.
+- `crates/slicer-sdk/src/test_support/mock_host.rs`: auto call counting / `MockHostCounts`.
+- `docs/04_host_scheduler.md`: `PrePass::MeshAnalysis` now hosts guest validators beside `host:mesh_analysis`; a fatal module error aborts the slice as `PrepassExecutionError::FatalModule` / `PipelineError::Prepass`.
+- `docs/15_config_keys_reference.md`: regenerated via `cargo xtask gen-config-docs` (744 module keys, 220 host keys, 35 Orca deviations) — `bed_exclude_area` under `machine-gcode-emit`, `print-validator`, `wipe-tower`; `printable_area` under `print-validator`; `start_end_points` and six `travel_point_*` under `machine-gcode-emit`; no new Orca-deviation row.
+- Guest lockfiles refreshed by `cargo xtask build-guests --sync-locks`; `print-validator` guest WASM built via `cargo xtask build-guests`.
+
+### Verification results (closing tree)
+
+- `cargo xtask build-guests --sync-locks && cargo xtask build-guests && cargo xtask build-guests --check` — exit 0 (`print-validator-guest` built; final `--check` exit 0).
+- `cargo xtask gen-config-docs` / `--check` — exit 0 (744 module keys, 220 host keys, 35 Orca deviations); AC-8 grep for `bed_exclude_area`, `start_end_points`, `travel_point_1_x` exit 0; `rg -q 'print-validator' docs/04_host_scheduler.md` exit 0.
+- `cargo check --workspace --all-targets` — exit 0.
+- `cargo check --target wasm32-unknown-unknown -p pnp-wasm` — exit 0.
+- `cargo clippy --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo xtask check-literals` — exit 0 (`0 violation(s) in 0 file(s)`).
+- `cargo xtask check-test-quality` — exit 0 (`0 finding(s) in 0 file(s)`).
+- `cargo xtask check-fmt` — exit 0.
+- `cargo test -p print-validator --test bed_exclusion_tdd` — 10 passed, 0 failed.
+- `cargo test -p slicer-scheduler --test scheduler_integration manifest_ingestion_tdd` — 22 passed, 0 failed (core-module count 49).
+- `cargo test -p slicer-scheduler --test scheduler_contract core_module_ir_access_contract_tdd` — 11 passed, 0 failed.
+- `cargo test -p slicer-runtime --test integration -- bed_exclusion_abort_tdd` — 3 passed, 0 failed.
+- `cargo test -p slicer-runtime --test integration -- travel_path_injection_tdd` — 3 passed, 0 failed.
+- `cargo test -p slicer-runtime --lib travel_path` — 11 passed, 0 failed.
+- `cargo test -p slicer-runtime --test contract -- config_view_binding_tdd` — 23 passed, 0 failed.
+- `cargo test -p wipe-tower --test bed_bounds_tdd` — 15 passed, 0 failed (AC-7 existing arms); full `cargo test -p wipe-tower` — 8 binaries, 0 failed.
+- `cargo test -p machine-gcode-emit` — 16 binaries, 0 failed (incl. new travel-path manifest/placeholder guard).
+- `cargo test -p slicer-config --test registry_assembly_tdd` (34 passed), `--test scope_eligibility_tdd` (10 passed), `--test registry_census_tdd` (16 passed) — 0 failed.
+- `cargo test -p slicer-ir` — all binaries 0 failed.
+- `cargo test -p slicer-sdk` — all binaries 0 failed.
+- `cargo test -p slicer-runtime --test contract -- guest_fixture_freshness_tdd` — 3 passed, 0 failed.
+- The full `slicer-runtime` integration binary reports 400 passed / 19 failed and the full contract binary 333 passed / 8 failed on unrelated pre-existing master drift (e.g. `pressure-equalizer` missing `slicer-schema`, `fill_multiline`/`top_surface_density`/`top_surface_fill_order` residuals in other packets, `gcode_header_thumbnail` Orca-key-gate count, unrelated wall-closure/region-partition/family tests); every packet-specific and affected test above passed and the guest-freshness contract test is green.
+
+### Rule 8 live differential
+
+Oracle binary: `C:\Program Files\OrcaSlicer\orca-slicer.exe`, G-code header `; generated by OrcaSlicer 2.5.1 on 2026-12-29`. Presets: `target/orca-vendor` (`Bambu Lab X1 Carbon 0.4 nozzle.json`, `0.20mm Standard @BBL X1C.json`, `Bambu PLA Basic @BBL X1C.json`). Script and raw output: `target/rule8/pkt05/run05.py`, `results.json`, `out/` (not committed). Models (`target/rule8/pkt05/models/`): `box5_15.3mf` (10x10x2 mm cube spanning x/y 5..15, inside the exclusion polygon), `box50_60.3mf` (x/y 50..60, clear), `painted_two_tool_abs.3mf` (two 10x10x2 mm cubes at x 115..125, y 105..115 and y 85..95, `paint_color` states 4 and 8 = tool indices 0 and 1). Shared calibrated geometry: layer height 0.2, line width 0.4, 2 walls, 2 top/bottom shells with zero thickness override, 20 % sparse infill, no brim/support/prime tower; Orca overrides via CLI, port via JSON config. Travel template: `TRAVEL [travel_point_1_x] [travel_point_1_y] [travel_point_2_x] [travel_point_2_y] [travel_point_3_x] [travel_point_3_y]`.
+
+| Case | Model / keys | OrcaSlicer 2.5.1 measured | Port measured | Verdict |
+|---|---|---|---|---|
+| `validate_reject_float` | `box5_15.3mf`, `bed_exclude_area` 4-point rectangle `[0,0,20,0,20,20,0,20]` | rc `4294967232`; stderr `Object_1 is too close to exclusion area. There may be collisions when printing.`; no G-code | rc `1`; stderr `fatal prepass module failure in PrePass::MeshAnalysis for com.core.print-validator (code=1, fatal=true): object '<uuid>' occupies bed_exclude_area: sample point (5.000, 5.000) hit at z=2.000`; no G-code | Match: both abort before slicing; both name exclusion area + object and refuse output |
+| `validate_reject_point_string` | `box5_15.3mf`, Orca CLI point string `0x0,20x0,20x20,0x20`; port `["0x0","20x0","20x20","0x20"]` | rc `4294967232`; same exclusion message; no G-code | rc `1`; same fatal message naming object, `bed_exclude_area`, `(5.000, 5.000)`; no G-code | Match: AC-5 Orca point-string form expands to same polygon and rejects |
+| `validate_clear` | `box50_60.3mf`, same 4-point exclusion | rc `0`; G-code emitted | rc `0`; G-code emitted; config block contains no `bed_exclude_area` line | Match: clear object passes; key omitted from CONFIG_BLOCK (AC-3) |
+| `validate_degenerate` | `box5_15.3mf`, exclusion single point `0x0` (canonical default) | rc `0`; G-code emitted | rc `0`; G-code emitted | Match: degenerate exclusion excludes nothing |
+| `validate_absent` | `box5_15.3mf`, port key absent; Orca explicit degenerate `0x0` (X1C preset otherwise carries a 4-point cutter default) | rc `0`; G-code emitted | rc `0`; G-code emitted | Match on absent-env semantics (Orca preset carries a non-empty default, so absent is compared against `0x0`) |
+| `travel_default` | `painted_two_tool_abs.3mf`, change-filament template, no port path keys | `TRAVEL 54 0 54 0 54 245` | `TRAVEL 54 0 54 0 54 245`; six `travel_point_*` CONFIG_BLOCK lines | Match (AC-11 safe default) |
+| `travel_computed` | `painted_two_tool_abs.3mf`, `start_end_points = (30,-3),(118,245)`, exclusion 4-point rectangle | `TRAVEL 113 0 113 0 113 245` | `TRAVEL 113 0 113 0 113 245`; six `travel_point_*` lines `113/0/113/0/113/245` | Match (AC-10 blocking interval `[113,127]` drives `new_path=113`; AC-9 placeholders resolve) |
+| `travel_malformed_start` | `painted_two_tool_abs.3mf`, malformed 1-point `start_end_points` `30x-3`, exclusion 4-point rectangle | `TRAVEL 54 0 54 0 54 245` | `TRAVEL 54 0 54 0 54 245` | Match (AC-N4 safe default) |
+
+Agreements: rejection-vs-accept decision matches on every case; float and Orca point-string forms agree; three travel-path inputs (unconfigured, computed blocking, malformed start) match Orca's emitted travel coordinates exactly. Disagreement recorded: Orca's X1C preset supplies a non-empty `bed_exclude_area` default, so an absent key is only comparable by passing `--bed-exclude-area 0x0`; the port's absent key is inert (AC-N2). Also a model-placement observation outside this packet: `cube_4color.3mf` (25 mm cube with a nested `Metadata/model_settings.config` assemble transform) is printed by Orca 2.5.1 ~27 mm right/down of the port's coordinates, so Rule 8 used absolute-coordinate `painted_two_tool_abs.3mf` to compare the travel path without that pre-existing 3MF placement divergence.
+
+### Mandatory Visual Debugger v2 self-QA
+
+Review artifacts (not committed; for human visual check):
+
+- `D:\slicerProject\review_artifacts\gcode\pkt05-pnp-clear-excl.gcode` — port slice of `box50_60.3mf` with the 4-point `bed_exclude_area` (AC-3 clear case)
+- `D:\slicerProject\review_artifacts\gcode\pkt05-pnp-no-excl.gcode` — same model/key absent (AC-N2 inert baseline)
+- `D:\slicerProject\review_artifacts\gcode\pkt05-orca-clear-excl.gcode` (raw) and `pkt05-orca-clear-excl-v2.gcode` (marker-translation-only copy: `; CHANGE_LAYER` -> `;LAYER_CHANGE`, `; Z_HEIGHT:` -> `;Z:`, `; FEATURE:` -> `;TYPE:`, and `; layer num/total_layer_count:` made an inert comment so the v2 parser does not double-open a layer; no motion/coordinate line altered)
+- `D:\slicerProject\review_artifacts\gcode\pkt05-pnp-travel-computed.gcode` — port multi-tool slice of `painted_two_tool_abs.3mf` with `start_end_points (30,-3),(118,245)` + 4-point exclusion
+- `D:\slicerProject\review_artifacts\gcode\pkt05-orca-travel-computed.gcode` (raw) and `pkt05-orca-travel-computed-v2.gcode` (same marker-only translation)
+
+Commands run (actual CLI flag spelling `--out` / `--views`):
+
+`pnp_cli.exe visual-debug compare --pnp D:/slicerProject/review_artifacts/gcode/pkt05-pnp-clear-excl.gcode --ref D:/slicerProject/review_artifacts/gcode/pkt05-orca-clear-excl-v2.gcode --out D:/slicerProject/review_artifacts/visual_debug_v2_pkt05 --layers 0 --views shaded_beads,isometric_3d`
+
+`pnp_cli.exe visual-debug compare --pnp D:/slicerProject/review_artifacts/gcode/pkt05-pnp-travel-computed.gcode --ref D:/slicerProject/review_artifacts/gcode/pkt05-orca-travel-computed-v2.gcode --out D:/slicerProject/review_artifacts/visual_debug_v2_pkt05_travel --layers 0 --views shaded_beads,isometric_3d`
+
+Results inspected directly (`compare_summary.md` and PNGs read with the image tool):
+
+- `visual_debug_v2_pkt05` (clear-excl): layer 0 shaded_beads IoU **93.41 %**, PnP-only 6.49 %, Orca-only 0.10 %; isometric_3d IoU **93.28 %**, PnP-only 6.67 %, Orca-only 0.05 %; delta-Z 0.000 mm; raw XY shift `dx=+0.0000, dy=+2.0000` mm (Orca's output translation); warning flags **0**. The 3-panel images show the same square part with two wall rings and diagonal bottom-surface fill; the coverage diff is essentially all green with only thin PnP-only infill/wall edge lines (pre-existing extrusion-width difference; outer wall move count 40 vs 40). No packet-05 geometry defect; no fix required.
+- `visual_debug_v2_pkt05_travel` (multi-tool computed travel): layer 0 shaded_beads IoU **92.66 %**, PnP-only 7.26 %, Orca-only 0.08 %; isometric_3d IoU **93.31 %**, PnP-only 6.64 %, Orca-only 0.04 %; delta-Z 0.000 mm; same +2.000 mm Orca Y translation. Both panels show the two 10x10 mm parts at identical placements and wall/fill geometry; coverage diff is green with thin edge lines. Whole-file role warnings (6) are pre-existing multi-layer pattern differences (PnP classifies internal bridge/solid layers where Orca uses internal bridge, and sparse infill move counts); layer-0 geometry and all travel-template lines (`TRAVEL 113 0 113 0 113 245`) match. No packet-05 geometry defect; no fix required.

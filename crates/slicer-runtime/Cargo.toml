@@ -81,6 +81,7 @@ slicer-integrated-modules = { path = "../slicer-integrated-modules", features = 
     "slice-compensation",
     "polyhole",
     "interlocking-beams",
+    "print-validator",
 ] }
 slicer-gcode = { path = "../slicer-gcode" }
 # Model validators reached from the slice path (build-volume height gate in

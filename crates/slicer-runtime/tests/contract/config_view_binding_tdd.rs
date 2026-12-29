@@ -823,3 +823,87 @@ fn packet67_mmu_hardware_keys_do_not_leak_to_undeclaring_modules() {
         ]))
     );
 }
+
+/// Packet 05 AC-N1: a module declaring none of `bed_exclude_area`,
+/// `start_end_points` or the six host-injected `travel_point_*` keys sees
+/// `None` for all eight through `bind_module_config_view`, while a declaring
+/// module sees its values. Declaring `bed_exclude_area` on print-validator,
+/// wipe-tower and machine-gcode-emit leaks it to no fourth module.
+#[test]
+fn print_validator_and_travel_path_keys_do_not_leak_to_undeclaring_modules() {
+    let keys: [(&str, ConfigValue); 8] = [
+        (
+            "bed_exclude_area",
+            ConfigValue::List(vec![
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(20.0),
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(20.0),
+                ConfigValue::Float(20.0),
+                ConfigValue::Float(0.0),
+                ConfigValue::Float(20.0),
+            ]),
+        ),
+        (
+            "start_end_points",
+            ConfigValue::List(vec![
+                ConfigValue::Float(30.0),
+                ConfigValue::Float(-3.0),
+                ConfigValue::Float(54.0),
+                ConfigValue::Float(245.0),
+            ]),
+        ),
+        ("travel_point_1_x", ConfigValue::Float(48.0)),
+        ("travel_point_1_y", ConfigValue::Float(0.0)),
+        ("travel_point_2_x", ConfigValue::Float(48.0)),
+        ("travel_point_2_y", ConfigValue::Float(0.0)),
+        ("travel_point_3_x", ConfigValue::Float(48.0)),
+        ("travel_point_3_y", ConfigValue::Float(245.0)),
+    ];
+    let mut source = HashMap::new();
+    for (key, value) in &keys {
+        source.insert((*key).to_string(), value.clone());
+    }
+    let resolved = resolved_from(source);
+
+    let undeclaring = module_with_config_keys("com.example.unrelated", &["density"]);
+    let view = bind_module_config_view(&undeclaring, &resolved);
+    for (key, _) in &keys {
+        assert!(
+            !view.contains_key(key),
+            "undeclaring module must not receive key {key}"
+        );
+        assert!(
+            view.get(key).is_none() && view.get_float(key).is_none(),
+            "typed reads for {key} must be None on an undeclaring module"
+        );
+    }
+
+    // Positive control: declaring the keys exposes their source values.
+    let declaring = module_with_config_keys(
+        "com.example.validator",
+        &[
+            "bed_exclude_area",
+            "start_end_points",
+            "travel_point_1_x",
+            "travel_point_3_y",
+        ],
+    );
+    let declared_view = bind_module_config_view(&declaring, &resolved);
+    assert_eq!(
+        declared_view.get("bed_exclude_area"),
+        Some(&ConfigValue::List(vec![
+            ConfigValue::Float(0.0),
+            ConfigValue::Float(0.0),
+            ConfigValue::Float(20.0),
+            ConfigValue::Float(0.0),
+            ConfigValue::Float(20.0),
+            ConfigValue::Float(20.0),
+            ConfigValue::Float(0.0),
+            ConfigValue::Float(20.0),
+        ]))
+    );
+    assert_eq!(declared_view.get_float("travel_point_1_x"), Some(48.0));
+    assert_eq!(declared_view.get_float("travel_point_3_y"), Some(245.0));
+}

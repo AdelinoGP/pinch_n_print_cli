@@ -2436,3 +2436,106 @@ fn cut_and_ec_distance_placeholders() {
         "scoped tool 1 singular/plural must render from for_tool views; got {scoped_rendered:?}"
     );
 }
+
+/// Packet 05 AC-9: the manifest declares `start_end_points`,
+/// `bed_exclude_area` and the six host-injected `travel_point_*` keys with
+/// no module default, and a multi-tool template referencing all six resolves
+/// to numeric values with no unresolved-key warning naming any of them.
+#[test]
+fn manifest_declares_travel_path_keys_and_placeholders_resolve() {
+    let manifest: toml::Value = toml::from_str(include_str!("../machine-gcode-emit.toml"))
+        .expect("machine-gcode-emit.toml must parse");
+    let schema = manifest["config"]["schema"]
+        .as_table()
+        .expect("config.schema table");
+
+    for (key, expected_type, expected_group) in [
+        ("start_end_points", "float-list", "Machine G-code"),
+        ("bed_exclude_area", "float-list", "Printer"),
+        ("travel_point_1_x", "float", "Machine G-code"),
+        ("travel_point_1_y", "float", "Machine G-code"),
+        ("travel_point_2_x", "float", "Machine G-code"),
+        ("travel_point_2_y", "float", "Machine G-code"),
+        ("travel_point_3_x", "float", "Machine G-code"),
+        ("travel_point_3_y", "float", "Machine G-code"),
+    ] {
+        let entry = schema
+            .get(key)
+            .unwrap_or_else(|| panic!("manifest must declare {key}"));
+        assert_eq!(entry["type"].as_str(), Some(expected_type), "{key} type");
+        assert!(
+            entry.get("default").is_none(),
+            "{key} must carry no module default, got {:?}",
+            entry.get("default")
+        );
+        assert_eq!(entry["group"].as_str(), Some(expected_group), "{key} group");
+    }
+    assert_eq!(
+        schema["bed_exclude_area"]["display"].as_str(),
+        Some("Excluded bed area")
+    );
+    assert_eq!(schema["bed_exclude_area"]["advanced"].as_bool(), Some(true));
+    assert_eq!(
+        schema["start_end_points"]["display"].as_str(),
+        Some("Start End Points")
+    );
+    for index in 1..=3 {
+        for (axis, axis_label) in [("x", "X"), ("y", "Y")] {
+            let key = format!("travel_point_{index}_{axis}");
+            let expected = format!("Travel Point {index} {axis_label} (host-injected)");
+            let entry = schema
+                .get(&key)
+                .unwrap_or_else(|| panic!("manifest must declare {key}"));
+            assert_eq!(
+                entry["display"].as_str(),
+                Some(expected.as_str()),
+                "{key} display"
+            );
+        }
+    }
+
+    let template = "TRAVEL [travel_point_1_x] [travel_point_1_y] [travel_point_2_x] [travel_point_2_y] [travel_point_3_x] [travel_point_3_y]";
+    let pairs = [
+        (
+            "change_filament_gcode",
+            ConfigValue::String(template.to_string()),
+        ),
+        ("travel_point_1_x", ConfigValue::Float(48.0)),
+        ("travel_point_1_y", ConfigValue::Float(0.0)),
+        ("travel_point_2_x", ConfigValue::Float(48.0)),
+        ("travel_point_2_y", ConfigValue::Float(0.0)),
+        ("travel_point_3_x", ConfigValue::Float(48.0)),
+        ("travel_point_3_y", ConfigValue::Float(245.0)),
+    ];
+    install_log_capture();
+    let rendered = raw_texts(&run(
+        &pairs,
+        &[GCodeCommand::ToolChange {
+            after_entity_index: 0,
+            from: 0,
+            to: 1,
+        }],
+    ));
+    let logs = take_log_messages();
+    assert!(
+        rendered
+            .iter()
+            .any(|text| text == "TRAVEL 48 0 48 0 48 245"),
+        "all six travel_point placeholders must resolve to numeric values; got {rendered:?}"
+    );
+    for (_, message) in &logs {
+        for key in [
+            "travel_point_1_x",
+            "travel_point_1_y",
+            "travel_point_2_x",
+            "travel_point_2_y",
+            "travel_point_3_x",
+            "travel_point_3_y",
+        ] {
+            assert!(
+                !message.contains(key),
+                "no unresolved-key warning may name {key}; got: {message}"
+            );
+        }
+    }
+}

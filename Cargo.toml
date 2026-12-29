@@ -68,6 +68,7 @@ members = [
     "modules/core-modules/slice-compensation",
     "modules/core-modules/interlocking-beams",
     "modules/core-modules/polyhole",
+    "modules/core-modules/print-validator",
     "crates/slicer-wasm-host/test-guests/sdk-finalization-guest",
     "crates/slicer-wasm-host/test-guests/sdk-layer-pathopt-guest",
     "crates/slicer-wasm-host/test-guests/sdk-infill-postprocess-view-guest",

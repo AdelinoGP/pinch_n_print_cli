@@ -311,6 +311,7 @@ is the authoritative catalog of their defaults and ranges.
 | `activate_air_filtration_on_completion` | bool | `true` | — | — | `machine-gcode-emit` |
 | `activate_chamber_temp_control` | bool | `false` | — | — | `machine-gcode-emit` |
 | `auxiliary_fan` | bool | `false` | — | — | `machine-gcode-emit` |
+| `bed_exclude_area` | float-list | `—` | — | — | `machine-gcode-emit` |
 | `bed_temperature_formula` | enum | `—` | — (values: by_first_filament|by_highest_temp) | — | `machine-gcode-emit` |
 | `bed_temperature_initial_layer_single` | int | `60` | [0.0, 120.0] | — | `machine-gcode-emit` |
 | `before_layer_change_gcode` | string | `""` | — | — | `machine-gcode-emit` |
@@ -377,6 +378,7 @@ is the authoritative catalog of their defaults and ranges.
 | `retraction_distances_when_ec` | float | `—` | — | — | `machine-gcode-emit` |
 | `single_extruder_multi_material` | bool | `true` | — | — | `machine-gcode-emit` |
 | `spiral_mode` | bool | `—` | — | — | `machine-gcode-emit` |
+| `start_end_points` | float-list | `—` | — | — | `machine-gcode-emit` |
 | `supertack_plate_temp` | int | `—` | [0.0, 120.0] | — | `machine-gcode-emit` |
 | `supertack_plate_temp_initial_layer` | int | `—` | [0.0, 120.0] | — | `machine-gcode-emit` |
 | `support_air_filtration` | bool | `true` | — | — | `machine-gcode-emit` |
@@ -387,6 +389,12 @@ is the authoritative catalog of their defaults and ranges.
 | `textured_plate_temp_initial_layer` | int | `—` | [0.0, 300.0] | — | `machine-gcode-emit` |
 | `time_lapse_gcode` | string | `""` | — | — | `machine-gcode-emit` |
 | `timelapse_type` | enum | `"traditional"` | — (values: traditional|smooth) | — | `machine-gcode-emit` |
+| `travel_point_1_x` | float | `—` | — | — | `machine-gcode-emit` |
+| `travel_point_1_y` | float | `—` | — | — | `machine-gcode-emit` |
+| `travel_point_2_x` | float | `—` | — | — | `machine-gcode-emit` |
+| `travel_point_2_y` | float | `—` | — | — | `machine-gcode-emit` |
+| `travel_point_3_x` | float | `—` | — | — | `machine-gcode-emit` |
+| `travel_point_3_y` | float | `—` | — | — | `machine-gcode-emit` |
 | `travel_speed` | float | `—` | — | — | `machine-gcode-emit` |
 | `wait_for_temp_on_wipe_tower` | bool | `false` | — | — | `machine-gcode-emit` |
 | `wipe_tower_x` | float | `10.0` | [0.0, 300.0] | — | `machine-gcode-emit` |
@@ -492,6 +500,8 @@ is the authoritative catalog of their defaults and ranges.
 | `extrusion_rate_smoothing_external_perimeter_only` | bool | `false` | — | — | `pressure-equalizer` |
 | `max_volumetric_extrusion_rate_slope` | float | `0.0` | >= 0.0 | — | `pressure-equalizer` |
 | `max_volumetric_extrusion_rate_slope_segment_length` | float | `3.0` | [0.5, 5.0] | — | `pressure-equalizer` |
+| `bed_exclude_area` | float-list | `—` | — | — | `print-validator` |
+| `printable_area` | float-list | `—` | — | — | `print-validator` |
 | `raft_contact_distance` | float | `0.1` | >= 0.0 | — | `raft-default` |
 | `raft_expansion` | float | `1.5` | >= 0.0 | — | `raft-default` |
 | `raft_first_layer_expansion` | float | `2.0` | >= 0.0 | — | `raft-default` |

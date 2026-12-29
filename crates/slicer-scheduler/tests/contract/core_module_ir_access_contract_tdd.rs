@@ -40,7 +40,11 @@ fn required_contract_for_stage(
     stage: &str,
 ) -> Option<(&'static [&'static str], &'static [&'static str])> {
     match stage {
-        "PrePass::MeshAnalysis" => Some((&["MeshIR"], &["SurfaceClassificationIR"])),
+        // The host built-in `host:mesh_analysis` owns the
+        // SurfaceClassificationIR write at this stage; a guest validator
+        // (e.g. `com.core.print-validator`, packet 05) is an observation-only
+        // module that may correctly declare `writes = []`.
+        "PrePass::MeshAnalysis" => Some((&["MeshIR"], &[])),
         "PrePass::LayerPlanning" => {
             Some((&["MeshIR", "SurfaceClassificationIR"], &["LayerPlanIR"]))
         }
@@ -141,7 +145,10 @@ fn every_core_module_declares_non_empty_ir_access_per_docs_01() {
                 module.stage()
             ));
         }
-        if module.ir_writes().is_empty() {
+        // `PrePass::MeshAnalysis` is owned by the host built-in
+        // `host:mesh_analysis`; a guest validator there commits nothing and
+        // declares `writes = []` by contract (packet 05 `print-validator`).
+        if module.ir_writes().is_empty() && module.stage() != "PrePass::MeshAnalysis" {
             offenders.push(format!(
                 "{stem} (stage {}): empty ir-access.writes",
                 module.stage()

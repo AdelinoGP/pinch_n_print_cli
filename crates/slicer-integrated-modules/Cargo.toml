@@ -59,6 +59,7 @@ conical-overhang = { path = "../../modules/core-modules/conical-overhang", optio
 slice-compensation = { path = "../../modules/core-modules/slice-compensation", optional = true }
 interlocking-beams = { path = "../../modules/core-modules/interlocking-beams", optional = true }
 polyhole = { path = "../../modules/core-modules/polyhole", optional = true }
+print-validator = { path = "../../modules/core-modules/print-validator", optional = true }
 
 [features] # arachne-perimeters and tree-support-planner are optional pilot integrations
 default = []
@@ -115,6 +116,7 @@ integrated-all = [
     "slice-compensation",
     "polyhole",
     "interlocking-beams",
+    "print-validator",
 ]
 classic-perimeters = ["dep:classic-perimeters"]
 arachne-perimeters = ["dep:arachne-perimeters"]
@@ -164,3 +166,4 @@ conical-overhang = ["dep:conical-overhang"]
 slice-compensation = ["dep:slice-compensation"]
 polyhole = ["dep:polyhole"]
 interlocking-beams = ["dep:interlocking-beams"]
+print-validator = ["dep:print-validator"]
