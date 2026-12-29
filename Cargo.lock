@@ -1599,9 +1599,11 @@ name = "fuzzy-skin"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "slicer-config",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",
+ "toml 0.8.23",
  "wit-bindgen 0.60.0",
 ]
 
@@ -4403,6 +4405,8 @@ dependencies = [
 name = "slicer-ir"
 version = "0.1.0"
 dependencies = [
+ "arachne-perimeters",
+ "classic-perimeters",
  "postcard",
  "proptest",
  "serde",

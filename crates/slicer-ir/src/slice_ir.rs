@@ -564,9 +564,15 @@ pub const CURRENT_REGION_MAP_IR_SCHEMA_VERSION: SemVer = SemVer {
 /// Schema version for `PerimeterIR`. Initial 1.0.0 — bumped to 1.1.0 by
 /// packet 193-overhang-distance-prepass-carrier: added
 /// `Point3WithWidth.overhang_distance_mm` (additive).
+///
+/// Minor bump to 1.2.0 (packet orca-feature-gaps_09) adds the additive
+/// `LoopType::Hole` variant so every `WallLoop` carries contour-vs-hole
+/// identity for canonical `should_fuzzify`. Serde keeps pre-1.2.0 payloads
+/// readable; the variant is additive and does not move the global `SliceIR`
+/// schema version or any module's `[compatibility]` range.
 pub const CURRENT_PERIMETER_IR_SCHEMA_VERSION: SemVer = SemVer {
     major: 1,
-    minor: 1,
+    minor: 2,
     patch: 0,
 };
 
@@ -3368,6 +3374,12 @@ pub enum LoopType {
     NonPlanarShell,
     /// Gap-fill loop (T-062b)
     GapFill,
+    /// Hole loop: a closed wall boundary bounding open space rather than the
+    /// outside of the object. Populated by both perimeter generators from the
+    /// hole ring (classic) or the closed counter-clockwise input winding
+    /// (Arachne) so canonical `should_fuzzify`'s contour/hole distinction is
+    /// carried in the IR instead of re-derived by consumers.
+    Hole,
 }
 
 /// Wall feature flags

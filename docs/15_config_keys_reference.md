@@ -205,7 +205,9 @@ is the authoritative catalog of their defaults and ranges.
 | `fan_speedup_overhangs` | bool | `true` | — | — | `fan-mover` |
 | `fan_speedup_time` | float | `0.0` | — | — | `fan-mover` |
 | `part_cooling_fan_min_pwm` | int | `0` | [0.0, 100.0] | — | `fan-mover` |
-| `apply_to_all` | bool | `false` | — | — | `fuzzy-skin` |
+| `fuzzy_skin` | enum | `"disabled_fuzzy"` | — (values: none|external|hole|all|allwalls|disabled_fuzzy) | — | `fuzzy-skin` |
+| `fuzzy_skin_first_layer` | bool | `false` | — | — | `fuzzy-skin` |
+| `fuzzy_skin_mode` | enum | `"displacement"` | — (values: displacement|extrusion|combined) | — | `fuzzy-skin` |
 | `fuzzy_skin_point_distance` | float | `0.3` | [0.01, 5.0] | — | `fuzzy-skin` |
 | `fuzzy_skin_thickness` | float | `0.2` | [0.0, 2.0] | — | `fuzzy-skin` |
 | `align_infill_direction_to_model` | bool | `—` | — | — | `gyroid-infill` |

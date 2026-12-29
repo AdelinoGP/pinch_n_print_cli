@@ -1,624 +1,636 @@
-//! TDD tests for the fuzzy-skin module (TASK-092).
-//!
-//! Tests verify selective outer-wall perturbation using propagated feature flags
-//! while preserving path/flag cardinality for the `Layer::PerimetersPostProcess` stage.
+//! TDD tests for the fuzzy-skin module: canonical `should_fuzzify` gate,
+//! `fuzzy_skin_first_layer`, and the three `fuzzy_skin_mode` geometries
+//! (packet orca-feature-gaps_09), plus the preserved parallel-array and
+//! determinism invariants.
 
 use slicer_ir::{
-    ConfigView, ExtrusionPath3D, ExtrusionRole, LoopType, Point3WithWidth, WallBoundaryType,
-    WallFeatureFlags, WallLoop, WidthProfile,
+    ConfigView, ExtrusionPath3D, LoopType, Point3WithWidth, WallBoundaryType, WallFeatureFlags,
+    WallLoop, WidthProfile,
 };
 use slicer_sdk::builders::PerimeterOutputBuilder;
 use slicer_sdk::test_prelude::ConfigViewBuilder;
-use slicer_sdk::test_support::fixtures::wall_loop_base;
+use slicer_sdk::test_support::fixtures::{extrusion_path3d_base, wall_loop_base};
 use slicer_sdk::traits::LayerModule;
 use slicer_sdk::views::PerimeterRegionView;
 
 use fuzzy_skin::FuzzySkinModule;
-use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
 
-/// Helper: create default WallFeatureFlags with fuzzy_skin set to the given value.
-fn flags(fuzzy: bool) -> WallFeatureFlags {
-    WallFeatureFlags {
-        fuzzy_skin: fuzzy,
+// ============================================================================
+// Fixture helpers
+// ============================================================================
+
+fn base_config_builder() -> ConfigViewBuilder {
+    ConfigViewBuilder::new()
+        .float("fuzzy_skin_thickness", 0.2)
+        .float("fuzzy_skin_point_distance", 0.3)
+        .string("fuzzy_skin", "disabled_fuzzy")
+        .bool("fuzzy_skin_first_layer", false)
+        .string("fuzzy_skin_mode", "displacement")
+}
+
+fn config_for(fuzzy_skin: &str, first_layer: bool, mode: &str) -> ConfigView {
+    base_config_builder()
+        .string("fuzzy_skin", fuzzy_skin)
+        .bool("fuzzy_skin_first_layer", first_layer)
+        .string("fuzzy_skin_mode", mode)
+        .build()
+}
+
+fn default_config() -> ConfigView {
+    base_config_builder().build()
+}
+
+fn pt(x: f32, y: f32, z: f32, width: f32) -> Point3WithWidth {
+    Point3WithWidth {
+        x,
+        y,
+        z,
+        width,
+        flow_factor: 1.0,
         ..Default::default()
     }
 }
 
-/// Helper: create a simple outer wall loop with 4 points forming a square.
-fn outer_wall(z: f32, fuzzy_flags: &[bool]) -> WallLoop {
-    let points = vec![
-        Point3WithWidth {
-            x: 0.0,
-            y: 0.0,
-            z,
-            width: 0.4,
-            ..Default::default()
-        },
-        Point3WithWidth {
-            x: 10.0,
-            y: 0.0,
-            z,
-            width: 0.4,
-            ..Default::default()
-        },
-        Point3WithWidth {
-            x: 10.0,
-            y: 10.0,
-            z,
-            width: 0.4,
-            ..Default::default()
-        },
-        Point3WithWidth {
-            x: 0.0,
-            y: 10.0,
-            z,
-            width: 0.4,
-            ..Default::default()
-        },
-    ];
-    let feature_flags: Vec<WallFeatureFlags> = fuzzy_flags.iter().map(|f| flags(*f)).collect();
-    let widths = vec![0.4; points.len()];
-    WallLoop {
-        path: ExtrusionPath3D {
-            points,
-            ..extrusion_path3d_base(ExtrusionRole::OuterWall)
-        },
-        width_profile: WidthProfile { widths },
-        feature_flags,
-        ..wall_loop_base(LoopType::Outer, WallBoundaryType::ExteriorSurface)
-    }
+fn square_points(z: f32, width: f32) -> Vec<Point3WithWidth> {
+    vec![
+        pt(0.0, 0.0, z, width),
+        pt(10.0, 0.0, z, width),
+        pt(10.0, 10.0, z, width),
+        pt(0.0, 10.0, z, width),
+        pt(0.0, 0.0, z, width),
+    ]
 }
 
-/// Helper: outer wall loop with per-point widths (packet 05 step 4, MX-006).
-/// Five points forming a closed 10 mm square; `points[i].width = widths[i]`
-/// and `width_profile.widths = widths`, so the two width channels start
-/// parallel by point. Segment 0 runs (0,0) -> (10,0) along +x, so an inserted
-/// sample's along-segment parameter `t` recovers exactly from its x coordinate
-/// (the perpendicular displacement is purely in y on that segment). Flow
-/// factors are fixed per point and segment 0's endpoints differ (1.0 -> 1.5)
-/// so flow-interpolation checks are not vacuous. Feature flags start
-/// all-false; each test sets the `fuzzy_skin` flag it needs.
-fn outer_wall_with_widths(z: f32, widths: [f32; 5]) -> WallLoop {
-    let xs = [0.0f32, 10.0, 10.0, 0.0, 0.0];
-    let ys = [0.0f32, 0.0, 10.0, 10.0, 0.0];
-    let flow_factors = [1.0f32, 1.5, 0.8, 1.2, 1.0];
-    let points: Vec<Point3WithWidth> = (0..5)
-        .map(|i| Point3WithWidth {
-            x: xs[i],
-            y: ys[i],
-            z,
-            width: widths[i],
-            flow_factor: flow_factors[i],
-            ..Default::default()
-        })
-        .collect();
-    WallLoop {
-        path: ExtrusionPath3D {
-            points,
-            ..extrusion_path3d_base(ExtrusionRole::OuterWall)
-        },
-        width_profile: WidthProfile {
-            widths: widths.to_vec(),
-        },
-        feature_flags: vec![flags(false); 5],
-        ..wall_loop_base(LoopType::Outer, WallBoundaryType::ExteriorSurface)
-    }
+/// Two-point straight outer path along +x, used to isolate the mode geometry.
+fn straight_points(z: f32, width: f32) -> Vec<Point3WithWidth> {
+    vec![pt(0.0, 0.0, z, width), pt(10.0, 0.0, z, width)]
 }
 
-/// Helper: create an inner wall loop.
-fn inner_wall(z: f32) -> WallLoop {
-    let points = vec![
-        Point3WithWidth {
-            x: 1.0,
-            y: 1.0,
-            z,
-            width: 0.4,
-            ..Default::default()
-        },
-        Point3WithWidth {
-            x: 9.0,
-            y: 1.0,
-            z,
-            width: 0.4,
-            ..Default::default()
-        },
-        Point3WithWidth {
-            x: 9.0,
-            y: 9.0,
-            z,
-            width: 0.4,
-            ..Default::default()
-        },
-        Point3WithWidth {
-            x: 1.0,
-            y: 9.0,
-            z,
-            width: 0.4,
-            ..Default::default()
-        },
-    ];
-    WallLoop {
-        perimeter_index: 1,
-        path: ExtrusionPath3D {
-            points: points.clone(),
-            ..extrusion_path3d_base(ExtrusionRole::InnerWall)
-        },
-        width_profile: WidthProfile {
-            widths: vec![0.4; points.len()],
-        },
-        feature_flags: vec![flags(false); 4],
-        ..wall_loop_base(LoopType::Inner, WallBoundaryType::ExteriorSurface)
-    }
+/// Wall loop with all per-vertex feature flags false: the canonical gate alone
+/// must select loops for perturbation.
+fn make_wall(loop_type: LoopType, perimeter_index: u32, points: Vec<Point3WithWidth>) -> WallLoop {
+    let widths: Vec<f32> = points.iter().map(|point| point.width).collect();
+    let flags = vec![WallFeatureFlags::default(); points.len()];
+    let mut wall = wall_loop_base(loop_type, WallBoundaryType::ExteriorSurface);
+    wall.perimeter_index = perimeter_index;
+    let role = wall.path.role.clone();
+    wall.path = ExtrusionPath3D {
+        points,
+        ..extrusion_path3d_base(role)
+    };
+    wall.width_profile = WidthProfile { widths };
+    wall.feature_flags = flags;
+    wall
 }
 
-/// Helper: create a PerimeterRegionView with given wall loops.
 fn region_with_walls(walls: Vec<WallLoop>) -> PerimeterRegionView {
-    {
-        let mut tmp = PerimeterRegionView::default();
-        tmp.set_object_id("obj-0".to_string());
-        tmp.set_region_id(0);
-        tmp.set_wall_loops(walls);
-        tmp.set_infill_areas(vec![]);
-        tmp.set_seam_candidates(vec![]);
-        tmp.set_resolved_seam(None);
-        tmp
+    let mut view = PerimeterRegionView::default();
+    view.set_object_id("obj-0".to_string());
+    view.set_region_id(0);
+    view.set_wall_loops(walls);
+    view.set_infill_areas(vec![]);
+    view.set_seam_candidates(vec![]);
+    view.set_resolved_seam(None);
+    view
+}
+
+fn run_once(config: &ConfigView, layer_index: u32, walls: Vec<WallLoop>) -> Vec<WallLoop> {
+    let module = FuzzySkinModule::from_config(config).expect("config must bind");
+    let regions = vec![region_with_walls(walls)];
+    let mut output = PerimeterOutputBuilder::new();
+    module
+        .run_wall_postprocess(layer_index, &regions, &mut output, config)
+        .expect("run_wall_postprocess must succeed");
+    output.wall_loops().to_vec()
+}
+
+/// Canonical gate fixture: outer contour (depth 0), inner contour (depth 1),
+/// hole outer loop (depth 0), and hole inner loop (depth 1).
+fn gate_walls() -> Vec<WallLoop> {
+    vec![
+        make_wall(LoopType::Outer, 0, square_points(0.4, 0.4)),
+        make_wall(LoopType::Inner, 1, square_points(0.4, 0.4)),
+        make_wall(LoopType::Hole, 0, square_points(0.4, 0.4)),
+        make_wall(LoopType::Hole, 1, square_points(0.4, 0.4)),
+    ]
+}
+
+/// Replica of the module's deterministic xorshift32 RNG so width formulas can
+/// be asserted against the exact noise sample for each vertex.
+struct TestRng {
+    state: u32,
+}
+
+impl TestRng {
+    fn new(seed: u32) -> Self {
+        Self {
+            state: if seed == 0 { 1 } else { seed },
+        }
+    }
+
+    fn next_f32(&mut self) -> f32 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 17;
+        self.state ^= self.state << 5;
+        (self.state as f32 / u32::MAX as f32) * 2.0 - 1.0
     }
 }
 
-/// Helper: default config (no overrides).
-fn default_config() -> ConfigView {
-    // Declared keys (fuzzy-skin.toml) seeded at their manifest defaults,
-    // mirroring the production `seed_registry_defaults` step; a bound view
-    // always carries them, so per-test setters remain the only overrides.
-    ConfigViewBuilder::new()
-        .float("fuzzy_skin_thickness", 0.2)
-        .float("fuzzy_skin_point_distance", 0.3)
-        .bool("apply_to_all", false)
-        .build()
+fn seed_for(layer_index: u32, wall_index: u32) -> u32 {
+    layer_index
+        .wrapping_mul(65537)
+        .wrapping_add(wall_index.wrapping_mul(257))
+        .wrapping_add(1)
 }
 
-/// Helper: config with apply-to-all = true.
-fn apply_to_all_config() -> ConfigView {
-    ConfigViewBuilder::new()
-        .float("fuzzy_skin_thickness", 0.2)
-        .float("fuzzy_skin_point_distance", 0.3)
-        .bool("apply_to_all", true)
-        .build()
+fn expected_width(input_width: f32, sample: f32) -> f32 {
+    (input_width + sample + 0.01_f32).max(0.01_f32)
 }
 
 // ============================================================================
-// Test 1: Segments with feature_flags.fuzzy_skin = true are perturbed
+// AC-2: canonical `should_fuzzify` six-value loop-selection gate
 // ============================================================================
 
 #[test]
-fn fuzzy_flagged_segments_are_perturbed() {
-    let module = FuzzySkinModule::from_config(&default_config()).unwrap();
-    let wall = outer_wall(0.3, &[true, true, true, true]);
-    let regions = vec![region_with_walls(vec![wall.clone()])];
-    let mut output = PerimeterOutputBuilder::new();
+fn should_fuzzify_gate_matches_canonical_for_all_six_values() {
+    // Expected perturbed set per fuzzy_skin value over:
+    // [outer contour p0, inner contour p1, hole outer p0, hole inner p1].
+    let cases: [(&str, [bool; 4]); 6] = [
+        ("disabled_fuzzy", [false, false, false, false]),
+        ("none", [false, false, false, false]),
+        ("external", [true, false, false, false]),
+        ("hole", [false, false, true, false]),
+        ("all", [true, false, true, false]),
+        ("allwalls", [true, true, true, true]),
+    ];
 
-    module
-        .run_wall_postprocess(0, &regions, &mut output, &default_config())
-        .unwrap();
-
-    let out_walls = output.wall_loops();
-    assert_eq!(out_walls.len(), 1, "should produce one wall loop");
-    // Output path must differ from input (perturbation applied)
-    assert_ne!(
-        out_walls[0].path.points, wall.path.points,
-        "fuzzy_skin=true segments should be perturbed"
-    );
-}
-
-// ============================================================================
-// Test 2: Segments with feature_flags.fuzzy_skin = false are unchanged
-// ============================================================================
-
-#[test]
-fn non_fuzzy_segments_unchanged() {
-    let module = FuzzySkinModule::from_config(&default_config()).unwrap();
-    let wall = outer_wall(0.3, &[false, false, false, false]);
-    let regions = vec![region_with_walls(vec![wall.clone()])];
-    let mut output = PerimeterOutputBuilder::new();
-
-    module
-        .run_wall_postprocess(0, &regions, &mut output, &default_config())
-        .unwrap();
-
-    let out_walls = output.wall_loops();
-    assert_eq!(out_walls.len(), 1);
-    assert_eq!(
-        out_walls[0].path.points, wall.path.points,
-        "fuzzy_skin=false segments should be unchanged"
-    );
-}
-
-// ============================================================================
-// Test 3: apply-to-all = true perturbs all outer wall segments regardless of flags
-// ============================================================================
-
-#[test]
-fn apply_to_all_perturbs_all_outer() {
-    let config = apply_to_all_config();
-    let module = FuzzySkinModule::from_config(&config).unwrap();
-    // All flags false, but apply-to-all overrides
-    let wall = outer_wall(0.3, &[false, false, false, false]);
-    let regions = vec![region_with_walls(vec![wall.clone()])];
-    let mut output = PerimeterOutputBuilder::new();
-
-    module
-        .run_wall_postprocess(0, &regions, &mut output, &config)
-        .unwrap();
-
-    let out_walls = output.wall_loops();
-    assert_eq!(out_walls.len(), 1);
-    assert_ne!(
-        out_walls[0].path.points, wall.path.points,
-        "apply-to-all should perturb even when flags are false"
-    );
-}
-
-// ============================================================================
-// Test 4: No perturbation on inner walls when apply-to-all is false
-// ============================================================================
-
-#[test]
-fn inner_walls_not_perturbed() {
-    let module = FuzzySkinModule::from_config(&default_config()).unwrap();
-    let inner = inner_wall(0.3);
-    let regions = vec![region_with_walls(vec![inner.clone()])];
-    let mut output = PerimeterOutputBuilder::new();
-
-    module
-        .run_wall_postprocess(0, &regions, &mut output, &default_config())
-        .unwrap();
-
-    let out_walls = output.wall_loops();
-    assert_eq!(out_walls.len(), 1);
-    assert_eq!(
-        out_walls[0].path.points, inner.path.points,
-        "inner walls should never be perturbed"
-    );
-}
-
-// ============================================================================
-// Test 5: Path point count and feature_flags remain parallel after perturbation
-// ============================================================================
-
-#[test]
-fn feature_flags_parallel_with_points() {
-    let module = FuzzySkinModule::from_config(&default_config()).unwrap();
-    let wall = outer_wall(0.3, &[true, true, true, true]);
-    let regions = vec![region_with_walls(vec![wall])];
-    let mut output = PerimeterOutputBuilder::new();
-
-    module
-        .run_wall_postprocess(0, &regions, &mut output, &default_config())
-        .unwrap();
-
-    let out_walls = output.wall_loops();
-    assert_eq!(out_walls.len(), 1);
-    let w = &out_walls[0];
-    assert_eq!(
-        w.feature_flags.len(),
-        w.path.points.len(),
-        "feature_flags.len() must equal path.points.len() after perturbation"
-    );
-    // Width profile must also be parallel
-    assert_eq!(
-        w.width_profile.widths.len(),
-        w.path.points.len(),
-        "width_profile.widths.len() must equal path.points.len() after perturbation"
-    );
-}
-
-// ============================================================================
-// Test 6: Property test — all output points have finite coordinates
-// ============================================================================
-
-#[test]
-fn all_output_points_finite() {
-    let module = FuzzySkinModule::from_config(&default_config()).unwrap();
-    let wall = outer_wall(0.3, &[true, true, true, true]);
-    let regions = vec![region_with_walls(vec![wall])];
-    let mut output = PerimeterOutputBuilder::new();
-
-    module
-        .run_wall_postprocess(0, &regions, &mut output, &default_config())
-        .unwrap();
-
-    for w in output.wall_loops() {
-        for pt in &w.path.points {
-            assert!(pt.x.is_finite(), "x must be finite, got {}", pt.x);
-            assert!(pt.y.is_finite(), "y must be finite, got {}", pt.y);
-            assert!(pt.z.is_finite(), "z must be finite, got {}", pt.z);
-            assert!(pt.width.is_finite(), "width must be finite");
-            assert!(pt.flow_factor.is_finite(), "flow_factor must be finite");
+    for (fuzzy_skin, expected) in cases {
+        let config = config_for(fuzzy_skin, false, "displacement");
+        let input = gate_walls();
+        let output = run_once(&config, 1, input.clone());
+        assert_eq!(
+            output.len(),
+            input.len(),
+            "{fuzzy_skin}: loop count must be preserved"
+        );
+        for (index, (input_wall, output_wall)) in input.iter().zip(output.iter()).enumerate() {
+            if expected[index] {
+                assert_ne!(
+                    output_wall, input_wall,
+                    "{fuzzy_skin}: loop {index} must be perturbed by canonical should_fuzzify"
+                );
+                assert!(
+                    output_wall.path.points.len() > input_wall.path.points.len(),
+                    "{fuzzy_skin}: loop {index} displacement must insert samples"
+                );
+            } else {
+                assert_eq!(
+                    output_wall, input_wall,
+                    "{fuzzy_skin}: non-selected loop {index} must be byte-identical to input"
+                );
+            }
         }
     }
 }
 
 // ============================================================================
-// Test 7: from_config with default config succeeds
+// AC-3: `fuzzy_skin_first_layer` gate
 // ============================================================================
 
 #[test]
-fn from_config_defaults() {
-    let module = FuzzySkinModule::from_config(&default_config());
-    assert!(module.is_ok());
+fn first_layer_gate_suppresses_layer_zero_and_override_perturbs_outer() {
+    let walls = gate_walls();
+
+    // Default fuzzy_skin_first_layer = false: every loop at layer 0 passes
+    // through byte-identical while the outer loop at layer 1 is perturbed.
+    let default_first_layer = config_for("external", false, "displacement");
+    let layer0 = run_once(&default_first_layer, 0, walls.clone());
+    for (index, (input_wall, output_wall)) in walls.iter().zip(layer0.iter()).enumerate() {
+        assert_eq!(
+            output_wall, input_wall,
+            "layer 0 loop {index} must pass through byte-identical when \
+             fuzzy_skin_first_layer is false"
+        );
+    }
+    let layer1 = run_once(&default_first_layer, 1, walls.clone());
+    assert_ne!(
+        layer1[0], walls[0],
+        "layer 1 outer contour must be perturbed when fuzzy_skin = external"
+    );
+    assert_eq!(
+        layer1[2], walls[2],
+        "layer 1 hole loop must stay byte-identical under fuzzy_skin = external"
+    );
+
+    // With fuzzy_skin_first_layer = true the outer loop at layer 0 perturbs too.
+    let first_layer_on = config_for("external", true, "displacement");
+    let layer0_on = run_once(&first_layer_on, 0, walls.clone());
+    assert_ne!(
+        layer0_on[0], walls[0],
+        "layer 0 outer contour must perturb when fuzzy_skin_first_layer = true"
+    );
+    assert_eq!(
+        layer0_on[2], walls[2],
+        "layer 0 hole loop must stay byte-identical under fuzzy_skin = external"
+    );
+    assert_eq!(
+        layer0_on[1], walls[1],
+        "layer 0 inner contour stays byte-identical under fuzzy_skin = external"
+    );
+}
+
+// ============================================================================
+// AC-4: three `fuzzy_skin_mode` geometries
+// ============================================================================
+
+#[test]
+fn mode_displacement_moves_points_and_keeps_input_widths() {
+    let config = config_for("external", false, "displacement");
+    let input = vec![make_wall(LoopType::Outer, 0, straight_points(0.4, 0.4))];
+    let output = run_once(&config, 1, input.clone());
+    let out_wall = &output[0];
+    let input_points = &input[0].path.points;
+
+    assert!(
+        out_wall.path.points.len() > input_points.len(),
+        "displacement mode must insert resampled subdivision points"
+    );
+    assert_ne!(
+        out_wall.path.points.as_slice(),
+        input_points.as_slice(),
+        "displacement mode must move emitted point coordinates off the input"
+    );
+    let input_width = input_points[0].width;
+    for (index, width) in out_wall.width_profile.widths.iter().enumerate() {
+        assert_eq!(
+            *width, input_width,
+            "displacement mode must keep width_profile[{index}] equal to input width"
+        );
+        assert_eq!(
+            out_wall.path.points[index].width, *width,
+            "point and profile widths must stay parallel at index {index}"
+        );
+    }
 }
 
 #[test]
-fn empty_config_uses_canonical_fuzzy_skin_defaults() {
-    let wall = outer_wall(0.3, &[true, true, true, true]);
-    let regions = vec![region_with_walls(vec![wall])];
-    let default = default_config();
-    let canonical = ConfigViewBuilder::new()
-        .float("fuzzy_skin_thickness", 0.2)
-        .float("fuzzy_skin_point_distance", 0.3)
-        .bool("apply_to_all", false)
-        .build();
+fn mode_extrusion_keeps_point_count_and_coordinates_and_perturbs_widths() {
+    let config = config_for("external", false, "extrusion");
+    let input = vec![make_wall(LoopType::Outer, 0, straight_points(0.4, 0.4))];
+    let output = run_once(&config, 1, input.clone());
+    let out_wall = &output[0];
+    let input_points = &input[0].path.points;
+    let input_width = input_points[0].width;
 
-    let mut default_output = PerimeterOutputBuilder::new();
-    FuzzySkinModule::from_config(&default)
-        .unwrap()
-        .run_wall_postprocess(0, &regions, &mut default_output, &default)
-        .unwrap();
+    assert_eq!(
+        out_wall.path.points.len(),
+        input_points.len(),
+        "AC-N4: extrusion mode must not insert resampled subdivision points"
+    );
+    for (index, (input_point, output_point)) in input_points
+        .iter()
+        .zip(out_wall.path.points.iter())
+        .enumerate()
+    {
+        assert_eq!(
+            (output_point.x, output_point.y, output_point.z),
+            (input_point.x, input_point.y, input_point.z),
+            "extrusion mode must leave point {index} coordinates unchanged"
+        );
+        assert_eq!(
+            output_point.flow_factor, input_point.flow_factor,
+            "extrusion mode must not alter flow_factor at vertex {index}"
+        );
+    }
 
-    let mut canonical_output = PerimeterOutputBuilder::new();
-    FuzzySkinModule::from_config(&canonical)
-        .unwrap()
-        .run_wall_postprocess(0, &regions, &mut canonical_output, &canonical)
-        .unwrap();
+    let mut rng = TestRng::new(seed_for(1, 0));
+    let sample = rng.next_f32() * 0.2_f32;
+    let expected_segment_end = expected_width(input_width, sample);
+    assert!(
+        expected_segment_end != input_width,
+        "fixture noise sample must actually perturb the width"
+    );
+    assert_eq!(
+        out_wall.width_profile.widths[0], input_width,
+        "the path start vertex keeps its input width"
+    );
+    assert_eq!(
+        out_wall.width_profile.widths[1], expected_segment_end,
+        "each perturbed width must equal max(input_width + r + 0.01, 0.01) \
+         for that vertex's noise sample r"
+    );
+    assert!(
+        out_wall
+            .width_profile
+            .widths
+            .iter()
+            .any(|width| *width != input_width),
+        "extrusion mode must perturb at least one width_profile entry"
+    );
+    for (index, width) in out_wall.width_profile.widths.iter().enumerate() {
+        assert_eq!(
+            out_wall.path.points[index].width, *width,
+            "point and profile widths must stay parallel at index {index}"
+        );
+    }
+}
 
-    assert_eq!(default_output.wall_loops(), canonical_output.wall_loops());
+#[test]
+fn mode_extrusion_keeps_closed_loop_point_count() {
+    let config = config_for("external", false, "extrusion");
+    let input = vec![make_wall(LoopType::Outer, 0, square_points(0.4, 0.4))];
+    let output = run_once(&config, 1, input.clone());
+    let out_wall = &output[0];
+
+    assert_eq!(
+        out_wall.path.points.len(),
+        input[0].path.points.len(),
+        "AC-N4: extrusion mode point count equals input point count for the \
+         perturbed loop"
+    );
+    for (input_point, output_point) in input[0].path.points.iter().zip(&out_wall.path.points) {
+        assert_eq!(
+            (output_point.x, output_point.y, output_point.z),
+            (input_point.x, input_point.y, input_point.z),
+            "extrusion mode must keep every emitted coordinate unchanged"
+        );
+    }
+    assert!(
+        out_wall
+            .width_profile
+            .widths
+            .iter()
+            .any(|width| *width != 0.4),
+        "extrusion mode must perturb at least one width on a multi-segment loop"
+    );
+    assert_eq!(
+        out_wall.feature_flags.len(),
+        out_wall.path.points.len(),
+        "feature flags stay parallel with points"
+    );
+}
+
+#[test]
+fn mode_combined_offsets_by_half_width_delta() {
+    let config = config_for("external", false, "combined");
+    let input = vec![make_wall(LoopType::Outer, 0, straight_points(0.4, 0.4))];
+    let output = run_once(&config, 1, input.clone());
+    let out_wall = &output[0];
+    let input_points = &input[0].path.points;
+    let input_width = input_points[0].width;
+
+    assert!(
+        out_wall.path.points.len() > input_points.len(),
+        "combined mode inserts resampled subdivision points"
+    );
+    assert_ne!(
+        out_wall.path.points.as_slice(),
+        input_points.as_slice(),
+        "combined mode must move point coordinates"
+    );
+    assert!(
+        out_wall
+            .width_profile
+            .widths
+            .iter()
+            .any(|width| *width != input_width),
+        "combined mode must also change widths"
+    );
+
+    // Simulate the sampling walk to recover each inserted vertex's noise
+    // sample and assert both canonical formulas exactly.
+    let mut rng = TestRng::new(seed_for(1, 0));
+    let min_dist = 0.3_f32 * 0.75;
+    let range = 0.3_f32 * 0.5;
+    let seg_len = 10.0_f32;
+    let mut dist = min_dist;
+    let mut inserted_index = 1_usize;
+    while dist < seg_len {
+        let sample = rng.next_f32() * 0.2_f32;
+        let rad = expected_width(input_width, sample);
+        let expected_offset = (rad - input_width) / 2.0;
+        let point = out_wall.path.points[inserted_index];
+        let profile_width = out_wall.width_profile.widths[inserted_index];
+        assert_eq!(
+            point.width, rad,
+            "combined inserted vertex {inserted_index} width must equal \
+             max(input_width + r + 0.01, 0.01)"
+        );
+        assert_eq!(
+            profile_width, rad,
+            "combined width_profile[{inserted_index}] must match the point width"
+        );
+        assert!(
+            (point.y - expected_offset).abs() <= 1e-5,
+            "combined perpendicular offset at vertex {inserted_index} must equal \
+             (perturbed_width - input_width) / 2: expected {expected_offset}, got {}",
+            point.y
+        );
+        // The along-segment coordinate stays on the original line.
+        assert!(
+            (point.x - dist).abs() <= 1e-4,
+            "combined vertex {inserted_index} must keep its along-segment position"
+        );
+        inserted_index += 1;
+        dist += min_dist + rng.next_f32().abs() * range;
+    }
+    assert_eq!(
+        inserted_index,
+        out_wall.path.points.len() - 1,
+        "the simulated walk must account for every inserted combined vertex"
+    );
+    assert_eq!(
+        out_wall.path.points.last().copied(),
+        Some(*input_points.last().unwrap()),
+        "the original segment-end vertex passes through unchanged"
+    );
 }
 
 // ============================================================================
-// Test 8: from_config with custom config succeeds
+// Preserved invariants: parallelism, determinism, finiteness, widths, errors
 // ============================================================================
 
 #[test]
-fn from_config_custom_config() {
-    let config = ConfigViewBuilder::new()
-        .float("fuzzy_skin_thickness", 1.0)
-        .float("fuzzy_skin_point_distance", 0.5)
-        .bool("apply_to_all", true)
-        .build();
-    let module = FuzzySkinModule::from_config(&config);
-    assert!(module.is_ok());
+fn feature_flags_and_widths_parallel_with_points() {
+    let config = config_for("external", false, "displacement");
+    let walls = vec![make_wall(LoopType::Outer, 0, square_points(0.4, 0.4))];
+    let output = run_once(&config, 1, walls);
+    let wall = &output[0];
+    assert_eq!(
+        wall.feature_flags.len(),
+        wall.path.points.len(),
+        "feature_flags.len() must equal path.points.len() after perturbation"
+    );
+    assert_eq!(
+        wall.width_profile.widths.len(),
+        wall.path.points.len(),
+        "width_profile.widths.len() must equal path.points.len() after perturbation"
+    );
 }
 
-// ============================================================================
-// Test 9: Empty regions produce no output wall loops
-// ============================================================================
+#[test]
+fn all_output_points_finite() {
+    let config = config_for("allwalls", true, "combined");
+    let walls = gate_walls();
+    let output = run_once(&config, 0, walls);
+    for wall in output {
+        for point in &wall.path.points {
+            assert!(point.x.is_finite(), "x must be finite, got {}", point.x);
+            assert!(point.y.is_finite(), "y must be finite, got {}", point.y);
+            assert!(point.z.is_finite(), "z must be finite, got {}", point.z);
+            assert!(point.width.is_finite(), "width must be finite");
+            assert!(point.flow_factor.is_finite(), "flow_factor must be finite");
+        }
+    }
+}
+
+#[test]
+fn deterministic_output() {
+    let config = config_for("external", false, "combined");
+    let walls = vec![make_wall(LoopType::Outer, 0, square_points(0.4, 0.4))];
+    let first = run_once(&config, 1, walls.clone());
+    let second = run_once(&config, 1, walls);
+    assert_eq!(
+        first, second,
+        "same inputs must produce identical outputs (seeded RNG)"
+    );
+}
 
 #[test]
 fn empty_regions_no_output() {
     let module = FuzzySkinModule::from_config(&default_config()).unwrap();
     let regions: Vec<PerimeterRegionView> = vec![];
     let mut output = PerimeterOutputBuilder::new();
-
     module
         .run_wall_postprocess(0, &regions, &mut output, &default_config())
         .unwrap();
-
     assert!(
         output.wall_loops().is_empty(),
         "empty regions should produce no wall loops"
     );
 }
 
-// ============================================================================
-// Test 10: Deterministic — same inputs produce same outputs (seeded RNG)
-// ============================================================================
-
 #[test]
-fn deterministic_output() {
-    let module = FuzzySkinModule::from_config(&default_config()).unwrap();
-    let wall = outer_wall(0.3, &[true, true, true, true]);
-    let regions = vec![region_with_walls(vec![wall])];
+fn from_config_defaults_and_invalid_enum_values() {
+    FuzzySkinModule::from_config(&default_config()).expect("canonical defaults must bind");
 
-    let mut output1 = PerimeterOutputBuilder::new();
-    module
-        .run_wall_postprocess(0, &regions, &mut output1, &default_config())
-        .unwrap();
+    let invalid_skin = base_config_builder().string("fuzzy_skin", "bogus").build();
+    let error = match FuzzySkinModule::from_config(&invalid_skin) {
+        Ok(_) => panic!("unknown fuzzy_skin value must be rejected"),
+        Err(error) => error,
+    };
+    assert!(
+        error.fatal && error.message.contains("fuzzy_skin") && error.message.contains("bogus"),
+        "unknown fuzzy_skin must fail loudly naming key and value: {error:?}"
+    );
 
-    let mut output2 = PerimeterOutputBuilder::new();
-    module
-        .run_wall_postprocess(0, &regions, &mut output2, &default_config())
-        .unwrap();
-
-    assert_eq!(
-        output1.wall_loops()[0].path.points,
-        output2.wall_loops()[0].path.points,
-        "same inputs must produce identical outputs (seeded RNG)"
+    let invalid_mode = base_config_builder()
+        .string("fuzzy_skin_mode", "bogus")
+        .build();
+    let error = match FuzzySkinModule::from_config(&invalid_mode) {
+        Ok(_) => panic!("unknown fuzzy_skin_mode value must be rejected"),
+        Err(error) => error,
+    };
+    assert!(
+        error.fatal && error.message.contains("fuzzy_skin_mode") && error.message.contains("bogus"),
+        "unknown fuzzy_skin_mode must fail loudly naming key and value: {error:?}"
     );
 }
 
 #[test]
-fn mixed_fuzzy_loops_keep_unflagged_tail_vertices() {
-    let module = FuzzySkinModule::from_config(&default_config()).unwrap();
-    let wall = outer_wall(0.3, &[true, false, false, false]);
-    let regions = vec![region_with_walls(vec![wall.clone()])];
-    let mut output = PerimeterOutputBuilder::new();
-
-    module
-        .run_wall_postprocess(0, &regions, &mut output, &default_config())
-        .unwrap();
-
-    let points = &output.wall_loops()[0].path.points;
-    let last = points.last().expect("mixed fuzzy loop should keep points");
-
-    assert_eq!(
-        *last, wall.path.points[3],
-        "unflagged tail segments should retain the original final vertex"
-    );
-    assert!(
-        points.contains(&wall.path.points[2]),
-        "unflagged vertices must remain present on mixed loops"
-    );
-}
-
-// ============================================================================
-// Packet 05 (module-canonical-parity) step 4: failing-first tests for the
-// inserted fuzzy-skin width (MX-006). The live kernel pushes the segment-START
-// width into the profile channel and an interpolated width into the point
-// channel for inserted samples; step 5 moves both to the segment END.
-// ============================================================================
-
-/// AC-5 (MX-006): every inserted fuzzy-skin sample carries the segment-END
-/// width on both channels. Fixture: widths [0.4, 0.6, 0.4, 0.6, 0.4] with
-/// fuzzy_skin on segment 0 only, so segment 0 runs from width 0.4 to width 0.6
-/// and its inserts must carry 0.6 — the endpoint, not the start.
-#[test]
-fn inserted_sample_carries_segment_end_width_on_both_channels() {
-    let module = FuzzySkinModule::from_config(&default_config()).unwrap();
-    let mut wall = outer_wall_with_widths(0.3, [0.4, 0.6, 0.4, 0.6, 0.4]);
-    wall.feature_flags[0] = flags(true); // fuzzy_skin on segment 0 only
-    let regions = vec![region_with_walls(vec![wall.clone()])];
-    let mut output = PerimeterOutputBuilder::new();
-    module
-        .run_wall_postprocess(0, &regions, &mut output, &default_config())
-        .unwrap();
-
-    let out = &output.wall_loops()[0];
-    let points = &out.path.points;
-    let widths = &out.width_profile.widths;
-    assert_eq!(
-        points.len(),
-        widths.len(),
-        "width channels stay parallel in length"
-    );
-    assert_eq!(
-        out.feature_flags.len(),
-        points.len(),
-        "feature flags stay parallel in length"
-    );
-    // Output layout: [p0, ...segment-0 inserts..., p1, p2, p3, p4]. Segments
-    // 1-3 are unflagged (apply_to_all is false), so they emit no inserts and
-    // their endpoints pass through verbatim as the last four entries.
-    let insert_count = points.len() - 5;
-    assert!(
-        insert_count > 0,
-        "segment 0 (10 mm at the default 0.3 mm point distance) must emit inserted samples"
-    );
-    let inserts = &points[1..1 + insert_count];
-    let insert_widths = &widths[1..1 + insert_count];
-
-    // AC-5: every inserted sample on segment 0 carries the SEGMENT-END width
-    // 0.6 (widths[1]) on BOTH channels — canonical fuzzy_extrusion_line's
-    // Displacement arm emits p1.w — not the segment-start 0.4. Asserted before
-    // the parallelism sweep so the failing-first RED lands on this expectation.
-    for (i, (pt, w)) in inserts.iter().zip(insert_widths.iter()).enumerate() {
-        assert!(
-            pt.width == 0.6 && *w == 0.6,
-            "inserted sample {i} on segment 0 must carry the segment-end width 0.6 on both \\
-             channels, got point {} / profile {w}",
-            pt.width
-        );
-    }
-
-    // Parallel-by-point contract (docs/02_ir_schemas.md): for every emitted
-    // index k across the whole loop, path.points[k].width == width_profile.widths[k].
-    for k in 0..points.len() {
+fn non_positive_or_non_finite_thickness_returns_loops_unchanged() {
+    for (thickness, point_distance) in [(0.0_f64, 0.3), (0.2, 0.0), (f64::NAN, 0.3)] {
+        let config = ConfigViewBuilder::new()
+            .float("fuzzy_skin_thickness", thickness)
+            .float("fuzzy_skin_point_distance", point_distance)
+            .string("fuzzy_skin", "external")
+            .bool("fuzzy_skin_first_layer", true)
+            .string("fuzzy_skin_mode", "displacement")
+            .build();
+        let walls = vec![make_wall(LoopType::Outer, 0, square_points(0.4, 0.4))];
+        let output = run_once(&config, 1, walls.clone());
         assert_eq!(
-            points[k].width, widths[k],
-            "index {k} breaks the parallel-by-point width contract: point {} vs profile {}",
-            points[k].width, widths[k]
+            output, walls,
+            "degenerate thickness={thickness} / point_distance={point_distance} must \
+             return input unchanged"
         );
     }
 }
 
-/// AC-N2 (MX-006 negative): what the step-5 fix must NOT break. The unselected
-/// segments' endpoints pass through bit-exact in point, flag and profile width;
-/// every inserted flag equals the segment-start flag; and inserted flow_factor
-/// is still interpolated along the segment (the fixture's segment-0 endpoint
-/// flow factors differ, 1.0 -> 1.5, so the interpolation check is not vacuous).
 #[test]
-fn unselected_span_stays_bit_exact_and_inserted_flow_still_interpolates() {
-    let module = FuzzySkinModule::from_config(&default_config()).unwrap();
-    let mut wall = outer_wall_with_widths(0.3, [0.4, 0.6, 0.4, 0.6, 0.4]);
-    wall.feature_flags[0] = flags(true); // fuzzy_skin on segment 0 only
-    let regions = vec![region_with_walls(vec![wall.clone()])];
-    let mut output = PerimeterOutputBuilder::new();
-    module
-        .run_wall_postprocess(0, &regions, &mut output, &default_config())
-        .unwrap();
-
-    let out = &output.wall_loops()[0];
-    let points = &out.path.points;
-    let insert_count = points.len() - 5;
+fn inserted_samples_carry_segment_end_width_on_both_channels() {
+    let config = config_for("external", false, "displacement");
+    let widths = [0.4_f32, 0.6, 0.4, 0.6, 0.4];
+    let xs = [0.0_f32, 10.0, 10.0, 0.0, 0.0];
+    let ys = [0.0_f32, 0.0, 10.0, 10.0, 0.0];
+    let flow_factors = [1.0_f32, 1.5, 0.8, 1.2, 1.0];
+    let points: Vec<Point3WithWidth> = (0..5)
+        .map(|i| Point3WithWidth {
+            x: xs[i],
+            y: ys[i],
+            z: 0.4,
+            width: widths[i],
+            flow_factor: flow_factors[i],
+            ..Default::default()
+        })
+        .collect();
+    let wall = make_wall(LoopType::Outer, 0, points);
+    let output = run_once(&config, 1, vec![wall]);
+    let out = &output[0];
     assert!(
-        insert_count > 0,
-        "segment 0 (10 mm at the default 0.3 mm point distance) must emit inserted samples"
+        out.path.points.len() > 5,
+        "displacement mode must insert samples on the 10 mm segment"
     );
-    let inserts = &points[1..1 + insert_count];
-
-    // Unselected spans pass through verbatim: p0 first, then the last four
-    // entries are the endpoint pushes p1..p4 (segments 1-3 emit no inserts).
-    assert_eq!(
-        points[0], wall.path.points[0],
-        "first point must pass through bit-exact"
-    );
-    assert_eq!(
-        out.feature_flags[0], wall.feature_flags[0],
-        "first point's flag must pass through bit-exact"
-    );
-    assert_eq!(
-        out.width_profile.widths[0], wall.width_profile.widths[0],
-        "first point's profile width must pass through bit-exact"
-    );
-    let tail_start = points.len() - 4;
-    for i in 1..5usize {
-        let k = tail_start + (i - 1);
+    for (index, (point, profile_width)) in out
+        .path
+        .points
+        .iter()
+        .zip(out.width_profile.widths.iter())
+        .enumerate()
+    {
         assert_eq!(
-            points[k], wall.path.points[i],
-            "unselected endpoint points[{i}] must pass through bit-exact in point"
-        );
-        assert_eq!(
-            out.feature_flags[k], wall.feature_flags[i],
-            "unselected endpoint {i} must pass through bit-exact in flag"
-        );
-        assert_eq!(
-            out.width_profile.widths[k], wall.width_profile.widths[i],
-            "unselected endpoint {i} must pass through bit-exact in profile width"
+            point.width, *profile_width,
+            "index {index} breaks the parallel-by-point width contract"
         );
     }
+    let first_insert = out.path.points[1];
+    assert_eq!(
+        first_insert.width, 0.6,
+        "first inserted sample on segment 0 must carry the segment-END width 0.6"
+    );
+    assert_eq!(
+        out.width_profile.widths[1], 0.6,
+        "first inserted sample profile width must carry the segment-END width 0.6"
+    );
+}
 
-    // Every inserted flag equals the segment-START flag (flags[0]).
-    for (i, f) in out.feature_flags[1..1 + insert_count].iter().enumerate() {
-        assert_eq!(
-            *f, wall.feature_flags[0],
-            "inserted flag {i} must equal the segment-start flag"
-        );
-    }
-
-    // Inserted flow_factor is still interpolated along segment 0. The segment
-    // runs (0,0) -> (10,0) along +x, so t recovers exactly from the emitted x
-    // (the perpendicular displacement is purely in y on this segment).
-    let p0 = wall.path.points[0];
-    let p1 = wall.path.points[1];
+#[test]
+fn closed_loop_perturbs_closing_edge() {
+    let config = config_for("external", false, "displacement");
+    let wall = make_wall(LoopType::Outer, 0, square_points(0.4, 0.4));
+    assert!(wall.path.is_closed(), "fixture must be a closed loop");
+    let output = run_once(&config, 1, vec![wall]);
+    let points = &output[0].path.points;
     assert!(
-        p0.flow_factor != p1.flow_factor,
-        "fixture segment-0 endpoint flow factors must differ or the interpolation check is vacuous"
+        points.len() > 5,
+        "closed loop must gain perturbation samples"
     );
-    let lo = p0.flow_factor.min(p1.flow_factor);
-    let hi = p0.flow_factor.max(p1.flow_factor);
-    for (i, pt) in inserts.iter().enumerate() {
-        let t = (pt.x - p0.x) / (p1.x - p0.x);
-        let expected = p0.flow_factor + (p1.flow_factor - p0.flow_factor) * t;
-        assert!(
-            (pt.flow_factor - expected).abs() <= 1e-6,
-            "inserted flow_factor {i} must interpolate along segment 0: got {}, expected \
-             {expected} at t={t}",
-            pt.flow_factor
-        );
-        assert!(
-            pt.flow_factor > lo && pt.flow_factor < hi,
-            "inserted flow_factor {i} must sit strictly between the differing endpoints \
-             {lo} and {hi}, got {}",
-            pt.flow_factor
-        );
+    // Closing segment runs (0,10) -> (0,0) along x = 0; at least one sample
+    // between the final straight edge's endpoints must lie off x = 0.
+    let last_vertex = points.last().copied().expect("nonempty");
+    let mut seen_closing_sample = false;
+    for point in points.iter().rev().skip(1) {
+        if (point.x - 0.0).abs() > 1e-3 || (point.y - 0.0).abs() > 1e-3 {
+            if (point.x - 0.0).abs() > 1e-3 && point.y > 0.0 && point.y < 10.0 {
+                seen_closing_sample = true;
+                break;
+            }
+        } else if *point == last_vertex {
+            break;
+        }
     }
+    assert!(
+        seen_closing_sample,
+        "the closing edge of a closed loop must be perturbed too"
+    );
 }

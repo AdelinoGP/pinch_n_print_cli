@@ -1126,8 +1126,27 @@ fn verify_build_walls(
             ));
         }
 
-        let (role, loop_type) =
+        // Output order, from the canonical winding contract: an open line keeps
+        // its input order; a closed line is reversed iff its input winding
+        // disagrees with the canonical target.
+        let input_area = signed_area(
+            &line
+                .junctions
+                .iter()
+                .map(|junction| (f64::from(junction.p.x), f64::from(junction.p.y)))
+                .collect::<Vec<_>>(),
+        );
+        let input_ccw = input_area > 0.0;
+        let input_clockwise = input_area < 0.0;
+        let (role, classified_loop_type) =
             expected_classification(line.is_odd, line.inset_idx, scene.print_thin_walls);
+        // Canonical `ExtrusionLine::is_contour` is closed AND clockwise; a
+        // closed counter-clockwise line is a hole and carries LoopType::Hole.
+        let loop_type = if line.is_closed && !input_clockwise {
+            LoopType::Hole
+        } else {
+            classified_loop_type
+        };
         if wall.perimeter_index != line.inset_idx {
             return Err(format!(
                 "{label}: perimeter_index {} does not preserve inset_idx",
@@ -1171,14 +1190,6 @@ fn verify_build_walls(
         // Output order, from the canonical winding contract: an open line keeps
         // its input order; a closed line is reversed iff its input winding
         // disagrees with the canonical target.
-        let input_area = signed_area(
-            &line
-                .junctions
-                .iter()
-                .map(|junction| (f64::from(junction.p.x), f64::from(junction.p.y)))
-                .collect::<Vec<_>>(),
-        );
-        let input_ccw = input_area > 0.0;
         let want_ccw = expected_want_ccw(
             line.is_closed,
             input_area < 0.0,
@@ -1222,8 +1233,9 @@ fn verify_build_walls(
                 ));
             }
 
-            let expected_bridge = matches!(loop_type, LoopType::Outer | LoopType::Inner)
-                && predicted_bridge_membership(point.x, point.y, &scene.bridge_areas)?;
+            let expected_bridge =
+                matches!(role, ExtrusionRole::OuterWall | ExtrusionRole::InnerWall)
+                    && predicted_bridge_membership(point.x, point.y, &scene.bridge_areas)?;
             if wall.feature_flags[index].is_bridge != expected_bridge {
                 return Err(format!(
                     "{where_}: is_bridge = {}, but this point's own coordinates say {}",
@@ -1249,7 +1261,7 @@ fn verify_build_walls(
                 ));
             }
 
-            let is_thin = loop_type == LoopType::ThinWall;
+            let is_thin = role == ExtrusionRole::ThinWall;
             if wall.feature_flags[index].is_thin_wall != is_thin {
                 return Err(format!(
                     "{where_}: is_thin_wall = {}, expected {is_thin} for {loop_type:?}",
@@ -1308,9 +1320,9 @@ fn verify_build_walls(
     // may leave all flags false.
     let mut expected_positive = false;
     for line in &nonempty {
-        let (_, loop_type) =
+        let (role, _) =
             expected_classification(line.is_odd, line.inset_idx, scene.print_thin_walls);
-        if !matches!(loop_type, LoopType::Outer | LoopType::Inner) {
+        if !matches!(role, ExtrusionRole::OuterWall | ExtrusionRole::InnerWall) {
             continue;
         }
         for junction in &line.junctions {

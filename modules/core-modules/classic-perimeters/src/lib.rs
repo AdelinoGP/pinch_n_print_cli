@@ -1007,11 +1007,6 @@ impl ClassicPerimeters {
             if (is_outer && !emit_outer) || (!is_outer && !emit_inner) {
                 continue;
             }
-            let loop_type = if is_outer {
-                LoopType::Outer
-            } else {
-                LoopType::Inner
-            };
             let role = if is_outer {
                 ExtrusionRole::OuterWall
             } else {
@@ -1055,6 +1050,19 @@ impl ClassicPerimeters {
                     return None;
                 }
                 let num_points = points.len();
+                // Contour-vs-hole identity for `fuzzy-skin`'s canonical
+                // `should_fuzzify` gate: a hole ring stays `LoopType::Hole`
+                // at every depth while contour rings keep the depth-derived
+                // Outer/Inner classification.
+                let loop_type = if is_contour {
+                    if is_outer {
+                        LoopType::Outer
+                    } else {
+                        LoopType::Inner
+                    }
+                } else {
+                    LoopType::Hole
+                };
 
                 let (mut feature_flags, boundary_type) = if is_contour {
                     // Paint annotations are indexed by the *original* region
@@ -1152,14 +1160,18 @@ impl ClassicPerimeters {
         // OrcaSlicer PerimeterGenerator.cpp:1644
         if precise_outer_wall {
             // Split into outer and inner, emit inner first then outer.
+            // Outer/inner here is the wall DEPTH (`perimeter_index == 0`), not
+            // the contour/hole `loop_type`: a hole's outermost ring is also
+            // depth 0 and has always belonged with the outer band in this
+            // reorder before `LoopType::Hole` split contour/hole identity out.
             let mut outer_walls: Vec<slicer_ir::WallLoop> = walls
                 .iter()
-                .filter(|w| w.loop_type == LoopType::Outer)
+                .filter(|w| w.perimeter_index == 0)
                 .cloned()
                 .collect();
             let mut inner_walls: Vec<slicer_ir::WallLoop> = walls
                 .iter()
-                .filter(|w| w.loop_type != LoopType::Outer)
+                .filter(|w| w.perimeter_index != 0)
                 .cloned()
                 .collect();
             // Inner first, then outer (precise mode inner-first ordering).

@@ -45,7 +45,7 @@ use slicer_sdk::test_support::fixtures::extrusion_path3d_base;
 use slicer_sdk::test_support::property_testing::domains::DomainError;
 use slicer_sdk::test_support::property_testing::PropertyRun;
 
-use super::apply_fuzzy_skin;
+use super::{apply_fuzzy_skin, FuzzySkinMode};
 
 const REPEATABILITY_ID: &str = "M-FUZZY-REPEATABILITY";
 const REPEATABILITY_TEST: &str = "property_tests::proptest_fuzzy_repeatability";
@@ -360,6 +360,7 @@ fn run_fuzzy(case: &FuzzyCase) -> FuzzyOutput {
         &case.flags,
         &case.width_profile(),
         case.apply_to_all,
+        FuzzySkinMode::Displacement,
         case.thickness,
         case.point_distance,
         case.layer_index,

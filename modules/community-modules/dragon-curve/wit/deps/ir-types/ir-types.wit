@@ -69,7 +69,7 @@ interface ir-handles {
     record wall-loop-view { perimeter-index: u32, loop-type: wall-loop-type, path: extrusion-path3d, feature-flags: list<wall-feature-flag>, boundary-type: wall-boundary-type }
     record material-boundary-segment { point-range-start: u32, point-range-end: u32, near-tool: option<u32>, far-tool: option<u32> }
     variant wall-boundary-type { exterior-surface, material-boundary(list<material-boundary-segment>), interior }
-    enum wall-loop-type { outer, inner, thin-wall, nonplanar-shell, gap-fill }
+    enum wall-loop-type { outer, inner, thin-wall, nonplanar-shell, gap-fill, hole }
     variant paint-semantic { material, fuzzy-skin, support-enforcer, support-blocker, custom(string) }
     variant paint-value { flag(bool), scalar(f32), tool-index(u32) }
     record segment-annotations-polygon { values: list<option<paint-value>> }
@@ -112,6 +112,11 @@ interface ir-handles {
         bottom-shell-index: func() -> option<u8>;
         top-solid-fill: func() -> list<ex-polygon>;
         bottom-solid-fill: func() -> list<ex-polygon>;
+        // Full-width exposed top/bottom slice surfaces (canonical stTop /
+        // stBottom, wall footprint included) before wall-inset fill
+        // partitioning. Empty on covered layers.
+        top-surface-polygons: func() -> list<ex-polygon>;
+        bottom-surface-polygons: func() -> list<ex-polygon>;
         // Rust binding: internal_solid_fill.
         internal-solid-fill: func() -> list<ex-polygon>;
         is-bridge: func() -> bool;
@@ -195,6 +200,22 @@ interface ir-handles {
         // Rust binding: raft_fill. Mirrored from slice-region-view.raft-fill
         // (packet 240a).
         raft-fill: func() -> list<ex-polygon>;
+        // Layer Z in millimetres for this region — the `SliceIR.z` the matching
+        // `slice-region-view.z` receives. `SlicedRegion` has no `z` field, so
+        // the host threads the current layer's value in. Read by fill-side gap
+        // fill (`infill-gap-fill`) to stamp the paths it appends, including on
+        // wall-less sub-regions that have no walls to read it from.
+        z: func() -> f32;
+        // Canonical `flow.height()` for this region, mirrored from
+        // `slice-region-view.effective-layer-height`. The global `layer_height`
+        // key is wrong under layer-range overrides and on the first layer.
+        effective-layer-height: func() -> f32;
+        // Shell indices mirrored from `slice-region-view.top-shell-index` /
+        // `.bottom-shell-index`. They decide whether a solid bucket is
+        // canonical `stTop` / `stBottom` (`Some(0)` or `None`) or
+        // `stInternalSolid` (`Some(n >= 1)`).
+        top-shell-index: func() -> option<u8>;
+        bottom-shell-index: func() -> option<u8>;
         // Host-computed tool index: variant-chain material tool →
         // RegionMapIR extensions["extruder"] → DEFAULT_TOOL(0).
         tool-index: func() -> u32;

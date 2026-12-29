@@ -179,6 +179,7 @@ pub fn ir_to_wit_wall_loop_type(lt: &slicer_ir::LoopType) -> WallLoopType {
         slicer_ir::LoopType::ThinWall => WallLoopType::ThinWall,
         slicer_ir::LoopType::NonPlanarShell => WallLoopType::NonplanarShell,
         slicer_ir::LoopType::GapFill => WallLoopType::GapFill,
+        slicer_ir::LoopType::Hole => WallLoopType::Hole,
         _ => WallLoopType::Outer,
     }
 }
@@ -446,6 +447,7 @@ pub fn convert_wall_loop_type(lt: &WallLoopType) -> slicer_ir::LoopType {
         WallLoopType::ThinWall => slicer_ir::LoopType::ThinWall,
         WallLoopType::NonplanarShell => slicer_ir::LoopType::NonPlanarShell,
         WallLoopType::GapFill => slicer_ir::LoopType::GapFill,
+        WallLoopType::Hole => slicer_ir::LoopType::Hole,
     }
 }
 

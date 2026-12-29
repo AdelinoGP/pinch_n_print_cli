@@ -2130,3 +2130,184 @@ fn p06_brim_type_and_gap_bounds() {
         }
     );
 }
+
+/// AC-6 (packet `orca-feature-gaps_09`): the real `fuzzy-skin` manifest's enum
+/// domains and bool typing are enforced by the scheduler config bounds index:
+/// `fuzzy_skin = "bogus"` and `fuzzy_skin_mode = "bogus"` reject with enum
+/// `TypeMismatch` naming the key and its manifest-declared value domain, every
+/// legal value of both enums resolves, `fuzzy_skin_first_layer = 3` rejects
+/// with `TypeMismatch`, and the three PrintRegionConfig keys deny the
+/// whole-print-ish tool/extruder scopes.
+#[test]
+fn p09_fuzzy_skin_enum_and_bounds() {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/fuzzy-skin/fuzzy-skin.toml");
+    let wasm = manifest.with_extension("wasm");
+    let module = load_module_from_paths(&manifest, &wasm)
+        .unwrap_or_else(|error| panic!("real fuzzy-skin manifest must load: {error:?}"));
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
+    let expansion = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    };
+    let resolve = |source: &HashMap<String, ConfigValue>,
+                   target: &ResolutionTarget|
+     -> Result<ResolvedConfig, ResolutionError> {
+        let scoped = ingest_resolution_config(source, &bounds)?;
+        resolve_scope_stack(bounds.registry(), &scoped, target, &expansion)
+    };
+
+    // Registry-seeded canonical defaults.
+    let defaults = resolve(&HashMap::new(), &ResolutionTarget::default())
+        .expect("fuzzy-skin defaults must resolve");
+    assert_eq!(
+        defaults.extensions.get("fuzzy_skin"),
+        Some(&ConfigValue::String("disabled_fuzzy".to_string())),
+        "fuzzy_skin canonical default is disabled_fuzzy"
+    );
+    assert_eq!(
+        defaults.extensions.get("fuzzy_skin_first_layer"),
+        Some(&ConfigValue::Bool(false)),
+        "fuzzy_skin_first_layer canonical default is false"
+    );
+    assert_eq!(
+        defaults.extensions.get("fuzzy_skin_mode"),
+        Some(&ConfigValue::String("displacement".to_string())),
+        "fuzzy_skin_mode canonical default is displacement"
+    );
+
+    // Both enum keys reject an unknown value with the enum TypeMismatch.
+    for (key, values) in [
+        (
+            "fuzzy_skin",
+            &[
+                "none",
+                "external",
+                "hole",
+                "all",
+                "allwalls",
+                "disabled_fuzzy",
+            ][..],
+        ),
+        (
+            "fuzzy_skin_mode",
+            &["displacement", "extrusion", "combined"][..],
+        ),
+    ] {
+        let bad = HashMap::from([(key.to_string(), ConfigValue::String("bogus".to_string()))]);
+        let error = resolve(&bad, &ResolutionTarget::default())
+            .expect_err("an out-of-domain enum value must reject");
+        match error {
+            ResolutionError::Application(ConfigResolutionError::TypeMismatch {
+                key: rejected_key,
+                expected,
+                actual,
+            }) => {
+                assert_eq!(rejected_key, key, "enum rejection must name the key");
+                assert_eq!(
+                    expected, "one of the manifest-declared enum values",
+                    "enum rejection must be the manifest-domain TypeMismatch"
+                );
+                assert!(
+                    actual.contains("bogus"),
+                    "enum rejection must echo the unsupported value, got {actual}"
+                );
+            }
+            other => panic!("expected enum TypeMismatch for {key} = bogus, got {other:?}"),
+        }
+
+        for legal in values {
+            let source =
+                HashMap::from([(key.to_string(), ConfigValue::String((*legal).to_string()))]);
+            let resolved = resolve(&source, &ResolutionTarget::default())
+                .unwrap_or_else(|error| panic!("{key} = {legal} must resolve: {error:?}"));
+            assert_eq!(
+                resolved.extensions.get(key),
+                Some(&ConfigValue::String((*legal).to_string())),
+                "{key} = {legal} must be retained in the resolved extensions"
+            );
+        }
+    }
+
+    // A non-boolean value for fuzzy_skin_first_layer rejects with TypeMismatch.
+    let bad_bool = HashMap::from([("fuzzy_skin_first_layer".to_string(), ConfigValue::Int(3))]);
+    let error = resolve(&bad_bool, &ResolutionTarget::default())
+        .expect_err("fuzzy_skin_first_layer = 3 must reject");
+    match error {
+        ResolutionError::Application(ConfigResolutionError::TypeMismatch {
+            key, expected, ..
+        }) => {
+            assert_eq!(key, "fuzzy_skin_first_layer");
+            assert_eq!(expected, "Bool");
+        }
+        other => panic!("expected Bool TypeMismatch for fuzzy_skin_first_layer = 3, got {other:?}"),
+    }
+
+    // PrintRegionConfig keys: object statable, denied at tool/extruder scopes.
+    let object_override = HashMap::from([(
+        "object_config:obj-A:fuzzy_skin".to_string(),
+        ConfigValue::String("external".to_string()),
+    )]);
+    let object_resolved = resolve(
+        &object_override,
+        &ResolutionTarget {
+            object_id: "obj-A".to_string(),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect("fuzzy_skin is statable per object");
+    assert_eq!(
+        object_resolved.extensions.get("fuzzy_skin"),
+        Some(&ConfigValue::String("external".to_string()))
+    );
+
+    for (wire_key, scope, target) in [
+        (
+            "tool_config:0:fuzzy_skin",
+            slicer_config::ConfigScope::Tool(0),
+            ResolutionTarget {
+                tool_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+        ),
+        (
+            "extruder_config:0:fuzzy_skin_first_layer",
+            slicer_config::ConfigScope::Extruder(0),
+            ResolutionTarget {
+                extruder_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+        ),
+        (
+            "tool_config:0:fuzzy_skin_mode",
+            slicer_config::ConfigScope::Tool(0),
+            ResolutionTarget {
+                tool_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+        ),
+    ] {
+        let key = wire_key.rsplit_once(':').expect("wire key has a field").1;
+        let value = if key == "fuzzy_skin_first_layer" {
+            ConfigValue::Bool(true)
+        } else {
+            ConfigValue::String(
+                if key == "fuzzy_skin" {
+                    "external"
+                } else {
+                    "extrusion"
+                }
+                .to_string(),
+            )
+        };
+        let source = HashMap::from([(wire_key.to_string(), value)]);
+        let error = resolve(&source, &target).expect_err("denied scope must reject");
+        assert_eq!(
+            error,
+            ResolutionError::ScopeDenied {
+                key: key.to_owned(),
+                scope
+            }
+        );
+    }
+}

@@ -4,7 +4,7 @@
 
 - **Packet directory:** `docs/spec_packets/orca-feature-gaps_09_fuzzy-skin-gate-and-mode-keys/`
 - **Slug:** `fuzzy-skin-gate-and-mode-keys`
-- **Status:** `draft` (blocked — see `design.md` BLOCK-1)
+- **Status:** `implemented` (2026-12-28 — BLOCK-1 resolved by the activation brief with `LoopType::Hole` + WIT `hole`)
 - **Task IDs:** none (queue packet — `task_ids: []`)
 - **Backlog source:** wayfinder ticket 14, map packet P07
 - **Tier:** **B** — re-derived. Builds decision points inside one module plus one IR enum variant and its two producers. Above Tier A (which map Authoring rule 1 now forbids for any packet that builds a decision point), below Tier C (no new module crate).
