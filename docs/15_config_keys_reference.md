@@ -759,7 +759,7 @@ is the authoritative catalog of their defaults and ranges.
 | `filament_tower_ironing_area` | float | `4.0` | >= 0.0 | — | `wipe-tower` |
 | `flush_into_infill` | bool | `false` | — | — | `wipe-tower` |
 | `flush_into_objects` | bool | `false` | — | — | `wipe-tower` |
-| `flush_into_support` | bool | `false` | — | — | `wipe-tower` |
+| `flush_into_support` | bool | `true` | — | — | `wipe-tower` |
 | `flush_multiplier` | float | `0.3` | >= 0.0 | — | `wipe-tower` |
 | `flush_multiplier_fast` | float | `1.2` | >= 0.0 | — | `wipe-tower` |
 | `flush_volumes_matrix` | float-list | `—` | — | — | `wipe-tower` |
@@ -1150,7 +1150,6 @@ If `docs/ORCA_CONFIG_REFERENCE.md` is missing or parses to zero key rows, `cargo
 | `filament_max_volumetric_speed` | `resolved_config.rs::ResolvedConfig` | `0.0` | `2.0` |
 | `filter_out_gap_fill` | `classic-perimeters` | `0.5` | `0.0` |
 | `filter_out_gap_fill` | `infill-gap-fill` | `0.5` | `0.0` |
-| `flush_into_support` | `wipe-tower` | `false` | `1.0` |
 | `precise_outer_wall` | `arachne-perimeters` | `false` | `1.0` |
 | `precise_outer_wall` | `classic-perimeters` | `false` | `1.0` |
 | `printable_height` | `resolved_config.rs::ResolvedConfig` | `250.0` | `100.0` |
