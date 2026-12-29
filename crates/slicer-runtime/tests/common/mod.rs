@@ -81,6 +81,10 @@ pub fn classic_perimeters_baseline() -> ConfigViewBuilder {
         .bool("thick_bridges", false)
         .int("extra_perimeters", 0)
         .int("support_raft_layers", 0)
+        .bool("detect_overhang_wall", true)
+        .bool("overhang_reverse", false)
+        .bool("overhang_reverse_internal_only", false)
+        .float_or_percent("overhang_reverse_threshold", 50.0, true)
         // `perimeter_arc_tolerance` is a fail-closed `require_*` read.
         // The wall/gap speed keys are declared for the config surface but are
         // host-owned: classic-perimeters no longer reads them and emits the

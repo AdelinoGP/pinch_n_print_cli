@@ -100,7 +100,7 @@ use slicer_sdk::test_support::property_testing::oracles::validate_geometry;
 use slicer_sdk::test_support::property_testing::PropertyRun;
 use slicer_sdk::traits::LayerModule;
 
-use super::ClassicPerimeters;
+use super::{ClassicPerimeters, LowerFootprint, SteepOverhangParams};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Shared plumbing.
@@ -737,6 +737,12 @@ fn run_classic(
         SEAM_CANDIDATE_ANGLE_DEG,
         &context,
         PathAnnotationMode::Unconsumed,
+        &SteepOverhangParams {
+            eligible: false,
+            ..SteepOverhangParams::default()
+        },
+        &LowerFootprint::new(&[], false, f64::from(NOZZLE_DIAMETER_MM)),
+        None,
     )?;
     Ok(ClassicOutput {
         walls: output.wall_loops().to_vec(),

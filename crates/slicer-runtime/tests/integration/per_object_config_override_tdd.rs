@@ -278,7 +278,10 @@ fn matrix_config(as_percent: bool, bridge_width_mm: Option<f64>) -> ConfigView {
     );
     resolved.extensions.insert(
         "overhang_reverse_threshold".to_owned(),
-        ConfigValue::Float(0.0),
+        ConfigValue::FloatOrPercent {
+            value: 50.0,
+            is_percent: true,
+        },
     );
     resolved
         .extensions

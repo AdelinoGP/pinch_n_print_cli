@@ -69,8 +69,9 @@ use slicer_core::flow::{
 };
 use slicer_core::perimeter_spatial::PerimeterSpatialContext;
 use slicer_core::perimeter_utils::{
-    apply_seam_paint_bias, build_wall_flags, generate_sharp_corner_seam_candidates,
-    seam_paint_boxes, wall_sequence_reorder,
+    apply_seam_paint_bias, build_wall_flags, generate_sharp_corner_seam_candidates, island_of,
+    reorient_steep_walls, seam_paint_boxes, wall_sequence_reorder, LowerFootprint,
+    SteepOverhangParams, SteepWallMeta, NO_ISLAND,
 };
 use slicer_core::polygon_ops::{
     difference_ex, offset2_ex, offset_with_miter_limit, OffsetJoinType, ORCA_DEFAULT_MITER_LIMIT,
@@ -426,6 +427,63 @@ fn classify_line(
     }
 }
 
+/// Build steep-overhang metadata for each wall from its raw `is_contour`
+/// class and first-path-point island lookup.
+fn steep_metas_for_walls(
+    walls: &[WallLoop],
+    is_contour_flags: &[bool],
+    region: &SliceRegionView,
+) -> Vec<SteepWallMeta> {
+    walls
+        .iter()
+        .enumerate()
+        .map(|(index, wall)| {
+            let is_contour = is_contour_flags.get(index).copied().unwrap_or(false);
+            let island = wall
+                .path
+                .points
+                .first()
+                .and_then(|point| island_of(point.x as f64, point.y as f64, region.polygons()));
+            if island.is_none() && !wall.path.points.is_empty() {
+                slicer_sdk::host::log_warn(&format!(
+                    "arachne-perimeters: wall has no island object_id={} region_id={}",
+                    region.object_id(),
+                    region.region_id()
+                ));
+            }
+            SteepWallMeta {
+                is_closed: wall.path.is_closed(),
+                is_contour,
+                is_outer: wall.perimeter_index == 0,
+                island: island.unwrap_or(NO_ISLAND),
+            }
+        })
+        .collect()
+}
+
+/// Detect steep overhang classes across every wall of a call set and reverse
+/// the steep closed loops in place. Returns immediately when the feature is
+/// not eligible, keeping the default path inert.
+fn reorient_steep_wall_groups(
+    groups: &mut [(&mut Vec<WallLoop>, &[bool])],
+    region: &SliceRegionView,
+    lower: &LowerFootprint,
+    params: &SteepOverhangParams,
+) {
+    if !params.eligible {
+        return;
+    }
+    let metas: Vec<SteepWallMeta> = groups
+        .iter()
+        .flat_map(|(walls, flags)| steep_metas_for_walls(walls, flags, region))
+        .collect();
+    let mut wall_refs: Vec<&mut WallLoop> = groups
+        .iter_mut()
+        .flat_map(|(walls, _)| walls.iter_mut())
+        .collect();
+    reorient_steep_walls(&mut wall_refs, &metas, lower, params);
+}
+
 fn commit_wall_sequence(walls: &mut Vec<WallLoop>, sequence: WallSequence) {
     if walls.len() <= 1 {
         return;
@@ -601,30 +659,36 @@ impl LayerModule for ArachnePerimeters {
             params.max_bead_count = 2;
         }
 
-        // G7 (packet 151, Step 4): overhang-reverse winding. OrcaSlicer
-        // coBool key overhang_reverse flips the print direction of wall loops
-        // on odd layers containing overhang wall segments (anti-warping;
-        // `traverse_extrusions`/`traverse_loops` in
-        // `PerimeterGenerator.cpp`). Only the canonical "detect overhang
-        // wall disabled" arm is wired here: when `detect_overhang_wall` is
-        // false both contour and hole loops are steep on odd layers. The
-        // `detect_overhang_wall == true` arm needs canonical
-        // `detect_steep_overhang`'s per-loop lower-footprint test, which
-        // ticket 185 removed `overhang_reverse_threshold` from the manifest
-        // for; ticket 186 owns restoring the full family.
-        // The two remaining reads are required (packet 06): the resolved view
-        // carries the seeded defaults (detect_overhang_wall=true,
-        // overhang_reverse=false, overhang_reverse_internal_only=false), so
-        // literal fallbacks are not used.
+        // G7 (packet 151, Step 4; completed by packet 55): overhang-reverse
+        // winding. OrcaSlicer `overhang_reverse` flips the print direction of
+        // wall loops in a steep island class on odd layers above the raft
+        // (`traverse_extrusions`/`reorient_perimeters` in
+        // `PerimeterGenerator.cpp`). All four keys are required reads
+        // (packet 06): the resolved view carries the seeded defaults
+        // (detect_overhang_wall=true, overhang_reverse=false,
+        // overhang_reverse_internal_only=false, overhang_reverse_threshold=50%).
         let detect_overhang_wall = config.require_bool("detect_overhang_wall")?;
         let overhang_reverse = config.require_bool("overhang_reverse")?;
-        let _overhang_reverse_internal_only =
+        let overhang_reverse_internal_only =
             config.require_bool("overhang_reverse_internal_only")?;
-        // Compose: when detect_overhang_wall==false && overhang_reverse==true,
-        // reverse contour winding on odd layers. Do not re-add
-        // `overhang_reverse_threshold` here without the per-loop steep
-        // test this arm lacks (ticket 186).
-        let g7_reverse = !detect_overhang_wall && overhang_reverse && (layer_index % 2 == 1);
+        // `overhang_reverse_threshold` is `float_or_percent` resolved per
+        // extrusion width inside the shared primitive, so keep the raw
+        // magnitude and percent bit instead of resolving against one base.
+        let (threshold_value, threshold_is_percent) =
+            slicer_sdk::config_resolution::require_float_or_percent(
+                config,
+                "overhang_reverse_threshold",
+            )?;
+        let steep_params = SteepOverhangParams {
+            eligible: overhang_reverse && layer_index % 2 == 1 && layer_index > raft_layers,
+            detect_overhang_wall,
+            internal_only: overhang_reverse_internal_only,
+            threshold_value,
+            threshold_is_percent,
+            nozzle_diameter_mm: nozzle_diameter_mm as f64,
+            second_arm: true,
+            bbox_growth_units: 0,
+        };
 
         // bridge_flow / thick_bridges (packet 149, D4/D-104g): read once per
         // invocation, applied per-vertex below wherever is_bridge is true.
@@ -741,6 +805,17 @@ impl LayerModule for ArachnePerimeters {
                 &simplified_outline
             };
             let z = region.z();
+            let lower_footprint = if steep_params.eligible {
+                LowerFootprint::new(
+                    region.prev_layer_boundary(),
+                    !region.overhang_areas().is_empty(),
+                    nozzle_diameter_mm as f64,
+                )
+            } else {
+                // Feature off / ineligible layer: skip the union + offset work
+                // entirely; `reorient_steep_wall_groups` returns immediately.
+                LowerFootprint::new(&[], false, nozzle_diameter_mm as f64)
+            };
             let spatial_context = PerimeterSpatialContext::new(
                 region.prev_layer_boundary(),
                 region.overhang_band_width_mm(),
@@ -787,7 +862,8 @@ impl LayerModule for ArachnePerimeters {
                     base_max_bead_count,
                     config,
                     contour_should_be_ccw,
-                    g7_reverse,
+                    &lower_footprint,
+                    &steep_params,
                     layer_height_mm,
                     nozzle_diameter_mm,
                     bridge_flow_ratio,
@@ -823,14 +899,13 @@ impl LayerModule for ArachnePerimeters {
             // spatial context above is shared by this pass and any second pass;
             // the region slices retained in `build_walls` only preserve the
             // existing empty-data gates.
-            let mut walls = self.build_walls(
+            let (mut walls, is_contour_flags) = self.build_walls(
                 &lines,
                 region,
                 z,
                 polygons,
                 &params,
                 contour_should_be_ccw,
-                g7_reverse,
                 layer_height_mm,
                 nozzle_diameter_mm,
                 bridge_flow_ratio,
@@ -838,6 +913,12 @@ impl LayerModule for ArachnePerimeters {
                 &spatial_context,
                 overhang_annotations_consumed,
             )?;
+            reorient_steep_wall_groups(
+                &mut [(&mut walls, is_contour_flags.as_slice())],
+                region,
+                &lower_footprint,
+                &steep_params,
+            );
             commit_wall_sequence(&mut walls, sequence);
             for wall in walls {
                 output.push_wall_loop(wall)?;
@@ -955,17 +1036,17 @@ impl ArachnePerimeters {
         polygons: &[ExPolygon],
         params: &ArachneParams,
         contour_should_be_ccw: bool,
-        g7_reverse: bool,
         layer_height_mm: f32,
         nozzle_diameter_mm: f32,
         bridge_flow_ratio: f32,
         thick_bridges: bool,
         context: &PerimeterSpatialContext,
         overhang_annotations_consumed: bool,
-    ) -> Result<Vec<WallLoop>, ModuleError> {
+    ) -> Result<(Vec<WallLoop>, Vec<bool>), ModuleError> {
         let bridge_areas = region.bridge_areas();
         let prev_layer_boundary = region.prev_layer_boundary();
         let mut walls: Vec<WallLoop> = Vec::with_capacity(lines.len());
+        let mut is_contour_flags: Vec<bool> = Vec::with_capacity(lines.len());
         // Canonical `traverse_extrusions` tests `pg_extrusions.size()`, which
         // counts every line in the region's inset vector. This port counts
         // nonempty lines: an empty line never becomes a wall, and the two-line
@@ -1121,12 +1202,14 @@ impl ArachnePerimeters {
             // two-line term was absent. `boundary_type` stays a PnP paint
             // concept (`build_wall_flags`) and plays no part in winding.
             //
-            // `g7_reverse` (overhang_reverse) flips the target on the layers it
-            // applies to.
+            // The raw contour class is captured here, before winding
+            // normalization, and returned alongside each `WallLoop` for the
+            // steep-overhang pass (`ExtrusionLine::is_contour()` equivalent;
+            // open lines are always `false`). Overhang reversal is applied
+            // later by the shared primitive, never by this winding step.
             let input_clockwise = input_signed_area < 0.0;
             let is_contour_line = line.is_closed && input_clockwise;
-            let wants_ccw = (contour_should_be_ccw == (is_contour_line || region_line_count == 2))
-                != g7_reverse;
+            let wants_ccw = contour_should_be_ccw == (is_contour_line || region_line_count == 2);
             // Only closed lines are reoriented; an open line keeps its input
             // order and is never given a synthesized closing edge.
             if line.is_closed && path.points.len() >= 3 {
@@ -1161,9 +1244,10 @@ impl ArachnePerimeters {
                 feature_flags,
                 boundary_type,
             });
+            is_contour_flags.push(is_contour_line);
         }
 
-        Ok(walls)
+        Ok((walls, is_contour_flags))
     }
 
     /// G3 part 2 (packet 152 Step 4): second `WallToolPaths` pass for a
@@ -1190,7 +1274,8 @@ impl ArachnePerimeters {
         base_max_bead_count: u32,
         config: &ConfigView,
         contour_should_be_ccw: bool,
-        g7_reverse: bool,
+        lower_footprint: &LowerFootprint,
+        steep_params: &SteepOverhangParams,
         layer_height_mm: f32,
         nozzle_diameter_mm: f32,
         bridge_flow_ratio: f32,
@@ -1268,7 +1353,8 @@ impl ArachnePerimeters {
                 base_max_bead_count,
                 config,
                 contour_should_be_ccw,
-                g7_reverse,
+                lower_footprint,
+                steep_params,
                 layer_height_mm,
                 nozzle_diameter_mm,
                 bridge_flow_ratio,
@@ -1300,14 +1386,13 @@ impl ArachnePerimeters {
                     return Ok(());
                 }
             };
-        let top_walls = self.build_walls(
+        let (mut top_walls, top_contour_flags) = self.build_walls(
             &top_lines,
             region,
             z,
             &top_expolygons,
             params,
             contour_should_be_ccw,
-            g7_reverse,
             layer_height_mm,
             nozzle_diameter_mm,
             bridge_flow_ratio,
@@ -1342,14 +1427,13 @@ impl ArachnePerimeters {
                         return Ok(());
                     }
                 };
-            let mut fb_walls = self.build_walls(
+            let (mut fb_walls, fb_contour_flags) = self.build_walls(
                 &fb_lines,
                 region,
                 z,
                 paint_outline,
                 params,
                 contour_should_be_ccw,
-                g7_reverse,
                 layer_height_mm,
                 nozzle_diameter_mm,
                 bridge_flow_ratio,
@@ -1357,6 +1441,12 @@ impl ArachnePerimeters {
                 context,
                 overhang_annotations_consumed,
             )?;
+            reorient_steep_wall_groups(
+                &mut [(&mut fb_walls, fb_contour_flags.as_slice())],
+                region,
+                lower_footprint,
+                steep_params,
+            );
             commit_wall_sequence(&mut fb_walls, sequence);
             for w in fb_walls {
                 output.push_wall_loop(w)?;
@@ -1386,6 +1476,12 @@ impl ArachnePerimeters {
                     // around an almost fully exposed top). Returning here used
                     // to discard the top wall built above as well, leaving the
                     // layer with no perimeter at all; keep what was built.
+                    reorient_steep_wall_groups(
+                        &mut [(&mut top_walls, top_contour_flags.as_slice())],
+                        region,
+                        lower_footprint,
+                        steep_params,
+                    );
                     for w in top_walls {
                         output.push_wall_loop(w)?;
                     }
@@ -1405,14 +1501,13 @@ impl ArachnePerimeters {
                 line.inset_idx += 1;
             }
         }
-        let mut second_walls = self.build_walls(
+        let (mut second_walls, second_contour_flags) = self.build_walls(
             &second_lines,
             region,
             z,
             &paint_not_top,
             params,
             contour_should_be_ccw,
-            g7_reverse,
             layer_height_mm,
             nozzle_diameter_mm,
             bridge_flow_ratio,
@@ -1420,6 +1515,19 @@ impl ArachnePerimeters {
             context,
             overhang_annotations_consumed,
         )?;
+
+        // Canonical merges the second-pass inner perimeters into the island's
+        // perimeters before ordering, so one traverse sees the top wall and
+        // the second-pass inner walls under one shared flag set.
+        reorient_steep_wall_groups(
+            &mut [
+                (&mut top_walls, top_contour_flags.as_slice()),
+                (&mut second_walls, second_contour_flags.as_slice()),
+            ],
+            region,
+            lower_footprint,
+            steep_params,
+        );
 
         // Step 7: merge — top single wall + renumbered second-pass inner walls.
         for w in top_walls {
@@ -1461,7 +1569,8 @@ impl ArachnePerimeters {
         base_max_bead_count: u32,
         config: &ConfigView,
         contour_should_be_ccw: bool,
-        g7_reverse: bool,
+        lower_footprint: &LowerFootprint,
+        steep_params: &SteepOverhangParams,
         layer_height_mm: f32,
         nozzle_diameter_mm: f32,
         bridge_flow_ratio: f32,
@@ -1539,14 +1648,13 @@ impl ArachnePerimeters {
                         }
                         let mut all_lines = outer_lines;
                         all_lines.extend(inner_lines);
-                        let mut walls = self.build_walls(
+                        let (mut walls, contour_flags) = self.build_walls(
                             &all_lines,
                             region,
                             z,
                             paint_outline,
                             params,
                             contour_should_be_ccw,
-                            g7_reverse,
                             layer_height_mm,
                             nozzle_diameter_mm,
                             bridge_flow_ratio,
@@ -1554,6 +1662,12 @@ impl ArachnePerimeters {
                             context,
                             overhang_annotations_consumed,
                         )?;
+                        reorient_steep_wall_groups(
+                            &mut [(&mut walls, contour_flags.as_slice())],
+                            region,
+                            lower_footprint,
+                            steep_params,
+                        );
                         commit_wall_sequence(&mut walls, sequence);
                         for w in walls {
                             output.push_wall_loop(w)?;
@@ -1579,14 +1693,13 @@ impl ArachnePerimeters {
         }
 
         // Outer wall only (single-wall region, or inner pass failed).
-        let mut walls = self.build_walls(
+        let (mut walls, contour_flags) = self.build_walls(
             &outer_lines,
             region,
             z,
             paint_outline,
             params,
             contour_should_be_ccw,
-            g7_reverse,
             layer_height_mm,
             nozzle_diameter_mm,
             bridge_flow_ratio,
@@ -1594,6 +1707,12 @@ impl ArachnePerimeters {
             context,
             overhang_annotations_consumed,
         )?;
+        reorient_steep_wall_groups(
+            &mut [(&mut walls, contour_flags.as_slice())],
+            region,
+            lower_footprint,
+            steep_params,
+        );
         commit_wall_sequence(&mut walls, sequence);
         for w in walls {
             output.push_wall_loop(w)?;

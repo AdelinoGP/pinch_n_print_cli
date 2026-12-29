@@ -269,29 +269,40 @@ display = "Minimum longest-dimension for narrow-island classification (mm)"
 group   = "Walls"
 
 # ── OrcaSlicer overhang/bridging config wiring (packet 149) ─────────────
-# Pure config registration only; not yet consumed. Grepped this file first:
 # extra_perimeters_on_overhangs and only_one_wall_top already exist above
-# (not duplicated); these 7 mirror arachne-perimeters.toml byte-for-byte.
+# (not duplicated); the overhang-reversal family mirrors
+# arachne-perimeters.toml byte-for-byte and is consumed by run_perimeters
+# (packet 55).
 
 [config.schema.detect_overhang_wall]
 type        = "bool"
 default     = true
 display     = "Detect overhang wall"
-description = "OrcaSlicer coBool key detect_overhang_wall (Orca default 1/true); gates the overhang-wall speed/reversal/extra-perimeter special-casing path. Not yet consumed by run_perimeters in this packet."
+description = "OrcaSlicer coBool key detect_overhang_wall (Orca default 1/true); selects the steep-overhang reversal decision point. When true, each island and class runs canonical detect_steep_overhang against the previous-layer footprint (threshold test with each loop's role width); when false, both classes are marked steep on every island that has a wall on eligible odd layers."
 group       = "Walls"
 
 [config.schema.overhang_reverse]
 type        = "bool"
 default     = false
 display     = "Reverse on overhang"
-description = "OrcaSlicer coBool key overhang_reverse; reverses the print direction of wall loops on odd layers containing overhang wall segments (anti-warping). Not yet consumed by run_perimeters in this packet."
+description = "OrcaSlicer coBool key overhang_reverse; reverses the print direction of wall loops in a steep island class on odd layers above the raft (layer_index % 2 == 1 && layer_index > support_raft_layers, per island and class). Off by default; disabled leaves wall order byte-identical."
 group       = "Walls"
 
 [config.schema.overhang_reverse_internal_only]
 type        = "bool"
 default     = false
 display     = "Reverse on overhang (internal walls only)"
-description = "OrcaSlicer coBool key overhang_reverse_internal_only; when true, only internal (non-outer) overhang wall lines are reversed. Not yet consumed by run_perimeters in this packet."
+description = "OrcaSlicer coBool key overhang_reverse_internal_only; when true, outer loops are skipped: always on the detect_overhang_wall=false arm, and on the detect arm unless the outer loop is fully unsupported (no segment lies in the lower footprint grown by half the nozzle diameter). Inner loops reverse whenever their island class is steep."
+group       = "Walls"
+
+[config.schema.overhang_reverse_threshold]
+type        = "float_or_percent"
+default     = "50%"
+min         = 0.0
+max         = 20.0
+unit        = "mm"
+display     = "Reverse on overhang threshold"
+description = "OrcaSlicer coFloatOrPercent key overhang_reverse_threshold (ratio_over = line_width, default 50%, literal max 20 mm); resolved per extrusion width. Values below EPSILON (1e-4 mm, including 0) mark every wall class steep on eligible odd layers. Otherwise a wall is steep when any segment exits the previous-layer footprint offset by threshold - 0.5 * width, using each loop's role width (outer wall width at perimeter_index 0, inner wall width otherwise); classic has no arachne half-nozzle second arm. Percent magnitudes are exempt from the literal max."
 group       = "Walls"
 
 [config.schema.min_width_top_surface]

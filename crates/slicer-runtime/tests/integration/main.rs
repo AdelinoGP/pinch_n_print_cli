@@ -114,6 +114,7 @@ fn structured_support_identity() {
 }
 mod arachne_wall_width_follows_config_tdd;
 mod classic_min_width_top_surface_tdd;
+mod classic_overhang_reverse_tdd;
 mod classic_wall_width_resolution_tdd;
 mod core_module_components_tdd;
 mod core_module_macro_adoption_tdd;

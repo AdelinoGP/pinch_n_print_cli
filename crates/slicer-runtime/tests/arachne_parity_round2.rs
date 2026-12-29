@@ -280,7 +280,10 @@ fn run_real_arachne_guest(layer_index: u32, wall_sequence: &str) {
     );
     config.insert(
         "overhang_reverse_threshold".to_string(),
-        ConfigValue::Float(0.0),
+        ConfigValue::FloatOrPercent {
+            value: 50.0,
+            is_percent: true,
+        },
     );
     config.insert("bridge_flow".to_string(), ConfigValue::Float(1.0));
     config.insert("thick_bridges".to_string(), ConfigValue::Bool(false));

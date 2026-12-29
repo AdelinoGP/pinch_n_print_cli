@@ -61,7 +61,10 @@ fn config_with_min_feature_size(percent: f64) -> ConfigView {
     );
     fields.insert(
         "overhang_reverse_threshold".to_string(),
-        ConfigValue::Float(0.0),
+        ConfigValue::FloatOrPercent {
+            value: 50.0,
+            is_percent: true,
+        },
     );
     fields.insert("bridge_flow".to_string(), ConfigValue::Float(1.0));
     fields.insert("thick_bridges".to_string(), ConfigValue::Bool(false));

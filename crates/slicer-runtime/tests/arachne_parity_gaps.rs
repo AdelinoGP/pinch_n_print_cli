@@ -129,7 +129,7 @@ fn base_config(wall_loops: i64) -> ConfigViewBuilder {
         .bool("detect_overhang_wall", true)
         .bool("overhang_reverse", false)
         .bool("overhang_reverse_internal_only", false)
-        .float("overhang_reverse_threshold", 0.0)
+        .float_or_percent("overhang_reverse_threshold", 50.0, true)
         .float("bridge_flow", 1.0)
         .bool("thick_bridges", false)
         .float("seam_candidate_angle_threshold_deg", 30.0)
@@ -466,16 +466,11 @@ fn arachne_parity_pipeline_percent_config_type_for_arachne_keys() {
 /// With `detect_overhang_wall` off and `overhang_reverse` on, OrcaSlicer
 /// unconditionally marks contour and holes "steep" and reverses wall loop
 /// direction on odd layers (`PerimeterGenerator.cpp`'s `traverse_loops` /
-/// `traverse_extrusions`). That arm is live in `arachne-perimeters`
-/// (`g7_reverse` in `run_perimeters`); this test pins the observable
-/// direction flip.
-///
-/// **Not covered here:** canonical `detect_steep_overhang` (the
-/// `detect_overhang_wall == true` arm, which reads
-/// `overhang_reverse_threshold`) and `overhang_reverse_internal_only`.
-/// Ticket 185 removed the threshold declaration and its discarded read as
-/// Rule 1 declaration-only work and returned the feature to the queue;
-/// ticket 186 owns re-adding the family with the per-loop decision point.
+/// `traverse_extrusions`). With `detect_overhang_wall` on, canonical
+/// `detect_steep_overhang` runs the per-island threshold test against the
+/// previous-layer footprint. Both arms are gated on `layer_id > raft_layers`.
+/// This test pins the observable direction flips for the no-detect arm, the
+/// detect arm, and the raft gate.
 #[test]
 fn arachne_parity_pipeline_overhang_reverse_flips_odd_layer_walls() {
     let regions = vec![square_region(10.0, 0.4)];
@@ -504,6 +499,61 @@ fn arachne_parity_pipeline_overhang_reverse_flips_odd_layer_walls() {
          overhang_reverse=true = {reversed_area:.4} mm² vs false = \
          {normal_area:.4} mm² (flipped: {direction_flipped}) | ref: \
          PerimeterGenerator.cpp `traverse_loops`/`traverse_extrusions`"
+    );
+
+    // Detect arm: an overhanging outer wall that leaves the previous-layer
+    // footprint reverses on an odd layer under the 50% threshold.
+    let overhang_region = SliceRegionViewBuilder::new()
+        .object_id("obj-1")
+        .region_id(1)
+        .z(0.2)
+        .add_polygon(fixtures::square_mm(10.0))
+        .overhang_areas(vec![fixtures::square_mm(10.0)])
+        .previous_layer_boundary(vec![fixtures::square_mm(9.0)])
+        .build();
+    let detect_regions = vec![overhang_region];
+    let detect_reversed = base_config(2)
+        .bool("detect_overhang_wall", true)
+        .bool("overhang_reverse", true)
+        .float_or_percent("overhang_reverse_threshold", 50.0, true)
+        .build();
+    let detect_normal = base_config(2)
+        .bool("detect_overhang_wall", true)
+        .bool("overhang_reverse", false)
+        .float_or_percent("overhang_reverse_threshold", 50.0, true)
+        .build();
+    let detect_on = run_walls(&detect_reversed, &detect_regions, 1);
+    let detect_off = run_walls(&detect_normal, &detect_regions, 1);
+    let detect_on_area = signed_area_mm2(&outer_wall(&detect_on).path.points);
+    let detect_off_area = signed_area_mm2(&outer_wall(&detect_off).path.points);
+    assert!(
+        detect_on_area * detect_off_area < 0.0,
+        "overhang_reverse detect arm | expected: odd-layer steep outer wall \
+         reversed under detect_overhang_wall=true and 50% threshold; got \
+         {detect_on_area:.4} mm² vs {detect_off_area:.4} mm²"
+    );
+
+    // Raft gate: with one raft layer, layer 1 is not above the raft and must
+    // not reverse even on the no-detect arm.
+    let raft_reversed = base_config(2)
+        .int("support_raft_layers", 1)
+        .bool("detect_overhang_wall", false)
+        .bool("overhang_reverse", true)
+        .build();
+    let raft_normal = base_config(2)
+        .int("support_raft_layers", 1)
+        .bool("detect_overhang_wall", false)
+        .bool("overhang_reverse", false)
+        .build();
+    let raft_on = run_walls(&raft_reversed, &regions, 1);
+    let raft_off = run_walls(&raft_normal, &regions, 1);
+    let raft_on_area = signed_area_mm2(&outer_wall(&raft_on).path.points);
+    let raft_off_area = signed_area_mm2(&outer_wall(&raft_off).path.points);
+    assert!(
+        raft_on_area * raft_off_area > 0.0,
+        "overhang_reverse raft gate | expected: layer 1 is not reversed when \
+         support_raft_layers=1 (canonical layer_id > raft_layers); got \
+         {raft_on_area:.4} mm² vs {raft_off_area:.4} mm²"
     );
 }
 

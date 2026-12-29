@@ -53,6 +53,10 @@ fn config_one_outer_wall() -> ConfigView {
         .bool("thick_bridges", false)
         .int("extra_perimeters", 0)
         .int("support_raft_layers", 0)
+        .bool("detect_overhang_wall", true)
+        .bool("overhang_reverse", false)
+        .bool("overhang_reverse_internal_only", false)
+        .float_or_percent("overhang_reverse_threshold", 50.0, true)
         .int("wall_loops", 1)
         .float("line_width", 0.4)
         // Fail-closed migration keys (classic-perimeters.toml manifest defaults).

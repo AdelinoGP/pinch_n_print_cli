@@ -95,6 +95,7 @@ is the authoritative catalog of their defaults and ranges.
 | `overhang_flow_ratio` | float | `—` | — | — | `arachne-perimeters` |
 | `overhang_reverse` | bool | `false` | — | — | `arachne-perimeters` |
 | `overhang_reverse_internal_only` | bool | `false` | — | — | `arachne-perimeters` |
+| `overhang_reverse_threshold` | float_or_percent | `"50%"` | [0.0, 20.0] | — | `arachne-perimeters` |
 | `precise_outer_wall` | bool | `false` | — | — | `arachne-perimeters` |
 | `resolution` | float | `0.01` | >= 0.0 | — | `arachne-perimeters` |
 | `seam_candidate_angle_threshold_deg` | float | `30.0` | [0.0, 180.0] | — | `arachne-perimeters` |
@@ -160,6 +161,7 @@ is the authoritative catalog of their defaults and ranges.
 | `overhang_flow_ratio` | float | `—` | — | — | `classic-perimeters` |
 | `overhang_reverse` | bool | `false` | — | — | `classic-perimeters` |
 | `overhang_reverse_internal_only` | bool | `false` | — | — | `classic-perimeters` |
+| `overhang_reverse_threshold` | float_or_percent | `"50%"` | [0.0, 20.0] | — | `classic-perimeters` |
 | `perimeter_arc_tolerance` | float | `0.0125` | [0.0, 1.0] | — | `classic-perimeters` |
 | `precise_outer_wall` | bool | `false` | — | — | `classic-perimeters` |
 | `resolution` | float | `0.01` | >= 0.0 | — | `classic-perimeters` |
@@ -1569,11 +1571,14 @@ Keys registered on both `classic-perimeters` and `arachne-perimeters` mirroring 
 | `detect_overhang_wall` | bool | `true` | — | `classic-perimeters`, `arachne-perimeters` |
 | `overhang_reverse` | bool | `false` | — | `classic-perimeters`, `arachne-perimeters` |
 | `overhang_reverse_internal_only` | bool | `false` | — | `classic-perimeters`, `arachne-perimeters` |
+| `overhang_reverse_threshold` | float_or_percent | `"50%"` | `[0.0, 20.0] mm` literal max; percent magnitudes exempt | `classic-perimeters`, `arachne-perimeters` |
 | `extra_perimeters_on_overhangs` | bool | `false` | — | `classic-perimeters`, `arachne-perimeters` (re-published on `arachne-perimeters`; `classic-perimeters` has carried this key since packet 108 / T-077) |
 
-**`detect_overhang_wall`** — when `true`, the perimeter generator identifies wall segments that overhang the layer below for downstream overhang-aware handling (speed/fan classification, reversal). Registered by packet 149; the detection/classification consumer remains the existing `overhang-classifier-default` finalization module (see `docs/15_config_keys_reference.md` "Overhang speed key consumption" note below), not new code in the perimeter modules themselves.
+**`detect_overhang_wall`** — when `true`, both perimeter holders run canonical `detect_steep_overhang` (`PerimeterGenerator.cpp`): a per-island, per-class threshold test against the region's previous-layer footprint, evaluated on eligible odd layers above the raft (`layer_index % 2 == 1 && layer_index > support_raft_layers`). When `false`, both contour and hole classes are marked steep on every island that has a wall on those eligible layers. The overhang speed/fan classification consumer remains the existing `overhang-classifier-default` finalization module (see "Overhang speed key consumption" below).
 
-**`overhang_reverse`** / **`overhang_reverse_internal_only`** — mirror OrcaSlicer's wall-winding-reversal options for overhang segments (alternating print direction to reduce sagging on printed-in-air perimeters; `_internal_only` restricts reversal to internal, non-outer-visible walls). Registered by packet 149 with OrcaSlicer's own defaults (`false`/`false`). **Gap, not yet closed:** no code path currently changes wall winding or direction based on these keys.
+**`overhang_reverse`** / **`overhang_reverse_internal_only`** — mirror OrcaSlicer's wall-winding-reversal options (alternating print direction to reduce sagging on printed-in-air perimeters). The decision is live in both `classic-perimeters` and `arachne-perimeters`, scoped per **island** and per **class** (contour vs hole): once any wall of an island/class is steep, every closed loop of that island/class reverses. `overhang_reverse` defaults to `false` and gates the whole pass (disabled leaves emitted wall order unchanged). `overhang_reverse_internal_only` skips outer loops (`perimeter_index == 0`): always on the `detect_overhang_wall=false` arm, and on the detect arm unless the outer loop is fully unsupported (no segment lies in the lower footprint grown by `0.5 * nozzle_diameter`, matching canonical `lower_slices_polygons()` / `lower_polygons_series->back()`). `overhang_reverse_threshold` is resolved per extrusion width: `0` (below `EPSILON`) marks every class steep unconditionally; otherwise a wall is steep when a segment exits the previous-layer footprint offset by `threshold - 0.5 * width`. Arachne uses its per-path width from canonical `thick_polyline_to_multi_path` and adds the half-nozzle second arm (`erOverhangPerimeter`); classic uses the role width (`outer_wall_line_width` at `perimeter_index == 0`, `inner_wall_line_width` otherwise) with no second arm.
+
+**`overhang_reverse_threshold`** — OrcaSlicer `coFloatOrPercent` key (`ratio_over = line_width`, default `50%`, `min = 0`, literal `max = 20` mm). Declared on both perimeter manifests; percent magnitudes (`50%`, `100%`) are exempt from the literal max while a literal `25` is rejected at resolution. Values below `EPSILON` (1e-4 mm) mean "reverse every eligible odd layer".
 
 **`extra_perimeters_on_overhangs`** — already present on `classic-perimeters` since packet 108/T-077 (see the generated **Module-owned config keys** table above); packet 149 re-publishes it on `arachne-perimeters` for cross-generator parity. When `true`, adds extra perimeter loops specifically over overhang regions to improve their surface strength.
 
@@ -1624,7 +1629,7 @@ Defaults and source-of-truth live in
 | `wall_loops` | int | `2` | >= 1 | User-facing per-region perimeter count; consumed as `max_bead_count = 2 × wall_loops` (Orca `WallToolPaths.cpp:525`). |
 | `wall_direction` | string | `"counter_clockwise"` | `counter_clockwise`, `clockwise` | Contour (outer-surface) winding direction; holes are always wound opposite the contour. |
 | `only_one_wall_first_layer` | bool | `false` | — | When `true`, forces a single wall (`max_bead_count = 2`) on layer 0 instead of `wall_loops`. |
-| `overhang_reverse_threshold` | float_or_percent | `"0.0"` | [0.0, 10.0] mm | Overhang-steepness threshold for `overhang_reverse`; `0` treats every overhang as steep and reverses. |
+| `overhang_reverse_threshold` | float_or_percent | `"50%"` | [0.0, 20.0] mm literal max; percent magnitudes exempt | Overhang-steepness threshold for `overhang_reverse`; resolved per extrusion width on both holders; `0` treats every overhang as steep and reverses. |
 | `wall_maximum_resolution` | float | `0.05` | [0.001, 10.0] mm | Minimum wall line-segment length (mm) for Arachne wall simplification; replaces `meshfix_maximum_resolution` on the wall path. |
 | `wall_maximum_deviation` | float | `0.005` | [0.0001, 1.0] mm | Allowed positional error (mm) for Arachne wall simplification; replaces `meshfix_maximum_deviation` on the wall path. |
 
@@ -1634,7 +1639,7 @@ Defaults and source-of-truth live in
 
 **`only_one_wall_first_layer`** — OrcaSlicer `only_one_wall_first_layer` (`coBool`, `PrintConfig.cpp:1513-1517`). On layer 0 the perimeter generator forces `loop_number = 0` — a single outer wall — regardless of `wall_loops` (`PerimeterGenerator.cpp:2137-2139`). Also registered on `classic-perimeters` (see the "Walls (packet 104)" table above). Closes G2.
 
-**`overhang_reverse_threshold`** — OrcaSlicer `overhang_reverse_threshold` (`coFloatOrPercent`, `PerimeterGenerator.cpp`). Advisory companion to `overhang_reverse` / `overhang_reverse_internal_only` (see "Overhangs (packet 149)" above): when `0`, overhang detection treats every overhang as steep and reverses wall direction on odd layers. Closes G7.
+**`overhang_reverse_threshold`** — OrcaSlicer `overhang_reverse_threshold` (`coFloatOrPercent`, `PerimeterGenerator.cpp`; manifest default `"50%"`, literal max `20` mm, percent magnitudes exempt from the literal max). Live on both `arachne-perimeters` and `classic-perimeters` (see "Overhangs (packet 149)" above): resolved against each extrusion width, `0` (or any value below `EPSILON`) marks every class steep on eligible odd layers above the raft, otherwise the threshold test compares the segment against the previous-layer footprint offset by `threshold - 0.5 * width`. Arachne resolves per constant-width path (`thick_polyline_to_multi_path` segment-width split/max) and adds the half-nozzle second arm; classic resolves against the role width (`outer_wall_line_width` for outer loops, `inner_wall_line_width` otherwise) with no second arm. Closes G7.
 
 **`wall_maximum_resolution`** / **`wall_maximum_deviation`** — OrcaSlicer `wall_maximum_resolution` / `wall_maximum_deviation` (`coFloat`, `PrintConfig.cpp`, upstream defaults `0.5` mm / `0.025` mm; PnP manifest defaults state the CODE fallbacks `0.05` mm / `0.005` mm per the reconcile guard — the code-vs-upstream default divergence is logged as `D-168-ARACHNE-SIMPLIFY-FALLBACKS-TIGHTER-THAN-CANONICAL`). These REPLACE `meshfix_maximum_resolution` / `meshfix_maximum_deviation` for the Arachne wall path (Orca `WallToolPaths.cpp`); they are wired directly (no `min()`/merge) into `ArachneParams.smallest_line_segment_squared` / `allowed_error_distance_squared` as mm² (squared). The third upstream tolerance `meshfix_maximum_extrusion_area_deviation` is a distinct parameter and intentionally NOT replaced here. Closes G9.
 

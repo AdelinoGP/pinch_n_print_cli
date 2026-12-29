@@ -213,7 +213,10 @@ fn arachne_perimeters_simple_square_produces_walls() {
                 ),
                 (
                     "overhang_reverse_threshold".to_string(),
-                    slicer_ir::ConfigValue::Float(0.0),
+                    slicer_ir::ConfigValue::FloatOrPercent {
+                        value: 50.0,
+                        is_percent: true,
+                    },
                 ),
                 (
                     "bridge_flow".to_string(),
