@@ -81,6 +81,10 @@ bridge_fill_holder      = { default = "rectilinear-infill", note = "holder of cl
 sparse_fill_holder      = { default = "rectilinear-infill", note = "holder of claim:sparse-fill (packet 37)" }
 internal_solid_fill_holder = { default = "rectilinear-infill", note = "holder of claim:internal-solid-fill (ADR-0076); canonical group_fills selects stInternalSolid from internal_solid_infill_pattern" }
 support_interface_fill_holder = { default = "traditional-support", note = "holder of claim:support-interface-fill (packet 16)" }
+machine_load_filament_time = { default = 0.0, range = ">= 0", note = "canonical coFloat, default 0.0 seconds (PrintConfig.cpp init_fff_params); charged on every ToolChange as part of the plain-sum load+unload+tool_change estimate addition (DEV-260(a))" }
+machine_unload_filament_time = { default = 0.0, range = ">= 0", note = "canonical coFloat, default 0.0 seconds (PrintConfig.cpp init_fff_params); charged on every ToolChange as part of the plain-sum load+unload+tool_change estimate addition (DEV-260(a))" }
+machine_tool_change_time = { default = 0.0, range = ">= 0", note = "canonical coFloat, default 0.0 seconds (PrintConfig.cpp init_fff_params); charged on every ToolChange as part of the plain-sum load+unload+tool_change estimate addition (DEV-260(a))" }
+time_cost = { default = 0.0, range = ">= 0", note = "canonical coFloat, default 0.0 money/h (PrintConfig.cpp init_fff_params); prices the estimated print hour in the footer (`; printer cost = time_cost * total_time_s / 3600.0`, PnP label, DEV-260(b)); negatives rejected (DEV-260(c))" }
 
 # Host config keys read directly from the CLI/JSON config source (not struct
 # fields). Each default is a named constant in code; the lock test ties the value

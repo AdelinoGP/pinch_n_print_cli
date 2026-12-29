@@ -170,6 +170,12 @@ fn mutate(cfg: &mut ResolvedConfig, field: &str) -> bool {
         | "machine_max_jerk_e" => {
             ConfigValue::List(vec![ConfigValue::Float(9.0), ConfigValue::Float(5.0)])
         }
+        // Option<f32> printer timing/cost keys (extract_float_or_first):
+        // default None, so 123.5 differs from every default in this group.
+        "machine_load_filament_time"
+        | "machine_unload_filament_time"
+        | "machine_tool_change_time"
+        | "time_cost" => ConfigValue::Float(123.5),
         // No arm: the roster test fails on this field until the table is
         // extended, which is the intended fail-closed behaviour.
         _ => return false,

@@ -54,6 +54,11 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "machine_max_speed_x",
     "machine_max_speed_y",
     "machine_max_speed_z",
+    // Packet orca-feature-gaps_29 (P49): printer timing and cost keys.
+    "machine_load_filament_time",
+    "machine_unload_filament_time",
+    "machine_tool_change_time",
+    "time_cost",
     // Authored on the `HOST_RUNTIME_KEYS` rows.
     "use_relative_e_distances",
     "thumbnail_path",

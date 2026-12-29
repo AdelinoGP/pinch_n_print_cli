@@ -29,7 +29,7 @@ use slicer_ir::{
 
 use crate::arc_fitter::{self, ArcRun, RunSegment, RunStart};
 use crate::compat::{self, CompatProfile};
-use crate::error::GCodeEmitError;
+use crate::error::{GCodeEmitError, PRINTER_TIMING_NEGATIVE};
 use crate::estimator::{EstimatorLimits, PrintEstimate};
 use crate::flavor::GcodeFlavor;
 use crate::serialize::{format_xyz, tolerance_for_role};
@@ -1719,6 +1719,36 @@ impl DefaultGCodeEmitter {
         Ok(())
     }
 
+    /// Fail-closed preflight for the P49 printer timing/cost keys
+    /// (`machine_load_filament_time`, `machine_unload_filament_time`,
+    /// `machine_tool_change_time`, `time_cost`): every configured value must
+    /// be finite and non-negative. Canonical only declares a GUI `min = 0`
+    /// hint and never enforces it; rejecting negatives here is the deliberate
+    /// ticket-113-class divergence recorded in DEV-260(c). Unset (`None`) keys
+    /// stay valid and cost-free.
+    fn validate_printer_timing_costs(&self) -> Result<(), GCodeEmitError> {
+        let cfg = &self.resolved_config;
+        for (key, value) in [
+            ("machine_load_filament_time", cfg.machine_load_filament_time),
+            (
+                "machine_unload_filament_time",
+                cfg.machine_unload_filament_time,
+            ),
+            ("machine_tool_change_time", cfg.machine_tool_change_time),
+            ("time_cost", cfg.time_cost),
+        ] {
+            if let Some(value) = value {
+                if !value.is_finite() || value < 0.0 {
+                    return Err(GCodeEmitError::Config(format!(
+                        "{PRINTER_TIMING_NEGATIVE}: {key} must be finite and non-negative, \
+                         got {value}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// `travel_slope` for `tool`, in degrees (default canonical `3.0`).
     fn travel_slope_for_tool(&self, tool: u32) -> f32 {
         self.tool_extension_f32(tool, "travel_slope", 3.0)
@@ -2743,6 +2773,9 @@ impl DefaultGCodeEmitter {
         // Fail-closed preflight for `z_hop_types` (packet 23), even on a
         // stream with no Z-hop.
         self.validate_z_hop_types()?;
+        // Fail-closed preflight for printer timing/cost keys (P49), even on a
+        // stream with no ToolChange.
+        self.validate_printer_timing_costs()?;
         // Fail-closed preflight for the seam/scarf/wipe key family (packet 31),
         // even on a stream with no closed loops.
         crate::scarf::SeamScarfConfig::from_resolved_config(&self.resolved_config)
@@ -3102,12 +3135,14 @@ impl DefaultGCodeEmitter {
         if !self.resolved_config.disable_m73 {
             crate::m73::inject_m73(&mut gcode_ir, &elapsed);
         }
+        let time_cost = f64::from(self.resolved_config.time_cost.unwrap_or(0.0));
         gcode_ir
             .commands
-            .extend(crate::m73::filament_stats_comment_block(
+            .extend(crate::m73::filament_stats_comment_block_with_time_cost(
                 &estimate,
                 &self.per_tool_filament_densities(),
                 &self.filament_costs,
+                time_cost,
             ));
         gcode_ir.metadata.estimated_print_time_s = estimate.total_time_s.round() as u32;
         stash_last_emit_estimate((estimate, limits, tool_diameters));
