@@ -523,6 +523,53 @@ fn waves_emitted_anchor_first_order_locked() {
     }
 }
 
+/// Emitted geometry must have finite coordinates, bounded positive widths,
+/// and the anchor-first order contract (a locked wave front must reach the
+/// supported material around the bridge).
+#[test]
+fn emitted_geometry_is_finite_width_bounded_and_anchored() {
+    let module = WaveOverhangs::from_config(&wave_config(3.0)).expect("config");
+    let region = supported_square_fixture();
+    let output = run(&module, std::slice::from_ref(&region));
+    let paths = output.solid_paths();
+    assert!(!paths.is_empty(), "fixture must emit paths");
+
+    let mut anchored = false;
+    for (path_index, path) in paths.iter().enumerate() {
+        assert!(
+            path.points.len() >= 2,
+            "path {path_index} must have at least two points"
+        );
+        for (point_index, point) in path.points.iter().enumerate() {
+            assert!(
+                point.x.is_finite()
+                    && point.y.is_finite()
+                    && point.z.is_finite()
+                    && point.width.is_finite()
+                    && point.flow_factor.is_finite(),
+                "path {path_index} point {point_index} has non-finite geometry: {point:?}"
+            );
+            assert!(
+                point.width > 0.0 && point.width <= NOZZLE_MM,
+                "path {path_index} point {point_index} width {} is outside (0, {NOZZLE_MM}]",
+                point.width
+            );
+            assert!(
+                point.flow_factor > 0.0,
+                "path {path_index} point {point_index} has non-positive flow_factor {}",
+                point.flow_factor
+            );
+            if !point_in_rect_mm(point.x, point.y, 0.0, 0.0, 10.0, 10.0) {
+                anchored = true;
+            }
+        }
+    }
+    assert!(
+        anchored,
+        "wave geometry must include anchor points on the supported material outside the bridge"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // AC-5
 // ---------------------------------------------------------------------------
@@ -1613,11 +1660,12 @@ fn thick_bridge_flow_uses_resolved_width_on_external_and_internal_fallbacks() {
     }
 }
 
-/// Packet 17 Shape B (AC-N8): wave's zero base-line-width context emits a
-/// zero-width bead, so the unchanged helper's degenerate guard returns the
-/// thick internal ratio verbatim rather than evaluating the PI formula.
+/// A zero `bridge_line_width` is the unset sentinel: the internal-bridge
+/// fallback must fall back to the nozzle width and emit an extrudable,
+/// finite thick-bridge flow factor rather than zero-width (no-extrusion)
+/// moves.
 #[test]
-fn unset_bridge_line_width_preserves_degenerate_ratio_fallback() {
+fn unset_bridge_line_width_falls_back_to_nozzle_width_for_thick_bridges() {
     let config = density_config_builder(1.0, 1.0)
         .float("bridge_line_width", 0.0)
         .float("internal_bridge_flow", 0.7)
@@ -1625,28 +1673,32 @@ fn unset_bridge_line_width_preserves_degenerate_ratio_fallback() {
         .build();
     let bridge = rect_mm(0.0, 0.0, 10.0, 10.0);
     let region = bridge_region(vec![bridge.clone()], vec![bridge], Vec::new());
-    let output = run_with(&config, &region).expect("internal degenerate fallback must emit");
+    let output = run_with(&config, &region).expect("internal fallback must emit");
     let internal: Vec<_> = output
         .solid_paths()
         .iter()
         .filter(|path| path.role == ExtrusionRole::InternalBridgeInfill)
         .collect();
-    let direct = bridging_flow(0.7, true, NOZZLE_MM, 0.0, LAYER_HEIGHT_MM);
-    assert_eq!(direct, 0.7);
-    assert!(!internal.is_empty());
+    let direct = bridging_flow(0.7, true, NOZZLE_MM, NOZZLE_MM, LAYER_HEIGHT_MM);
+    assert!(
+        direct.is_finite() && direct > 0.0,
+        "thick internal bridge factor must be positive and finite, got {direct}"
+    );
+    assert!(!internal.is_empty(), "internal fallback must emit paths");
 
     for path in &internal {
-        assert!(!path.points.is_empty());
+        assert!(path.points.len() >= 2);
         for point in &path.points {
-            assert_eq!(
-                point.width, 0.0,
-                "wave's zero line width must reach the wire"
+            assert!(
+                (point.width - NOZZLE_MM).abs() < 1e-6,
+                "unset bridge_line_width must fall back to the nozzle width {NOZZLE_MM}, got {}",
+                point.width
             );
-            assert_eq!(
-                point.flow_factor, 0.7,
-                "the zero-bead guard must preserve the thick internal ratio exactly"
+            assert!(
+                (point.flow_factor - direct).abs() < 1e-6,
+                "thick internal bridge factor must equal the canonical call {direct}, got {}",
+                point.flow_factor
             );
-            assert_eq!(point.flow_factor, direct);
         }
     }
 }

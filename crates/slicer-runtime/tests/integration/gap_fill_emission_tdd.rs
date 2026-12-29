@@ -18,11 +18,12 @@
 //!   `spacing = line_width_to_spacing(0.4, 0.2) ≈ 0.3571 mm`. Outer wall at
 //!   `0.5 × spacing`, inner wall at `0.5 × (ext_spacing + perimeter_spacing)`
 //!   = spacing, leaving a core of `1.8 − 0.3571 − 2 × 0.3571 ≈ 0.7286 mm`.
-//! - The infill inset is `spacing − infill_wall_overlap = 0.3571 − 0 = 0.3571`
-//!   mm per side, so the infill region needs `2 × 0.3571 ≈ 0.7143` mm of
-//!   core and the 0.7286 mm core fits: `offset(core, −0.3571)` still yields a
-//!   hairline (~0.014 mm) strip. This hairline is CANONICAL (spacing-derived
-//!   inset, not raw width) and its centroid lies inside the arm footprint.
+//! - The canonical classic infill inset is
+//!   `spacing / 2 − infill_wall_overlap = 0.1786 − 0 = 0.1786` mm per side
+//!   (canonical `process_classic` measures half the perimeter flow spacing
+//!   from the innermost wall centerline), so the 0.7286 mm core retains a
+//!   sub-line-width infill strip (~0.33 mm) whose centroid lies inside the arm
+//!   footprint; the perimeter-to-infill transition gap is still collected.
 //!
 //! - The infill-transition gap is `diff(offset(core, −0.5×0.4), offset(infill, +0.5×0.4))`
 //!   ≈ a 0.3 mm × 6.4 mm strip whose medial-axis spine (~6 mm) passes the
@@ -43,14 +44,13 @@ use slicer_sdk::views::SliceRegionView;
 /// With `wall_loops = 2` and `outer/inner_wall_line_width = 0.4 mm`:
 /// after two wall insets (Flow-spacing based per packet 185's D-105 closure;
 /// outer at ~0.179, inner at ~0.357, total ~0.536 mm per side) the core is
-/// ≈0.73 mm × 6.93 mm. The infill inset is `spacing − overlap` ≈ 0.357 mm
-/// per side, which needs 0.714 mm of core; the residual hairline infill
-/// strip is ~0.014 mm wide — canonical (spacing-derived) and NOT an empty
-/// infill region. The infill-transition gap collection yields a
-/// ~0.3 mm × 6.4 mm strip (`offset(core, -0.2)` diffed against the grown
-/// infill) that becomes the gap polygon. A WIDE region instead keeps a
-/// non-empty infill area and produces no gap (see `no_gaps_case`), which is
-/// the OrcaSlicer-parity discriminator.
+/// ≈0.73 mm × 6.93 mm. The canonical infill inset is `spacing / 2 − overlap`
+/// ≈ 0.179 mm per side, leaving a sub-line-width infill strip (~0.33 mm) —
+/// canonical and NOT an empty infill region. The infill-transition gap
+/// collection yields a ~0.3 mm × 6.4 mm strip (`offset(core, -0.2)` diffed
+/// against the grown infill) that becomes the gap polygon. A WIDE region
+/// instead keeps a non-empty infill area and produces no gap (see
+/// `no_gaps_case`), which is the OrcaSlicer-parity discriminator.
 fn make_thin_arm_region(z: f32) -> SliceRegionView {
     // CCW winding: BL → BR → TR → TL
     let poly = ExPolygon {
@@ -89,12 +89,10 @@ fn make_thin_arm_region(z: f32) -> SliceRegionView {
 /// - Every GapFill polyline's TOTAL length is ≥ 0.5 mm (AC-4 contract; this
 ///   mirrors the production filter, which sums segment lengths — it is NOT a
 ///   per-segment guarantee).
-/// - `infill_areas` contains no polygon with a NON-HAIRLINE width whose
-///   centroid lies inside the arm bounding box: since packet 185's D-105
-///   closure the infill inset is Flow spacing minus overlap (0.3571 mm per
-///   side at these values), which leaves a canonical hairline residual strip
-///   (~0.014 mm) whose centroid sits inside the arm. A wide (>0.1 mm)
-///   residual would still indicate the gap was NOT consumed by gap-fill.
+/// - `infill_areas` contains no polygon wider than one line width whose
+///   centroid lies inside the arm bounding box: the canonical half-spacing
+///   infill inset leaves a sub-line-width strip (~0.33 mm), while a
+///   full-core residual (> one line width) would indicate a broken inset.
 #[test]
 fn gap_fill_emitted_for_narrow_gap() {
     let inner_w = 0.4_f32;
@@ -192,22 +190,21 @@ fn gap_fill_emitted_for_narrow_gap() {
         );
     }
 
-    // The gap must be consumed by gap-fill, not left as residual infill area.
-    // For the 1.8 mm × 8 mm arm fixture: the ~0.73 mm core is below the full
-    // 0.7143 mm spacing-derived infill inset, so the infill region collapses
-    // to a canonical HAIRLINE residual (see the module docs) whose centroid
-    // legitimately sits inside the arm footprint. We verify no *wide*
-    // (> 0.1 mm, i.e. beyond the hairline) residual infill polygon centroid
-    // falls inside the arm footprint.
+    // The perimeter-to-infill transition gap must be filled by gap-fill; the
+    // small infill strip left by the canonical half-spacing inset is
+    // legitimate. For the 1.8 mm × 8 mm arm fixture the ~0.73 mm core keeps a
+    // sub-line-width infill strip (~0.33 mm) whose centroid sits inside the
+    // arm. We verify no residual wider than one line width survives inside the
+    // arm footprint.
     let arm_x_min = mm_to_units(-0.8);
     let arm_x_max = mm_to_units(0.8);
     let arm_y_min = mm_to_units(-4.1);
     let arm_y_max = mm_to_units(4.1);
-    // Hairline residual width bound (mm): anything wider than this inside the
-    // arm means a real infill region survived the gap-fill consumption.
+    // Canonical residual strip width bound (mm): one line width. Anything
+    // wider inside the arm means the infill inset under-consumed the core.
     // Width proxy: the residual strip's minimum bounding-box extent, the same
     // measure the perimeter modules use for width classification.
-    let hairline_max_width_mm = 0.1_f64;
+    let max_infill_strip_width_mm = f64::from(inner_w);
 
     for call_areas in output.infill_areas() {
         for area in call_areas {
@@ -235,9 +232,9 @@ fn gap_fill_emitted_for_narrow_gap() {
             }
             let width_mm = ((max_x - min_x) as f64).min((max_y - min_y) as f64) / 10_000.0;
             assert!(
-                width_mm <= hairline_max_width_mm,
+                width_mm <= max_infill_strip_width_mm,
                 "infill_area centroid ({}, {}) lies inside the arm region with width \
-                 {width_mm:.4} mm > hairline bound {hairline_max_width_mm} mm — a real \
+                 {width_mm:.4} mm > strip bound {max_infill_strip_width_mm} mm — a real \
                  infill region survived; gap was not consumed",
                 cx,
                 cy

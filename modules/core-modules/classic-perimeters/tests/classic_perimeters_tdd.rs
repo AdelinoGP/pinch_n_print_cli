@@ -344,11 +344,14 @@ fn infill_boundary_inset_uses_flow_spacing_not_raw_width() {
     let max_x = contour.points.iter().map(|p| p.x).max().unwrap() as f64;
     let actual_side_mm = (max_x - min_x) / 10_000.0;
     let spacing = line_width_to_spacing(line_width, layer_height).unwrap() as f64;
-    let expected_side_mm = 10.0 - line_width as f64 - 2.0 * spacing;
+    // Canonical `process_classic`: the single wall centerline is inset by
+    // `ext_perimeter_spacing / 2` (half the flow spacing), then the overlap
+    // (held at 0 here) is subtracted.
+    let expected_side_mm = 10.0 - line_width as f64 - spacing;
 
     assert!(
         (actual_side_mm - expected_side_mm).abs() < 0.01,
-        "infill boundary must use flow spacing {spacing}, not raw width {line_width}: expected side {expected_side_mm}, got {actual_side_mm}"
+        "infill boundary must use half the flow spacing {spacing}/2, not raw width {line_width}: expected side {expected_side_mm}, got {actual_side_mm}"
     );
     assert!(
         (actual_side_mm - (10.0 - 3.0 * line_width as f64)).abs() > 0.03,

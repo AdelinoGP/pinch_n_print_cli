@@ -968,6 +968,59 @@ fn nozzle_04_control_matches_pre_fix_fingerprint() {
     );
 }
 
+/// Canonical `FillRectilinear::fill_surface_by_lines` starts full-infill scan
+/// lines at `bbox.min + spacing/2` (bridges run at 100% density), not on the
+/// polygon boundary; a boundary row is discarded by the linker's overlap clip
+/// and leaves the bridge fill short of the inner wall.
+#[test]
+fn bridge_scan_rows_start_half_spacing_inside_the_polygon_boundary() {
+    let config = baseline_config()
+        .float("line_width", 0.45)
+        .float("bridge_line_width", 0.45)
+        .build();
+    let module = RectilinearInfill::from_config(&config).unwrap();
+    let region = make_bridge_region(0.0);
+    let mut output = InfillOutputBuilder::new();
+    module
+        .run_infill(0, &[region], &empty_paint_view(), &mut output, &config)
+        .unwrap();
+    let bridge_paths: Vec<_> = output
+        .solid_paths()
+        .iter()
+        .filter(|path| path.role == ExtrusionRole::BridgeInfill)
+        .collect();
+    assert!(bridge_paths.len() >= 20, "bridge fixture must emit rows");
+    let spacing_mm = slicer_core::flow::line_width_to_spacing(0.45, 0.2).unwrap();
+    let spacing_units = slicer_ir::mm_to_units(spacing_mm);
+    let mut rows: Vec<i64> = Vec::new();
+    for path in &bridge_paths {
+        assert!(path.points.len() >= 2);
+        for window in path.points.windows(2) {
+            assert!(
+                (window[0].y - window[1].y).abs() < 1e-4,
+                "angle-0 bridge row must be horizontal"
+            );
+        }
+        rows.push(slicer_ir::mm_to_units(path.points[0].y));
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    assert!(
+        (rows[0] - spacing_units / 2).abs() <= 2,
+        "first bridge row {} must sit half a spacing ({}) inside the polygon boundary",
+        rows[0],
+        spacing_units / 2
+    );
+    for pair in rows.windows(2) {
+        assert!(
+            ((pair[1] - pair[0]) - spacing_units).abs() <= 2,
+            "bridge rows must be one flow spacing apart, got {} vs {}",
+            pair[1] - pair[0],
+            spacing_units
+        );
+    }
+}
+
 /// Packet 17 Shape B (AC-N8): both rectilinear bridge arms derive the round
 /// thread from the resolved 0.6 mm bridge bead, not the 0.4 mm nozzle. The
 /// direct-call and absolute PI assertions are independent value anchors for
