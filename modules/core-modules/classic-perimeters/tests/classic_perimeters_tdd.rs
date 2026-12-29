@@ -133,6 +133,9 @@ fn auto_wall_factors_emit_absolute_volumetric_feedrates() {
             )
             .unwrap();
         let layer = LayerCollectionIR {
+            // Emit on layer 1: layer 0 is overridden by `initial_layer_speed`,
+            // which is not what these base/volumetric feedrate pins measure.
+            global_layer_index: 1,
             z: 0.2,
             ordered_entities: output
                 .wall_loops()
