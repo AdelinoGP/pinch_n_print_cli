@@ -1934,3 +1934,45 @@ fn p93_zaa_bounds() {
         Some(&ConfigValue::Float(0.05))
     );
 }
+
+/// Packet `orca-feature-gaps_08`: the skirt manifest enum domains and numeric
+/// bounds reject values before they can reach a `ConfigView`.
+#[test]
+fn skirt_keys_reject_invalid_enum_domains_and_out_of_range_angles() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/skirt-brim/skirt-brim.toml");
+    let wasm = manifest.with_extension("wasm");
+    let module = load_module_from_paths(&manifest, &wasm)
+        .unwrap_or_else(|error| panic!("real skirt-brim manifest must load: {error:?}"));
+    let bounds =
+        ConfigBoundsIndex::try_from_modules([&module]).expect("skirt-brim schema must reconcile");
+
+    for (key, value) in [("skirt_type", "outer_only"), ("draft_shield", "limited")] {
+        let source = HashMap::from([(key.to_string(), ConfigValue::String(value.to_string()))]);
+        let error = resolve_global_config(&source, &bounds)
+            .expect_err("an invalid skirt enum value must reject");
+        match error {
+            ConfigResolutionError::TypeMismatch {
+                key: rejected_key,
+                expected,
+                actual,
+            } => {
+                assert_eq!(rejected_key, key, "enum rejection must name {key}");
+                assert_eq!(
+                    expected, "one of the manifest-declared enum values",
+                    "enum rejection must come from the manifest domain"
+                );
+                assert!(
+                    actual.contains(value),
+                    "enum rejection must name the offending value {value:?}, got {actual:?}"
+                );
+            }
+            other => panic!("expected enum TypeMismatch for {key} = {value}, got {other:?}"),
+        }
+    }
+
+    let source = HashMap::from([("skirt_start_angle".to_string(), ConfigValue::Float(200.0))]);
+    let error = resolve_global_config(&source, &bounds)
+        .expect_err("skirt_start_angle above max 180 must reject");
+    assert_out_of_range(error, "skirt_start_angle", 200.0, None);
+}

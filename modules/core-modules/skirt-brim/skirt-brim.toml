@@ -95,16 +95,67 @@ max     = 2.0
 display = "Brim Object Gap"
 group   = "Skirt/Brim"
 
-# Canonical `min_skirt_length` (mm of filament). The port has no filament-flow
-# model, so a non-zero value fails closed at construction instead of silently
-# printing fewer loops than asked for. Author 0 (the canonical default) or
-# raise `skirt_loops`.
+[config.schema.skirt_type]
+type          = "enum"
+values        = ["combined", "perobject"]
+default       = "combined"
+display       = "Skirt Type"
+group         = "Skirt/Brim"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+# Canonical `min_skirt_length` (mm of filament): minimum extruded skirt length.
+# 0 disables loop expansion; a positive value appends outward rings (capped by
+# the module's `MAX_MIN_LENGTH_LOOPS`) until the target is met.
 [config.schema.min_skirt_length]
+type          = "float"
+default       = 0.0
+min           = 0.0
+display       = "Minimum Skirt Length"
+group         = "Skirt/Brim"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.skirt_start_angle]
+type          = "float"
+default       = -135.0
+min           = -180.0
+max           = 180.0
+display       = "Skirt Start Angle"
+group         = "Skirt/Brim"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.draft_shield]
+type          = "enum"
+values        = ["disabled", "enabled"]
+default       = "disabled"
+display       = "Draft Shield"
+group         = "Skirt/Brim"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.single_loop_draft_shield]
+type          = "bool"
+default       = false
+display       = "Single Loop Draft Shield"
+group         = "Skirt/Brim"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+# Host-owned filament diameter re-declared so `bind_module_config_view` admits
+# it. `ResolvedConfig::to_config_map` supplies the live scalar value; the
+# manifest default mirrors it for documentation and bare-module construction.
+[config.schema.filament_diameter]
+type          = "float"
+default       = 1.75
+min           = 0.1
+display       = "Filament Diameter"
+group         = "Skirt/Brim"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
+
+# Host-owned layer height re-declared for the `min_skirt_length` e-per-mm flow
+# model (canonical `Print::skirt_flow` reads the same resolved scalar).
+[config.schema.layer_height]
 type    = "float"
-default = 0.0
-min     = 0.0
-max     = 10000.0
-display = "Minimum Skirt Length"
+default = 0.2
+min     = 0.01
+display = "Layer Height"
 group   = "Skirt/Brim"
 
 [config.schema.belt_printer]

@@ -25,7 +25,7 @@
 
 mod geometry;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use slicer_ir::{
     ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth, PrintEntity, RegionKey,
@@ -34,6 +34,97 @@ use slicer_sdk::error::ModuleError;
 use slicer_sdk::host::OffsetJoinType;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{FinalizationModule, FinalizationOutputBuilder, LayerCollectionView};
+
+/// Safety cap on the number of rings `min_skirt_length` expansion may emit.
+///
+/// Canonical stops expanding when the offset polygon becomes empty, but an
+/// axis-aligned rectangle grown outward never collapses. A large enough target
+/// (`min_skirt_length = 1.0e9`) would otherwise allocate unbounded rings, so
+/// expansion stops here and returns `Ok` with the capped count.
+pub const MAX_MIN_LENGTH_LOOPS: u32 = 256;
+
+const DEFAULT_SKIRT_TYPE: &str = "combined";
+const DEFAULT_MIN_SKIRT_LENGTH_MM: f32 = 0.0;
+const DEFAULT_SKIRT_START_ANGLE_DEG: f32 = -135.0;
+const DEFAULT_DRAFT_SHIELD: &str = "disabled";
+const DEFAULT_SINGLE_LOOP_DRAFT_SHIELD: bool = false;
+const DEFAULT_LAYER_HEIGHT_MM: f32 = 0.2;
+const DEFAULT_FILAMENT_DIAMETER_MM: f32 = 1.75;
+
+/// Skirt grouping mode (`skirt_type` canonical enum).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SkirtType {
+    Combined,
+    PerObject,
+}
+
+/// 2D axis-aligned bounding box in millimetres.
+#[derive(Clone, Copy, Debug)]
+struct BBox2D {
+    x_min: f32,
+    y_min: f32,
+    x_max: f32,
+    y_max: f32,
+}
+
+impl BBox2D {
+    fn from_points(points: &[(f32, f32)]) -> Option<Self> {
+        let mut bbox: Option<Self> = None;
+        for &(x, y) in points {
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            bbox = Some(match bbox {
+                Some(current) => Self {
+                    x_min: current.x_min.min(x),
+                    y_min: current.y_min.min(y),
+                    x_max: current.x_max.max(x),
+                    y_max: current.y_max.max(y),
+                },
+                None => Self {
+                    x_min: x,
+                    y_min: y,
+                    x_max: x,
+                    y_max: y,
+                },
+            });
+        }
+        bbox
+    }
+
+    fn union(&self, other: &Self) -> Self {
+        Self {
+            x_min: self.x_min.min(other.x_min),
+            y_min: self.y_min.min(other.y_min),
+            x_max: self.x_max.max(other.x_max),
+            y_max: self.y_max.max(other.y_max),
+        }
+    }
+
+    /// Whether the two boxes, each grown outward by `offset`, intersect.
+    fn grown_intersects(&self, other: &Self, offset: f32) -> bool {
+        self.x_min - offset <= other.x_max + offset
+            && other.x_min - offset <= self.x_max + offset
+            && self.y_min - offset <= other.y_max + offset
+            && other.y_min - offset <= self.y_max + offset
+    }
+
+    fn width(&self) -> f32 {
+        self.x_max - self.x_min
+    }
+
+    fn height(&self) -> f32 {
+        self.y_max - self.y_min
+    }
+}
+
+/// One skirt grouping unit: the hull input points of one object (or merged
+/// cluster) and their bounding box.
+#[derive(Clone, Debug)]
+struct SkirtGroup {
+    bbox: BBox2D,
+    points: Vec<(f32, f32)>,
+}
 
 /// One generated bed-adhesion entity, addressed by its position in the input
 /// layer slice so `run_finalization` can place it through the output builder.
@@ -64,6 +155,18 @@ pub struct SkirtBrim {
     brim_object_gap: f32,
     min_skirt_length: f32,
     line_width: f32,
+    /// Skirt grouping mode: combined around all objects or per object.
+    skirt_type: SkirtType,
+    /// Start-corner angle in degrees for the first-layer innermost loop.
+    skirt_start_angle: f32,
+    /// Whether the skirt spans every layer (`draft_shield = "enabled"`).
+    draft_shield_enabled: bool,
+    /// Whether upper layers emit only the innermost skirt ring.
+    single_loop_draft_shield: bool,
+    /// Layer height in mm used by the extruded-length flow model.
+    layer_height: f32,
+    /// Filament diameter in mm used by the extruded-length flow model.
+    filament_diameter: f32,
     /// Initial-layer height in mm, used for the canonical flow spacing. `0.0`
     /// when neither `initial_layer_print_height` nor `layer_height` is
     /// readable, which falls back to `line_width` as the spacing.
@@ -93,9 +196,56 @@ impl SkirtBrim {
 
         let brim_object_gap = config.require_float("brim_object_gap")? as f32;
 
-        let min_skirt_length = config.require_float("min_skirt_length")? as f32;
+        let min_skirt_length = config
+            .get_float("min_skirt_length")
+            .unwrap_or(f64::from(DEFAULT_MIN_SKIRT_LENGTH_MM))
+            as f32;
 
         let line_width = config.require_float("line_width")? as f32;
+
+        // The five skirt decision keys default to their manifest values when
+        // absent from a partial/direct ConfigView; the registry seeds the same
+        // defaults into a production bound view.
+        let skirt_type = match config
+            .get_string("skirt_type")
+            .unwrap_or(DEFAULT_SKIRT_TYPE)
+        {
+            "combined" => SkirtType::Combined,
+            "perobject" => SkirtType::PerObject,
+            other => {
+                return Err(ModuleError::fatal(
+                    2,
+                    format!("skirt-brim: skirt_type must be \"combined\" or \"perobject\", got {other:?}"),
+                ));
+            }
+        };
+        let skirt_start_angle = config
+            .get_float("skirt_start_angle")
+            .unwrap_or(f64::from(DEFAULT_SKIRT_START_ANGLE_DEG))
+            as f32;
+        let draft_shield_enabled = match config
+            .get_string("draft_shield")
+            .unwrap_or(DEFAULT_DRAFT_SHIELD)
+        {
+            "disabled" => false,
+            "enabled" => true,
+            other => {
+                return Err(ModuleError::fatal(
+                        2,
+                        format!("skirt-brim: draft_shield must be \"disabled\" or \"enabled\", got {other:?}"),
+                    ));
+            }
+        };
+        let single_loop_draft_shield = config
+            .get_bool("single_loop_draft_shield")
+            .unwrap_or(DEFAULT_SINGLE_LOOP_DRAFT_SHIELD);
+        let layer_height = config
+            .get_float("layer_height")
+            .unwrap_or(f64::from(DEFAULT_LAYER_HEIGHT_MM)) as f32;
+        let filament_diameter = config
+            .get_float("filament_diameter")
+            .unwrap_or(f64::from(DEFAULT_FILAMENT_DIAMETER_MM))
+            as f32;
 
         // Canonical flow spacing needs the initial-layer height. The key is the
         // host's typed `initial_layer_print_height`, declared in this module's
@@ -108,20 +258,6 @@ impl SkirtBrim {
             .unwrap_or(0.0) as f32;
 
         let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
-        // On a tilted belt, skirt loops are not emitted (only belt brims along
-        // the contact band), so a profile's inherited `min_skirt_length > 0`
-        // (e.g. IdeaFormer IR3 V2's 4 mm) must not abort the slice.
-        if min_skirt_length > 0.0 && belt_floor.is_none() {
-            // Pinned semantics: the port has no filament-flow model, so a
-            // non-zero minimum cannot be honoured faithfully. Fail closed
-            // rather than silently print fewer loops than the config asks for.
-            return Err(ModuleError::fatal(
-                2,
-                "skirt-brim: min_skirt_length > 0 is unsupported by this port \
-                 (the module has no filament cross-section model); author 0 or \
-                 raise skirt_loops explicitly",
-            ));
-        }
 
         Ok(Self {
             skirt_loops,
@@ -131,6 +267,12 @@ impl SkirtBrim {
             brim_object_gap,
             min_skirt_length,
             line_width,
+            skirt_type,
+            skirt_start_angle,
+            draft_shield_enabled,
+            single_loop_draft_shield,
+            layer_height,
+            filament_diameter,
             first_layer_height,
             enabled,
             belt_floor,
@@ -154,7 +296,11 @@ impl SkirtBrim {
         }
 
         let spacing = self.flow_spacing();
-        let max_layer = (self.skirt_height as usize).min(layers.len());
+        let span = if self.draft_shield_enabled && self.skirt_loops > 0 {
+            layers.len()
+        } else {
+            (self.skirt_height as usize).min(layers.len())
+        };
         let first = layers[0];
         // Skirt entities are emitted before brim entities: canonical prints the
         // priming skirt first, then the adhesion brim, then the part.
@@ -163,6 +309,7 @@ impl SkirtBrim {
 
         // ---- Brim: contour-anchored concentric ring on layer 0 only --------
         let mut brim_points: Vec<(f32, f32)> = Vec::new();
+        let mut brim_points_by_object: HashMap<String, Vec<(f32, f32)>> = HashMap::new();
         if self.brim_width > 0.0 {
             let mut object_order: Vec<String> = Vec::new();
             let mut footprints: HashMap<String, Vec<ExPolygon>> = HashMap::new();
@@ -355,7 +502,17 @@ impl SkirtBrim {
                     // The contour is already in hand here; it is never
                     // re-derived from the beads.
                     for ex in &area {
-                        brim_points.extend(ex.contour.points.iter().map(slicer_ir::Point2::to_mm));
+                        let contour_points: Vec<(f32, f32)> = ex
+                            .contour
+                            .points
+                            .iter()
+                            .map(slicer_ir::Point2::to_mm)
+                            .collect();
+                        brim_points.extend(contour_points.iter().copied());
+                        brim_points_by_object
+                            .entry(object_id.clone())
+                            .or_default()
+                            .extend(contour_points);
                     }
 
                     // `tryExPolygonOffset`: the first line sits half a spacing
@@ -400,10 +557,142 @@ impl SkirtBrim {
             }
         }
 
-        // ---- Skirt: convex-hull anchored, `skirt_height` layers -----------
-        if self.skirt_loops > 0 && max_layer > 0 {
+        // ---- Skirt: convex-hull anchored, grouped/expanded per config -----
+        if self.skirt_loops > 0 && span > 0 {
+            for group in self.skirt_groups(layers, span, &brim_points, &brim_points_by_object) {
+                let hull = geometry::convex_hull(&group.points);
+                if hull.len() < 3 {
+                    continue;
+                }
+                let hull_poly = ExPolygon {
+                    contour: slicer_ir::Polygon {
+                        points: hull
+                            .iter()
+                            .map(|&(x, y)| slicer_ir::Point2::from_mm(x, y))
+                            .collect(),
+                    },
+                    holes: Vec::new(),
+                };
+                let ring_count = self.ring_count(&group.bbox);
+                if ring_count == 0 {
+                    continue;
+                }
+                let ring_step = if self.min_skirt_length > 0.0 {
+                    self.line_width.max(1e-4)
+                } else {
+                    spacing
+                };
+                // Outermost first: `Print::_make_skirt` generates inward to
+                // outward and its callers reverse before G-code export.
+                let mut loops: Vec<(u32, Vec<(f32, f32)>)> =
+                    Vec::with_capacity(usize::try_from(ring_count).unwrap_or(0));
+                for i in (0..ring_count).rev() {
+                    let distance = self.skirt_distance + spacing * 0.5 + (i as f32) * ring_step;
+                    let offset = geometry::offset(
+                        std::slice::from_ref(&hull_poly),
+                        distance,
+                        OffsetJoinType::Round,
+                        geometry::SKIRT_ARC_TOLERANCE_MM,
+                    );
+                    let Some(outer) = offset
+                        .iter()
+                        .max_by(|a, b| {
+                            geometry::ring_area_mm2(&a.contour)
+                                .partial_cmp(&geometry::ring_area_mm2(&b.contour))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .map(|ex| ex.contour.clone())
+                    else {
+                        continue;
+                    };
+                    loops.push((
+                        i,
+                        outer.points.iter().map(slicer_ir::Point2::to_mm).collect(),
+                    ));
+                }
+
+                for (layer_pos, layer) in layers.iter().take(span).enumerate() {
+                    let region_key = RegionKey {
+                        global_layer_index: layer.layer_index,
+                        object_id: "__skirt__".to_string(),
+                        region_id: 0,
+                        variant_chain: Vec::new(),
+                    };
+                    for (ring_index, loop_points) in &loops {
+                        if self.single_loop_draft_shield && layer_pos > 0 && *ring_index != 0 {
+                            continue;
+                        }
+                        let rotated;
+                        let contour_points: &[(f32, f32)] = if layer_pos == 0
+                            && *ring_index == 0
+                            && (self.skirt_start_angle - DEFAULT_SKIRT_START_ANGLE_DEG).abs()
+                                > 1.0e-6
+                        {
+                            rotated = rotate_rect_start(loop_points, self.skirt_start_angle);
+                            &rotated
+                        } else {
+                            loop_points
+                        };
+                        let contour = slicer_ir::Polygon {
+                            points: contour_points
+                                .iter()
+                                .map(|&(x, y)| slicer_ir::Point2::from_mm(x, y))
+                                .collect(),
+                        };
+                        let Some(path) =
+                            self.contour_path(&contour, layer.z, ExtrusionRole::Skirt, spacing)
+                        else {
+                            continue;
+                        };
+                        generated.push(GeneratedEntity {
+                            layer_pos,
+                            path,
+                            region_key: region_key.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
+        generated.extend(brim_entities);
+        if let Some(belt_floor) = self.belt_floor {
+            let mut clipped = Vec::with_capacity(generated.len());
+            for entity in generated {
+                let z = layers[entity.layer_pos].z;
+                for seg in belt_floor.clip_polyline_above_floor(&entity.path.points, z) {
+                    let mut path = entity.path.clone();
+                    path.points = seg;
+                    clipped.push(GeneratedEntity {
+                        layer_pos: entity.layer_pos,
+                        path,
+                        region_key: entity.region_key.clone(),
+                    });
+                }
+            }
+            return clipped;
+        }
+        generated
+    }
+
+    /// Partition the skirt input points into hull groups.
+    ///
+    /// `"combined"` returns one group around every occupied point (the
+    /// pre-packet global hull input). `"perobject"` buckets entities by
+    /// `region_key.object_id`, then merges any two object envelopes whose
+    /// boxes grown by `grouping_offset = skirt_distance + skirt_loops *
+    /// line_width` intersect, repeating to a fixed point (canonical
+    /// `Print::_make_skirt`'s union-find grouping). Surviving groups are
+    /// ordered by `(x_min, y_min)` so entity push order is deterministic.
+    fn skirt_groups(
+        &self,
+        layers: &[LayerSnapshot<'_>],
+        span: usize,
+        brim_points: &[(f32, f32)],
+        brim_points_by_object: &HashMap<String, Vec<(f32, f32)>>,
+    ) -> Vec<SkirtGroup> {
+        if self.skirt_type == SkirtType::Combined {
             let mut hull_points: Vec<(f32, f32)> = Vec::new();
-            for (layer_pos, layer) in layers.iter().take(max_layer).enumerate() {
+            for (layer_pos, layer) in layers.iter().take(span).enumerate() {
                 let mut layer_points: Vec<(f32, f32)> = Vec::new();
                 let mut layer_widths: Vec<f32> = Vec::new();
                 for entity in layer.entities {
@@ -451,92 +740,169 @@ impl SkirtBrim {
                     hull_points.extend(ex.contour.points.iter().map(slicer_ir::Point2::to_mm));
                 }
             }
-            hull_points.extend(brim_points);
+            hull_points.extend_from_slice(brim_points);
+            let Some(bbox) = BBox2D::from_points(&hull_points) else {
+                return Vec::new();
+            };
+            return vec![SkirtGroup {
+                bbox,
+                points: hull_points,
+            }];
+        }
 
-            let hull = geometry::convex_hull(&hull_points);
-            if hull.len() >= 3 {
-                let hull_poly = ExPolygon {
+        // Per-object bucket accumulation: each object gets the same layer-0
+        // raw points / higher-layer half-wall-width reconstruction as the
+        // combined path, plus its own layer-0 brim-area contour points.
+        let mut per_object: BTreeMap<String, Vec<(f32, f32)>> = BTreeMap::new();
+        for (layer_pos, layer) in layers.iter().take(span).enumerate() {
+            let mut layer_points: BTreeMap<String, Vec<(f32, f32)>> = BTreeMap::new();
+            let mut layer_widths: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+            for entity in layer.entities {
+                if matches!(entity.role, ExtrusionRole::Skirt | ExtrusionRole::Brim) {
+                    continue;
+                }
+                let object_id = entity.region_key.object_id.clone();
+                layer_points
+                    .entry(object_id.clone())
+                    .or_default()
+                    .extend(entity.path.points.iter().map(|p| (p.x, p.y)));
+                if entity.role == ExtrusionRole::OuterWall {
+                    layer_widths
+                        .entry(object_id)
+                        .or_default()
+                        .extend(entity.path.points.iter().map(|p| p.width));
+                }
+            }
+            for (object_id, points) in layer_points {
+                let target = per_object.entry(object_id.clone()).or_default();
+                if layer_pos == 0 {
+                    target.extend(points);
+                    continue;
+                }
+                let layer_hull = geometry::convex_hull(&points);
+                if layer_hull.len() < 3 {
+                    continue;
+                }
+                let layer_poly = ExPolygon {
                     contour: slicer_ir::Polygon {
-                        points: hull
+                        points: layer_hull
                             .iter()
                             .map(|&(x, y)| slicer_ir::Point2::from_mm(x, y))
                             .collect(),
                     },
                     holes: Vec::new(),
                 };
-                // Outermost first: `Print::_make_skirt` generates inward to
-                // outward and its callers reverse before G-code export.
-                let mut loops: Vec<Vec<(f32, f32)>> =
-                    Vec::with_capacity(usize::try_from(self.skirt_loops).unwrap_or(0));
-                for i in (0..self.skirt_loops).rev() {
-                    let distance = self.skirt_distance + spacing * 0.5 + (i as f32) * spacing;
-                    let offset = geometry::offset(
-                        std::slice::from_ref(&hull_poly),
-                        distance,
-                        OffsetJoinType::Round,
-                        geometry::SKIRT_ARC_TOLERANCE_MM,
-                    );
-                    let Some(outer) = offset
-                        .iter()
-                        .max_by(|a, b| {
-                            geometry::ring_area_mm2(&a.contour)
-                                .partial_cmp(&geometry::ring_area_mm2(&b.contour))
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        })
-                        .map(|ex| ex.contour.clone())
-                    else {
-                        continue;
-                    };
-                    loops.push(outer.points.iter().map(slicer_ir::Point2::to_mm).collect());
+                let widths = layer_widths
+                    .get(&object_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let anchor_width =
+                    geometry::modal_non_zero_width(widths).unwrap_or(self.line_width);
+                let contour = geometry::offset(
+                    std::slice::from_ref(&layer_poly),
+                    0.5 * anchor_width,
+                    OffsetJoinType::Round,
+                    geometry::BRIM_ARC_TOLERANCE_MM,
+                );
+                for ex in &contour {
+                    target.extend(ex.contour.points.iter().map(slicer_ir::Point2::to_mm));
                 }
+            }
+        }
+        for (object_id, points) in brim_points_by_object {
+            per_object
+                .entry(object_id.clone())
+                .or_default()
+                .extend(points.iter().copied());
+        }
 
-                for (layer_pos, layer) in layers.iter().take(max_layer).enumerate() {
-                    let region_key = RegionKey {
-                        global_layer_index: layer.layer_index,
-                        object_id: "__skirt__".to_string(),
-                        region_id: 0,
-                        variant_chain: Vec::new(),
-                    };
-                    for loop_points in &loops {
-                        let contour = slicer_ir::Polygon {
-                            points: loop_points
-                                .iter()
-                                .map(|&(x, y)| slicer_ir::Point2::from_mm(x, y))
-                                .collect(),
-                        };
-                        let Some(path) =
-                            self.contour_path(&contour, layer.z, ExtrusionRole::Skirt, spacing)
-                        else {
-                            continue;
-                        };
-                        generated.push(GeneratedEntity {
-                            layer_pos,
-                            path,
-                            region_key: region_key.clone(),
-                        });
+        let mut groups: Vec<SkirtGroup> = Vec::new();
+        for points in per_object.into_values() {
+            let Some(bbox) = BBox2D::from_points(&points) else {
+                continue;
+            };
+            groups.push(SkirtGroup { bbox, points });
+        }
+        let grouping_offset = self.skirt_distance + (self.skirt_loops as f32) * self.line_width;
+        loop {
+            let mut merged_any = false;
+            'restart: for i in 0..groups.len() {
+                for j in (i + 1)..groups.len() {
+                    if groups[i]
+                        .bbox
+                        .grown_intersects(&groups[j].bbox, grouping_offset)
+                    {
+                        let other = groups.remove(j);
+                        groups[i].bbox = groups[i].bbox.union(&other.bbox);
+                        groups[i].points.extend(other.points);
+                        merged_any = true;
+                        break 'restart;
                     }
                 }
             }
-        }
-
-        generated.extend(brim_entities);
-        if let Some(belt_floor) = self.belt_floor {
-            let mut clipped = Vec::with_capacity(generated.len());
-            for entity in generated {
-                let z = layers[entity.layer_pos].z;
-                for seg in belt_floor.clip_polyline_above_floor(&entity.path.points, z) {
-                    let mut path = entity.path.clone();
-                    path.points = seg;
-                    clipped.push(GeneratedEntity {
-                        layer_pos: entity.layer_pos,
-                        path,
-                        region_key: entity.region_key.clone(),
-                    });
-                }
+            if !merged_any {
+                break;
             }
-            return clipped;
         }
-        generated
+        groups.sort_by(|a, b| {
+            a.bbox
+                .x_min
+                .total_cmp(&b.bbox.x_min)
+                .then_with(|| a.bbox.y_min.total_cmp(&b.bbox.y_min))
+        });
+        groups
+    }
+
+    /// Extruded filament millimetres per millimetre of skirt path
+    /// (`Print::skirt_flow`'s rounded-rectangle `mm3_per_mm` divided by the
+    /// resolved filament cross-section area).
+    fn e_per_mm(&self) -> f64 {
+        let width = f64::from(self.line_width);
+        let height = f64::from(self.layer_height);
+        let diameter = f64::from(self.filament_diameter);
+        let filament_area = std::f64::consts::PI * (diameter * 0.5).powi(2);
+        if filament_area <= 0.0 || height <= 0.0 {
+            return 0.0;
+        }
+        let mm3_per_mm = (width - height) * height + std::f64::consts::PI * (height * 0.5).powi(2);
+        mm3_per_mm / filament_area
+    }
+
+    /// Perimeter in millimetres of ring `ring_index` around `bbox`, using the
+    /// closed-form rectangle model (`off_i = skirt_distance + i * line_width`).
+    fn ring_perimeter_mm(&self, width: f64, height: f64, ring_index: u32) -> f64 {
+        let off =
+            f64::from(self.skirt_distance) + f64::from(ring_index) * f64::from(self.line_width);
+        2.0 * ((width + 2.0 * off) + (height + 2.0 * off))
+    }
+
+    /// Number of rings to emit around `bbox`.
+    ///
+    /// Returns `skirt_loops` when `min_skirt_length <= 0`. Otherwise expands
+    /// outward one ring at a time until the accumulated `Σ perimeter_i *
+    /// e_per_mm` reaches `min_skirt_length`, capped at
+    /// [`MAX_MIN_LENGTH_LOOPS`].
+    fn ring_count(&self, bbox: &BBox2D) -> u32 {
+        if self.min_skirt_length <= 0.0 || self.skirt_loops == 0 {
+            return self.skirt_loops;
+        }
+        let e_per_mm = self.e_per_mm();
+        if e_per_mm <= 0.0 {
+            return self.skirt_loops;
+        }
+        let width = f64::from(bbox.width().max(0.0));
+        let height = f64::from(bbox.height().max(0.0));
+        let target = f64::from(self.min_skirt_length);
+        let mut count = self.skirt_loops.min(MAX_MIN_LENGTH_LOOPS);
+        let mut accumulated = 0.0_f64;
+        for i in 0..count {
+            accumulated += self.ring_perimeter_mm(width, height, i) * e_per_mm;
+        }
+        while accumulated < target && count < MAX_MIN_LENGTH_LOOPS {
+            accumulated += self.ring_perimeter_mm(width, height, count) * e_per_mm;
+            count += 1;
+        }
+        count
     }
 
     /// Belt floor when belt mode is active and the tilt lies inside upstream's
@@ -815,7 +1181,7 @@ impl SkirtBrim {
         self.brim_object_gap
     }
 
-    /// Minimum skirt filament length in mm (pinned to 0 by this port).
+    /// Minimum skirt filament length in mm (0 = disabled).
     pub fn min_skirt_length(&self) -> f32 {
         self.min_skirt_length
     }
@@ -823,6 +1189,39 @@ impl SkirtBrim {
     /// Line width in mm.
     pub fn line_width(&self) -> f32 {
         self.line_width
+    }
+
+    /// Skirt grouping mode: `"combined"` or `"perobject"`.
+    pub fn skirt_type(&self) -> &'static str {
+        match self.skirt_type {
+            SkirtType::Combined => "combined",
+            SkirtType::PerObject => "perobject",
+        }
+    }
+
+    /// Start-corner angle in degrees for the first-layer innermost loop.
+    pub fn skirt_start_angle(&self) -> f32 {
+        self.skirt_start_angle
+    }
+
+    /// Whether `draft_shield = "enabled"` spans every layer.
+    pub fn draft_shield_enabled(&self) -> bool {
+        self.draft_shield_enabled
+    }
+
+    /// Whether upper layers emit only the innermost skirt ring.
+    pub fn single_loop_draft_shield(&self) -> bool {
+        self.single_loop_draft_shield
+    }
+
+    /// Layer height in mm used by the extruded-length flow model.
+    pub fn layer_height(&self) -> f32 {
+        self.layer_height
+    }
+
+    /// Filament diameter in mm used by the extruded-length flow model.
+    pub fn filament_diameter(&self) -> f32 {
+        self.filament_diameter
     }
 }
 
@@ -848,8 +1247,12 @@ impl FinalizationModule for SkirtBrim {
         if self.brim_width > 0.0 {
             needed_layers = needed_layers.max(1);
         }
-        if self.skirt_loops > 0 && self.skirt_height > 0 {
-            needed_layers = needed_layers.max(self.skirt_height as usize);
+        if self.skirt_loops > 0 {
+            if self.draft_shield_enabled {
+                needed_layers = needed_layers.max(layers.len());
+            } else if self.skirt_height > 0 {
+                needed_layers = needed_layers.max(self.skirt_height as usize);
+            }
         }
         if self.belt_brim_floor().is_some() && self.brim_width > 0.0 {
             needed_layers = layers.len();
@@ -893,6 +1296,44 @@ impl FinalizationModule for SkirtBrim {
 #[cfg(test)]
 #[cfg(feature = "property_testing")]
 mod property_tests;
+
+/// Rotate a closed-loop polygon's distinct vertices so the loop begins at the
+/// vertex nearest `bbox_center + r·(cos θ, sin θ)`, where `r` is the half
+/// diagonal of the loop's own bounding box.
+///
+/// This is the rect/hull-loop port of canonical `Skirt::find_start_point`
+/// (`GCode.cpp`): the caller re-closes the rotated loop through
+/// `contour_path`, so the point count and closure are preserved.
+fn rotate_rect_start(points: &[(f32, f32)], angle_deg: f32) -> Vec<(f32, f32)> {
+    if points.len() < 2 {
+        return points.to_vec();
+    }
+    let Some(bbox) = BBox2D::from_points(points) else {
+        return points.to_vec();
+    };
+    let center_x = 0.5 * (bbox.x_min + bbox.x_max);
+    let center_y = 0.5 * (bbox.y_min + bbox.y_max);
+    let half_diagonal =
+        0.5 * ((bbox.x_max - bbox.x_min).powi(2) + (bbox.y_max - bbox.y_min).powi(2)).sqrt();
+    let radians = angle_deg.to_radians();
+    let target_x = center_x + half_diagonal * radians.cos();
+    let target_y = center_y + half_diagonal * radians.sin();
+    let mut best_index = 0usize;
+    let mut best_distance = f32::INFINITY;
+    for (index, &(x, y)) in points.iter().enumerate() {
+        let dx = x - target_x;
+        let dy = y - target_y;
+        let distance = dx * dx + dy * dy;
+        if distance < best_distance {
+            best_distance = distance;
+            best_index = index;
+        }
+    }
+    let mut rotated = Vec::with_capacity(points.len());
+    rotated.extend_from_slice(&points[best_index..]);
+    rotated.extend_from_slice(&points[..best_index]);
+    rotated
+}
 
 /// Merge overlapping or touching 1D intervals `[lo, hi]`.
 fn merge_intervals(mut intervals: Vec<(f32, f32)>) -> Vec<(f32, f32)> {

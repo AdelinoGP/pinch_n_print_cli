@@ -638,7 +638,11 @@ fn config_block_covers_effective_config() {
 /// regression that takes the accepted count below 80.
 #[test]
 fn config_block_meets_orca_minimum_key_gate() {
-    let gcode = slice_no_thumb();
+    // Measure the production registry-driven CONFIG_BLOCK: the legacy typed
+    // projection no longer carries the padding floor after the padding twins
+    // migrated to live registry keys (packets 14/30/31/63/64), while the
+    // registry projection is the block OrcaSlicer's viewer actually loads.
+    let gcode = slice_config_block(HashMap::new());
     let config_region = region_between(&gcode, "; CONFIG_BLOCK_START", "; CONFIG_BLOCK_END");
 
     let keys: Vec<&str> = config_region
@@ -1175,6 +1179,118 @@ fn config_block_value(gcode: &str, key: &str) -> Option<String> {
     block
         .lines()
         .find_map(|line| line.strip_prefix(prefix.as_str()).map(str::to_owned))
+}
+
+fn slice_with_raw_config(raw: &HashMap<ConfigKey, ConfigValue>) -> String {
+    let mesh_ir = Arc::new(load_model(&stl_fixture_path()).expect("fixture load"));
+    let config = PipelineConfig {
+        ..common::pipeline_config_base(mesh_ir, empty_plan(), default_runners())
+    };
+    run_pipeline_with_raw_config(config, raw, &NoopLayerProgressSink)
+        .expect("pipeline should succeed")
+        .gcode_text
+}
+
+/// AC-9 (packet `orca-feature-gaps_08`): an explicit `skirt_type` reaches the
+/// emitted CONFIG_BLOCK exactly once, while unset skirt keys leave no trace
+/// and no padding twin is added for them.
+#[test]
+fn config_block_emits_explicit_skirt_type_without_padding_twins() {
+    let raw = HashMap::from([(
+        "skirt_type".to_string(),
+        ConfigValue::String("perobject".to_string()),
+    )]);
+    let gcode = slice_with_raw_config(&raw);
+    let config_region = region_between(&gcode, "; CONFIG_BLOCK_START", "; CONFIG_BLOCK_END");
+    assert_eq!(
+        count_occurrences(config_region, "; skirt_type = perobject"),
+        1,
+        "explicit skirt_type must appear exactly once in CONFIG_BLOCK:\n{config_region}"
+    );
+
+    // Real resolved slice path: the explicit override is resolved through the
+    // registry and emitted from the registry-driven config block.
+    let real = slice_config_block(HashMap::from([(
+        "skirt_type".to_string(),
+        ConfigValue::String("perobject".to_string()),
+    )]));
+    assert_eq!(
+        config_block_value(&real, "skirt_type").as_deref(),
+        Some("perobject"),
+        "resolved skirt_type must reach the runtime CONFIG_BLOCK"
+    );
+
+    // With none of the five skirt keys explicitly set, none may appear in the
+    // legacy config block (the registry seeds manifest defaults only on the
+    // registry-driven slice path) and ORCA_CONFIG_PADDING carries no twin.
+    let gcode = slice_with_raw_config(&HashMap::new());
+    let config_region = region_between(&gcode, "; CONFIG_BLOCK_START", "; CONFIG_BLOCK_END");
+    for key in [
+        "skirt_type",
+        "min_skirt_length",
+        "skirt_start_angle",
+        "draft_shield",
+        "single_loop_draft_shield",
+    ] {
+        let prefix = format!("; {key} = ");
+        assert!(
+            !config_region.lines().any(|line| line.starts_with(&prefix)),
+            "unset skirt key `{key}` must not appear in CONFIG_BLOCK:\n{config_region}"
+        );
+    }
+}
+
+/// The resolved `filament_diameter` reaches `skirt-brim` through
+/// `ResolvedConfig::to_config_map` + `bind_module_config_view` and drives the
+/// module's `min_skirt_length` e-per-mm expansion: a 2.85 mm filament has a
+/// larger cross-section than 1.75 mm and therefore needs more rings to reach
+/// the same 20 mm extruded-length target.
+#[test]
+fn resolved_filament_diameter_reaches_skirt_brim_flow_model() {
+    let skirt_markers = |diameter: f64| -> (usize, String) {
+        let gcode = slice_config_block(HashMap::from([
+            ("skirt_loops".to_string(), ConfigValue::Int(1)),
+            ("min_skirt_length".to_string(), ConfigValue::Float(20.0)),
+            (
+                "filament_diameter".to_string(),
+                ConfigValue::Float(diameter),
+            ),
+            ("brim_width".to_string(), ConfigValue::Float(0.0)),
+        ]));
+        let mut in_skirt = false;
+        let mut rings = 0usize;
+        for line in gcode.lines() {
+            if let Some(rest) = line.strip_prefix(";TYPE:") {
+                in_skirt = rest.trim() == "Skirt";
+                continue;
+            }
+            if !in_skirt || !line.starts_with("G1") {
+                continue;
+            }
+            let code = line.split(';').next().unwrap_or("");
+            let has_xy = code.contains('X') && code.contains('Y');
+            let has_e = code.split_whitespace().any(|token| token.starts_with('E'));
+            if has_xy && !has_e {
+                rings += 1;
+            }
+        }
+        (rings, gcode)
+    };
+    let (thin_rings, _thin_gcode) = skirt_markers(1.75);
+    let (thick_rings, thick_gcode) = skirt_markers(2.85);
+    assert!(
+        thin_rings > 1,
+        "min_skirt_length=20 must expand beyond skirt_loops=1 at 1.75 mm: {thin_rings}"
+    );
+    assert!(
+        thick_rings > thin_rings,
+        "2.85 mm filament must emit more rings than 1.75 mm for the same target \
+         (thick={thick_rings}, thin={thin_rings})"
+    );
+    assert!(
+        thick_gcode.contains("; filament_diameter = 2.85"),
+        "resolved 2.85 mm filament must reach CONFIG_BLOCK"
+    );
 }
 
 /// AC-10 (ADR-0075): a multi-tool / multi-extruder print reconstructs the
