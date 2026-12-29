@@ -2338,6 +2338,9 @@ struct EmitState {
     last_height_delta: f32,
     /// Role of the most recently emitted entity, for `;TYPE:` de-duplication.
     prev_role: Option<ExtrusionRole>,
+    /// Width of the most recently emitted extrusion entity, for `;WIDTH:`
+    /// de-duplication (mirrors OrcaSlicer `GCode::m_last_width`).
+    prev_width: Option<f32>,
     /// Filament consumed per tool (mm), accumulated across instances.
     filament_per_tool: HashMap<u32, f32>,
     /// Dense per-tool filament totals, materialised by
@@ -2389,6 +2392,7 @@ impl EmitState {
             // 0.1 mm.
             last_height_delta: config.initial_layer_print_height as f32,
             prev_role: None,
+            prev_width: None,
             filament_per_tool: HashMap::new(),
             filament_used_mm: Vec::new(),
             emitted_layer_count: 0,
@@ -2979,6 +2983,7 @@ impl DefaultGCodeEmitter {
                 state.prev_layer_z = None;
                 state.last_height_delta = self.resolved_config.initial_layer_print_height as f32;
                 state.prev_role = None;
+                state.prev_width = None;
 
                 let instance =
                     self.emit_instance(&rows, &mut commands, &mut state, None, gcode_comments)?;
@@ -3933,6 +3938,33 @@ impl DefaultGCodeEmitter {
                     });
                 }
                 state.prev_role = Some(role.clone());
+
+                // Canonical `GCode::_extrude` (`GCode.cpp`): emit `;WIDTH:<w>`
+                // when extrusion width changes so OrcaSlicer's G-code viewer
+                // (`GCodeProcessor` `ETags::Width`) renders low-flow roles like
+                // Ironing at their true nozzle width instead of deriving a
+                // hairline width from ΔE.
+                let is_travel_role = matches!(role, ExtrusionRole::Custom(s) if s == "Travel");
+                if !is_travel_role {
+                    if let Some(entity_width) = points
+                        .first()
+                        .map(|p| p.width)
+                        .filter(|w| w.is_finite() && *w > 0.0)
+                    {
+                        let width_changed = state
+                            .prev_width
+                            .is_none_or(|prev| (prev - entity_width).abs() > 1e-4);
+                        if width_changed {
+                            commands.push(GCodeCommand::Raw {
+                                text: format!(
+                                    ";WIDTH:{}",
+                                    format_xyz(entity_width, self.gcode_xy_decimals)
+                                ),
+                            });
+                            state.prev_width = Some(entity_width);
+                        }
+                    }
+                }
 
                 // Canonical `GCode::_extrude`: role-gated print acceleration
                 // after the `;TYPE:` label and before the entity's moves.
@@ -4981,6 +5013,7 @@ impl DefaultGCodeEmitter {
                     // one-contiguous-fragment-per-color accounting and any
                     // viewer that segments features by TYPE header.
                     state.prev_role = None;
+                    state.prev_width = None;
                 }
 
                 // 5. Emit Comment/Raw annotations attached to this entity index,
@@ -6264,6 +6297,62 @@ mod tests {
         assert!(
             state.e_position > 0.0,
             "the E position must accumulate across instances"
+        );
+    }
+
+    #[test]
+    fn width_comments_emit_on_change_and_deduplicate() {
+        let entity = |id: u64, role: ExtrusionRole, width: f32, x0: f32| {
+            let point = |px: f32| slicer_ir::Point3WithWidth {
+                x: px,
+                y: 0.0,
+                z: 0.2,
+                width,
+                flow_factor: 1.0,
+                ..Default::default()
+            };
+            slicer_ir::PrintEntity {
+                entity_id: id,
+                path: slicer_ir::ExtrusionPath3D {
+                    points: vec![point(x0), point(x0 + 5.0)],
+                    ..extrusion_path3d_base(role.clone())
+                },
+                region_key: slicer_ir::RegionKey {
+                    global_layer_index: 0,
+                    object_id: "obj".to_string(),
+                    region_id: 0,
+                    variant_chain: Vec::new(),
+                },
+                ..print_entity_base(role)
+            }
+        };
+        let layer = slicer_ir::LayerCollectionIR {
+            global_layer_index: 0,
+            z: 0.2,
+            ordered_entities: vec![
+                entity(1, ExtrusionRole::OuterWall, 0.42, 0.0),
+                entity(2, ExtrusionRole::InnerWall, 0.42, 10.0),
+                entity(3, ExtrusionRole::Ironing, 0.40, 20.0),
+            ],
+            ..Default::default()
+        };
+        let emitter = DefaultGCodeEmitter::new("width-tag-test".to_string());
+        let mut commands = Vec::new();
+        let mut state = EmitState::new(&emitter.resolved_config);
+        emitter
+            .emit_instance(&[layer], &mut commands, &mut state, None, false)
+            .expect("emit");
+        let width_tags: Vec<&str> = commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                GCodeCommand::Raw { text } if text.starts_with(";WIDTH:") => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            width_tags,
+            vec![";WIDTH:0.42", ";WIDTH:0.4"],
+            "expected ;WIDTH: on first entity and on width change, deduplicated across same-width entities"
         );
     }
 }
