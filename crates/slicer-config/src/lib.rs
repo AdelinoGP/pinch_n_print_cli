@@ -1522,4 +1522,181 @@ mod tests {
             Some(&ConfigValue::String("sacrificiallayer".to_owned()))
         );
     }
+
+    /// Packet orca-feature-gaps_45 AC-1 / AC-4: the four shell and
+    /// infill-combination keys are `HOST_RUNTIME_KEYS` extension rows (no
+    /// `ResolvedConfig` typed field, so the frozen `RegionMapIR` postcard
+    /// layout is unchanged), reconcile through `assemble_registry`, seed their
+    /// canonical defaults, and accept object-scoped overrides.
+    #[test]
+    fn host_runtime_keys_packet45_shell_and_combination_reconcile() {
+        let rows = HOST_RUNTIME_KEYS;
+        let expected = [
+            ("ensure_vertical_shell_thickness", "string", "ensure_all"),
+            ("extra_solid_infills", "string", ""),
+            ("infill_combination", "bool", "false"),
+            (
+                "infill_combination_max_layer_height",
+                "float_or_percent",
+                "100%",
+            ),
+        ];
+        for (key, field_type, default) in expected {
+            let row = rows
+                .iter()
+                .find(|row| row.key == key)
+                .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+            assert_eq!(row.field_type, field_type, "{key} field_type");
+            assert_eq!(row.scope, SCOPE_PRINT, "{key} scope");
+            assert_eq!(row.default, Some(default), "{key} default");
+            assert!(!row.selector, "{key} is not a selector");
+            assert!(row.denied_scopes.is_empty(), "{key} must be object-capable");
+            assert_eq!(row.vector_scope, VectorScope::None, "{key} vector_scope");
+            assert!(
+                !ResolvedConfig::FIELD_NAMES.contains(&key),
+                "{key} must stay in extensions, not a typed ResolvedConfig field"
+            );
+            assert!(
+                !ResolvedConfig::typed_field_keys().contains(&key),
+                "{key} must stay in extensions, not a typed ResolvedConfig field"
+            );
+        }
+        let mode_row = rows
+            .iter()
+            .find(|row| row.key == "ensure_vertical_shell_thickness")
+            .expect("ensure_vertical_shell_thickness row");
+        assert_eq!(
+            mode_row.meta.values,
+            [
+                "none",
+                "ensure_critical_only",
+                "ensure_moderate",
+                "ensure_all"
+            ]
+        );
+        assert_eq!(mode_row.meta.wire_type, Some("enum"));
+        let height_row = rows
+            .iter()
+            .find(|row| row.key == "infill_combination_max_layer_height")
+            .expect("infill_combination_max_layer_height row");
+        assert_eq!(height_row.meta.min, Some(0.0));
+        assert_eq!(height_row.meta.base_key, Some("nozzle_diameter"));
+
+        let outcome = assemble_registry(&[], &HostChannels::from_live())
+            .expect("live channel registry must assemble");
+        let entry = outcome
+            .registry
+            .entry("ensure_vertical_shell_thickness")
+            .expect("ensure_vertical_shell_thickness registered");
+        assert_eq!(entry.field_type, "enum");
+        assert_eq!(entry.default.as_deref(), Some("ensure_all"));
+        assert_eq!(
+            entry.values,
+            Some(vec![
+                "none".to_owned(),
+                "ensure_critical_only".to_owned(),
+                "ensure_moderate".to_owned(),
+                "ensure_all".to_owned(),
+            ])
+        );
+        assert!(entry.denied_scopes.is_empty());
+        let combination = outcome
+            .registry
+            .entry("infill_combination")
+            .expect("infill_combination registered");
+        assert_eq!(combination.default.as_deref(), Some("false"));
+        let height = outcome
+            .registry
+            .entry("infill_combination_max_layer_height")
+            .expect("infill_combination_max_layer_height registered");
+        assert_eq!(height.default.as_deref(), Some("100%"));
+        assert_eq!(height.min, Some(0.0));
+        assert_eq!(height.base_key.as_deref(), Some("nozzle_diameter"));
+
+        let target = resolution::ResolutionTarget {
+            object_id: "obj".to_owned(),
+            ..resolution::ResolutionTarget::default()
+        };
+        let expansion = ExpansionContext {
+            nozzle_diameter_mm: 0.4,
+            ..ExpansionContext::default()
+        };
+        let resolved = resolve_scope_stack(
+            &outcome.registry,
+            &ScopedConfig::default(),
+            &target,
+            &expansion,
+        )
+        .expect("default resolution");
+        assert_eq!(
+            resolved.extensions.get("ensure_vertical_shell_thickness"),
+            Some(&ConfigValue::String("ensure_all".to_owned()))
+        );
+        assert_eq!(
+            resolved.extensions.get("extra_solid_infills"),
+            Some(&ConfigValue::String(String::new()))
+        );
+        assert_eq!(
+            resolved.extensions.get("infill_combination"),
+            Some(&ConfigValue::Bool(false))
+        );
+        assert_eq!(
+            resolved
+                .extensions
+                .get("infill_combination_max_layer_height"),
+            Some(&ConfigValue::FloatOrPercent {
+                value: 0.4,
+                is_percent: false,
+            })
+        );
+
+        let mut ingestor = ConfigIngestor::tolerant(&outcome.registry);
+        ingestor
+            .ingest_delta(
+                ConfigScope::Object("obj".to_owned()),
+                &HashMap::from([
+                    (
+                        "ensure_vertical_shell_thickness".to_owned(),
+                        ConfigValue::String("none".to_owned()),
+                    ),
+                    (
+                        "extra_solid_infills".to_owned(),
+                        ConfigValue::String("2#2".to_owned()),
+                    ),
+                    ("infill_combination".to_owned(), ConfigValue::Bool(true)),
+                    (
+                        "infill_combination_max_layer_height".to_owned(),
+                        ConfigValue::FloatOrPercent {
+                            value: 0.2,
+                            is_percent: false,
+                        },
+                    ),
+                ]),
+            )
+            .expect("object override ingestion");
+        let scoped = ingestor.finish().scoped;
+        let resolved = resolve_scope_stack(&outcome.registry, &scoped, &target, &expansion)
+            .expect("object override resolution");
+        assert_eq!(
+            resolved.extensions.get("ensure_vertical_shell_thickness"),
+            Some(&ConfigValue::String("none".to_owned()))
+        );
+        assert_eq!(
+            resolved.extensions.get("extra_solid_infills"),
+            Some(&ConfigValue::String("2#2".to_owned()))
+        );
+        assert_eq!(
+            resolved.extensions.get("infill_combination"),
+            Some(&ConfigValue::Bool(true))
+        );
+        assert_eq!(
+            resolved
+                .extensions
+                .get("infill_combination_max_layer_height"),
+            Some(&ConfigValue::FloatOrPercent {
+                value: 0.2,
+                is_percent: false,
+            })
+        );
+    }
 }

@@ -27,6 +27,7 @@ use slicer_core::flow::{
     bridge_flow_factor, canonical_bridging_flow, line_width_to_spacing, resolve_role_width,
     BridgeFlowRequest, RoleWidthContext,
 };
+use slicer_core::polygon_ops::{difference, intersection};
 use slicer_ir::{
     ConfigValue, ConfigView, ExPolygon, ExtrusionPath3D, ExtrusionRole, Point3WithWidth,
 };
@@ -35,6 +36,53 @@ use slicer_sdk::error::ModuleError;
 use slicer_sdk::slicer_module;
 use slicer_sdk::traits::{LayerModule, PaintRegionLayerView};
 use slicer_sdk::views::SliceRegionView;
+
+/// Split a region's sparse bucket into emission parts with their flow factor:
+/// combined thick areas scale extrusion volume by `sparse_infill_height_mm /
+/// effective_layer_height`, the uncombined remainder stays at 1.0, and
+/// `sparse_infill_void_areas` are excluded from sparse emission.
+fn sparse_emission_parts(region: &SliceRegionView) -> Vec<(ExPolygon, f32)> {
+    let sparse = region.sparse_infill_area();
+    if sparse.is_empty() {
+        return Vec::new();
+    }
+    let void = region.sparse_infill_void_areas();
+    let combined = region.combined_sparse_infill_areas();
+    let height_scale = match (
+        region.sparse_infill_height_mm(),
+        region.effective_layer_height(),
+    ) {
+        (Some(height), effective)
+            if height.is_finite() && height > 0.0 && effective.is_finite() && effective > 0.0 =>
+        {
+            height / effective
+        }
+        _ => 1.0,
+    };
+    let combined_in_sparse = if combined.is_empty() {
+        Vec::new()
+    } else {
+        let clipped = intersection(sparse, combined);
+        if void.is_empty() {
+            clipped
+        } else {
+            difference(&clipped, void)
+        }
+    };
+    let mut parts: Vec<(ExPolygon, f32)> = combined_in_sparse
+        .into_iter()
+        .map(|polygon| (polygon, height_scale))
+        .collect();
+    let mut remainder = sparse.to_vec();
+    if !combined.is_empty() {
+        remainder = difference(&remainder, combined);
+    }
+    if !void.is_empty() {
+        remainder = difference(&remainder, void);
+    }
+    parts.extend(remainder.into_iter().map(|polygon| (polygon, 1.0)));
+    parts
+}
 
 /// Solid shell polygons are emitted at full density, independently of sparse
 /// infill density.
@@ -330,8 +378,9 @@ impl LayerModule for RectilinearInfill {
             };
 
             // SparseInfill over the host-partitioned sparse-only polygon.
-            let sparse = region.sparse_infill_area();
-            if !sparse.is_empty() && region.should_emit(ExtrusionRole::SparseInfill) {
+            let sparse_parts = sparse_emission_parts(region);
+            if !sparse_parts.is_empty() && region.should_emit(ExtrusionRole::SparseInfill) {
+                let combined_height = region.sparse_infill_height_mm();
                 let multiline_branch = region_fill_multiline > 1 && !(region_density > 0.9999);
                 if multiline_branch {
                     // Canonical `FillRectilinear::fill_surface` multiline branch:
@@ -343,28 +392,32 @@ impl LayerModule for RectilinearInfill {
                         false,
                         &region_width_context,
                     );
-                    let layer_height = region.effective_layer_height();
-                    if sparse_width > 0.0 {
-                        let spacing_mm = line_width_to_spacing(sparse_width, layer_height)
-                            .unwrap_or(sparse_width);
-                        let spacing_units = slicer_ir::mm_to_units(spacing_mm);
-                        if spacing_units > 0 {
-                            let bounds = slicer_sdk::host::object_bounds(region.object_id())
-                                .map_err(|err| {
-                                    ModuleError::fatal(
-                                        ERR_OBJECT_BOUNDS_UNAVAILABLE,
-                                        format!(
-                                            "rectilinear-infill: object_bounds unavailable for {}: {err}",
-                                            region.object_id()
-                                        ),
-                                    )
-                                })?;
-                            let reference = slicer_ir::Point2 {
-                                x: slicer_ir::mm_to_units((bounds.min.x + bounds.max.x) / 2.0),
-                                y: slicer_ir::mm_to_units((bounds.min.y + bounds.max.y) / 2.0),
-                            };
-                            let sweep = [(0.0_f64, 0_i64)];
-                            for expoly in sparse {
+                    for (expoly, flow_factor) in &sparse_parts {
+                        let layer_height = if *flow_factor != 1.0 {
+                            combined_height.unwrap_or_else(|| region.effective_layer_height())
+                        } else {
+                            region.effective_layer_height()
+                        };
+                        if sparse_width > 0.0 {
+                            let spacing_mm = line_width_to_spacing(sparse_width, layer_height)
+                                .unwrap_or(sparse_width);
+                            let spacing_units = slicer_ir::mm_to_units(spacing_mm);
+                            if spacing_units > 0 {
+                                let bounds = slicer_sdk::host::object_bounds(region.object_id())
+                                    .map_err(|err| {
+                                        ModuleError::fatal(
+                                            ERR_OBJECT_BOUNDS_UNAVAILABLE,
+                                            format!(
+                                                "rectilinear-infill: object_bounds unavailable for {}: {err}",
+                                                region.object_id()
+                                            ),
+                                        )
+                                    })?;
+                                let reference = slicer_ir::Point2 {
+                                    x: slicer_ir::mm_to_units((bounds.min.x + bounds.max.x) / 2.0),
+                                    y: slicer_ir::mm_to_units((bounds.min.y + bounds.max.y) / 2.0),
+                                };
+                                let sweep = [(0.0_f64, 0_i64)];
                                 let lines = slicer_core::fill_lines::fill_surface_by_multilines(
                                     expoly,
                                     spacing_units,
@@ -387,7 +440,7 @@ impl LayerModule for RectilinearInfill {
                                                 y,
                                                 z,
                                                 width: sparse_width,
-                                                flow_factor: 1.0,
+                                                flow_factor: *flow_factor,
                                                 overhang_quartile: None,
                                                 dist_to_top_mm: 0.0,
                                                 overhang_distance_mm: None,
@@ -406,7 +459,7 @@ impl LayerModule for RectilinearInfill {
                         }
                     }
                 } else if sparse_spacing > 0 {
-                    for expoly in sparse {
+                    for (expoly, flow_factor) in &sparse_parts {
                         let paths = scan_expolygon(
                             expoly,
                             sparse_spacing,
@@ -414,7 +467,7 @@ impl LayerModule for RectilinearInfill {
                             std_sin_a,
                             z,
                             speed_factor,
-                            1.0,
+                            *flow_factor,
                             &ExtrusionRole::SparseInfill,
                             region_line_width,
                             false,
@@ -1056,5 +1109,162 @@ mod tests {
         // auto width (1.125 × nozzle_diameter = 0.45 at the module's fixed
         // 0.4 mm nozzle), not the legacy 0.4 mm default.
         assert!((module.line_width - 0.45).abs() < 0.001);
+    }
+
+    fn bound_config() -> ConfigView {
+        let mut fields: HashMap<ConfigKey, ConfigValue> = HashMap::new();
+        fields.insert(
+            "sparse_infill_density".to_string(),
+            ConfigValue::Float(20.0),
+        );
+        fields.insert("infill_direction".to_string(), ConfigValue::Float(45.0));
+        fields.insert("line_width".to_string(), ConfigValue::Float(0.45));
+        fields.insert("nozzle_diameter".to_string(), ConfigValue::Float(0.4));
+        fields.insert("bridge_line_width".to_string(), ConfigValue::Float(0.0));
+        fields.insert(
+            "initial_layer_line_width".to_string(),
+            ConfigValue::Float(0.0),
+        );
+        fields.insert(
+            "top_surface_line_width".to_string(),
+            ConfigValue::Float(0.0),
+        );
+        fields.insert(
+            "internal_solid_infill_line_width".to_string(),
+            ConfigValue::Float(0.0),
+        );
+        fields.insert(
+            "sparse_infill_line_width".to_string(),
+            ConfigValue::Float(0.0),
+        );
+        fields.insert("bridge_density".to_string(), ConfigValue::Float(1.0));
+        fields.insert("bridge_speed".to_string(), ConfigValue::Float(25.0));
+        fields.insert("bridge_flow".to_string(), ConfigValue::Float(1.0));
+        fields.insert("thick_bridges".to_string(), ConfigValue::Bool(false));
+        fields.insert(
+            "internal_bridge_density".to_string(),
+            ConfigValue::Float(1.0),
+        );
+        fields.insert(
+            "internal_bridge_speed".to_string(),
+            ConfigValue::Float(37.5),
+        );
+        fields.insert("internal_bridge_flow".to_string(), ConfigValue::Float(1.0));
+        fields.insert(
+            "thick_internal_bridges".to_string(),
+            ConfigValue::Bool(true),
+        );
+        fields.insert("top_surface_speed".to_string(), ConfigValue::Float(60.0));
+        fields.insert(
+            "internal_solid_infill_speed".to_string(),
+            ConfigValue::Float(60.0),
+        );
+        fields.insert("sparse_infill_speed".to_string(), ConfigValue::Float(60.0));
+        fields.insert(
+            "dont_filter_internal_bridges".to_string(),
+            ConfigValue::Bool(false),
+        );
+        fields.insert(
+            "enable_extra_bridge_layer".to_string(),
+            ConfigValue::Bool(false),
+        );
+        fields.insert("internal_bridge_angle".to_string(), ConfigValue::Float(0.0));
+        fields.insert("fill_multiline".to_string(), ConfigValue::Int(1));
+        ConfigView::from_map(fields)
+    }
+
+    fn rectangle(x0: f32, y0: f32, x1: f32, y1: f32) -> ExPolygon {
+        ExPolygon {
+            contour: slicer_ir::Polygon {
+                points: vec![
+                    slicer_ir::Point2::from_mm(x0, y0),
+                    slicer_ir::Point2::from_mm(x1, y0),
+                    slicer_ir::Point2::from_mm(x1, y1),
+                    slicer_ir::Point2::from_mm(x0, y1),
+                ],
+            },
+            holes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn combined_height_scales_combined_sparse_keeps_remainder_and_wall_height() {
+        let config = bound_config();
+        let module = RectilinearInfill::from_config(&config).unwrap();
+        let mut region = SliceRegionView::default();
+        region.set_object_id("obj");
+        region.set_region_id(1);
+        region.set_z(0.3);
+        region.set_effective_layer_height(0.2);
+        region.set_held_claims(vec![
+            "claim:sparse-fill".to_string(),
+            "claim:top-fill".to_string(),
+        ]);
+        region.set_sparse_infill_area(vec![rectangle(0.0, 0.0, 10.0, 10.0)]);
+        region.set_combined_sparse_infill_areas(vec![rectangle(0.0, 0.0, 5.0, 10.0)]);
+        region.set_sparse_infill_void_areas(vec![rectangle(5.0, 0.0, 7.0, 10.0)]);
+        region.set_sparse_infill_height_mm(Some(0.4));
+        region.set_top_solid_fill(vec![rectangle(0.0, 10.0, 10.0, 12.0)]);
+        let mut output = InfillOutputBuilder::new();
+        module
+            .run_infill(
+                1,
+                &[region],
+                &PaintRegionLayerView::new(0),
+                &mut output,
+                &config,
+            )
+            .expect("rectilinear run");
+        let sparse = output.sparse_paths();
+        assert!(!sparse.is_empty());
+        let mut combined_paths = 0usize;
+        let mut remainder_paths = 0usize;
+        for path in sparse {
+            let min_x = path
+                .points
+                .iter()
+                .map(|p| p.x)
+                .fold(f32::INFINITY, f32::min);
+            let max_x = path
+                .points
+                .iter()
+                .map(|p| p.x)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let flow = path.points[0].flow_factor;
+            if max_x <= 5.05 {
+                combined_paths += 1;
+                assert!(
+                    (flow - 2.0).abs() < 1e-4,
+                    "combined path flow factor must scale summed/effective height, got {flow}"
+                );
+            } else {
+                assert!(
+                    min_x >= 6.95,
+                    "no sparse path may enter the void zone [5,7]: min_x={min_x} max_x={max_x}"
+                );
+                remainder_paths += 1;
+                assert!(
+                    (flow - 1.0).abs() < 1e-4,
+                    "uncombined remainder keeps layer height, got flow {flow}"
+                );
+            }
+        }
+        assert!(combined_paths > 0, "combined area must emit sparse paths");
+        assert!(
+            remainder_paths > 0,
+            "uncombined remainder must emit sparse paths"
+        );
+        let solid = output.solid_paths();
+        assert!(
+            !solid.is_empty(),
+            "top solid fill must emit wall-role paths"
+        );
+        assert!(
+            solid
+                .iter()
+                .flat_map(|path| &path.points)
+                .all(|point| (point.flow_factor - 1.0).abs() < 1e-4),
+            "solid wall roles keep the original per-layer height"
+        );
     }
 }

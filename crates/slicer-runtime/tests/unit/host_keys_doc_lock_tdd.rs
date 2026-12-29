@@ -1397,3 +1397,83 @@ fn packet23_retraction_wipe_keys_match_host_runtime_declarations() {
         "retraction_distances_when_ec bounds documented"
     );
 }
+
+/// Packet `orca-feature-gaps_45`: locks the four object-level shell and
+/// infill-combination rows in `docs/config/host-keys.toml` against their
+/// `HOST_RUNTIME_KEYS` declarations.
+#[test]
+fn packet45_shell_and_combination_rows_match_host_runtime_declarations() {
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+    let expected = [
+        (
+            "ensure_vertical_shell_thickness",
+            "string",
+            "ensure_all",
+            (None, None),
+            None,
+        ),
+        ("extra_solid_infills", "string", "", (None, None), None),
+        ("infill_combination", "bool", "false", (None, None), None),
+        (
+            "infill_combination_max_layer_height",
+            "float_or_percent",
+            "100%",
+            (Some(0.0), None),
+            Some("nozzle_diameter"),
+        ),
+    ];
+    for (key, field_type, default, bounds, base_key) in expected {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(row.field_type, field_type, "{key} code type");
+        assert_eq!(row.default, Some(default), "{key} code default");
+        assert_eq!((row.meta.min, row.meta.max), bounds, "{key} code bounds");
+        assert_eq!(row.meta.base_key, base_key, "{key} code base_key");
+        assert_eq!(
+            row.meta.wire_type,
+            if key == "ensure_vertical_shell_thickness" {
+                Some("enum")
+            } else {
+                None
+            },
+            "{key} code wire_type"
+        );
+        assert!(
+            row.denied_scopes.is_empty(),
+            "{key} must stay object-capable"
+        );
+        assert_eq!(row.vector_scope, slicer_ir::VectorScope::None);
+        assert!(
+            !row.meta.omit_from_config_block,
+            "{key} must stay emitted in CONFIG_BLOCK"
+        );
+        assert_eq!(
+            doc["type"].as_str(),
+            Some(field_type),
+            "host-keys.toml {key} type"
+        );
+        let doc_default = match &doc["default"] {
+            toml::Value::String(value) => value.clone(),
+            toml::Value::Boolean(value) => value.to_string(),
+            toml::Value::Integer(value) => value.to_string(),
+            toml::Value::Float(value) => value.to_string(),
+            other => panic!("host-keys.toml {key} default has unexpected shape {other:?}"),
+        };
+        assert_eq!(
+            doc_default, default,
+            "host-keys.toml {key} default != HOST_RUNTIME_KEYS default"
+        );
+        assert_eq!(
+            doc.get("base_key").and_then(toml::Value::as_str),
+            base_key,
+            "host-keys.toml {key} base_key mismatch"
+        );
+    }
+}

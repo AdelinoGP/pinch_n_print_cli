@@ -267,6 +267,8 @@ fn split_regions_by_modifier_footprints(
             split_field!(bottom_solid_fill);
             split_field!(top_solid_fill);
             split_field!(sparse_infill_area);
+            split_field!(combined_sparse_infill_areas);
+            split_field!(sparse_infill_void_areas);
             split_field!(internal_solid_fill);
             // Internal-bridge polygons are split one at a time so each piece
             // keeps its parent polygon's bridge angle on both sides of the
@@ -710,11 +712,26 @@ pub fn sync_perimeter_infill_areas_into_slice(
         let bridge_or_bottom_or_top_or_internal = union(&bridge_or_bottom_or_top, &internal);
         let sparse = difference(&wall_inset, &bridge_or_bottom_or_top_or_internal);
 
+        // Infill-combination carriers are clipped to the partitioned sparse
+        // bucket so they stay inside the effective wall inset `W` and disjoint
+        // from the bridge/bottom/top/internal-solid buckets. Void polygons are
+        // excluded from sparse emission on grouped lower layers; combined
+        // polygons are the thick subset of the sparse bucket.
+        let raw_void = intersection(&slice_region.sparse_infill_void_areas, &sparse);
+        let raw_combined = intersection(&slice_region.combined_sparse_infill_areas, &sparse);
+        let combined = drop_degenerate_slivers(difference(&raw_combined, &raw_void));
+        let void = drop_degenerate_slivers(difference(&raw_void, &combined));
+
         slice_region.bridge_areas = drop_degenerate_slivers(bridge);
         slice_region.bottom_solid_fill = drop_degenerate_slivers(bottom);
         slice_region.top_solid_fill = drop_degenerate_slivers(top);
         slice_region.internal_solid_fill = drop_degenerate_slivers(internal);
         slice_region.sparse_infill_area = drop_degenerate_slivers(sparse);
+        slice_region.sparse_infill_void_areas = void;
+        slice_region.combined_sparse_infill_areas = combined;
+        if slice_region.combined_sparse_infill_areas.is_empty() {
+            slice_region.sparse_infill_height_mm = None;
+        }
     }
 
     // Modifier region split (packet 132): consume any MODIFIER_FOOTPRINT_REGION_ID

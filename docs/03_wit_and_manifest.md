@@ -226,9 +226,9 @@ only when the canonical stage lookup and the IR compatibility check both pass.
 
 | Canonical stage package | Module declaration | Host IR schema | Module IR range | Load result |
 |-------------------------|--------------------|----------------|-----------------|-------------|
-| `slicer:layer-perimeters@1.0.0` | `[stage] id = "Layer::Perimeters"` | `4.11.0` (global `SliceIR`) | `>=1.0.0, <5.0.0` | Typed package instantiation, then allowed |
-| `slicer:prepass-slice-postprocess@1.0.0` | `[stage] id = "PrePass::SliceTransform"` (or `PrePass::SlicePostProcess`) | `4.11.0` (global `SliceIR`) | `>=1.0.0, <5.0.0` | Typed package instantiation, then allowed |
-| `slicer:prepass-mesh-analysis@1.0.0` | `[stage] id = "PrePass::MeshAnalysis"` | `4.11.0` (global `SliceIR`) | `>=1.0.0, <5.0.0` | Typed package instantiation, then allowed |
+| `slicer:layer-perimeters@1.0.0` | `[stage] id = "Layer::Perimeters"` | `4.12.0` (global `SliceIR`) | `>=1.0.0, <5.0.0` | Typed package instantiation, then allowed |
+| `slicer:prepass-slice-postprocess@1.0.0` | `[stage] id = "PrePass::SliceTransform"` (or `PrePass::SlicePostProcess`) | `4.12.0` (global `SliceIR`) | `>=1.0.0, <5.0.0` | Typed package instantiation, then allowed |
+| `slicer:prepass-mesh-analysis@1.0.0` | `[stage] id = "PrePass::MeshAnalysis"` | `4.12.0` (global `SliceIR`) | `>=1.0.0, <5.0.0` | Typed package instantiation, then allowed |
 
 Startup checks:
 
@@ -722,6 +722,15 @@ Notable records/methods worth surfacing (not obvious from the resource names):
   paths, `effective-layer-height` is canonical `Flow::height()` for the band and
   width conversions, and the shell indices distinguish `stTop` / `stBottom`
   from `stInternalSolid`.
+- `slice-region-view` also exposes additive infill-combination accessors
+  (packet `orca-feature-gaps_45_object-level-shell-infill-planning`):
+  `sparse-infill-height-mm: func() -> option<f32>`,
+  `combined-sparse-infill-areas: func() -> list<ex-polygon>`, and
+  `sparse-infill-void-areas: func() -> list<ex-polygon>`, mirroring the
+  `SlicedRegion` carriers of the same names (schema 4.12.0). Existing accessors
+  are unchanged, and `preparation-region` carries the same three fields so
+  whole-print preparation (lightning-infill) observes the post-combination
+  sparse domain and height metadata.
 - `slice-region-view` and `perimeter-region-view` both expose
   `raft-fill: func() -> list<ex-polygon>` (packet 240a), mirroring
   `SlicedRegion.raft_fill`. The `raft-default` module writes raft polygons through

@@ -440,9 +440,15 @@ pub const CURRENT_SURFACE_CLASSIFICATION_SCHEMA_VERSION: SemVer = SemVer {
 /// `lslices_elfoot_uncompensated` footprint. `#[serde(default)]` keeps 4.10.0
 /// fixtures deserializing with `None`, which readers treat as
 /// "fall back to `polygons`".
+/// Minor bump to 4.12.0 (packet orca-feature-gaps_45) adds the additive
+/// `SlicedRegion.sparse_infill_height_mm`,
+/// `SlicedRegion.combined_sparse_infill_areas` and
+/// `SlicedRegion.sparse_infill_void_areas` infill-combination carriers for
+/// canonical `PrintObject::combine_infill`. `#[serde(default)]` keeps 4.11.0
+/// fixtures deserializing with `None` / empty vectors (uncombined).
 pub const CURRENT_SLICE_IR_SCHEMA_VERSION: SemVer = SemVer {
     major: 4,
-    minor: 11,
+    minor: 12,
     patch: 0,
 };
 
@@ -2878,6 +2884,20 @@ pub struct SlicedRegion {
     /// `crates/slicer-runtime/src/region_partition.rs`.
     #[serde(default)]
     pub sparse_infill_area: Vec<ExPolygon>,
+    /// Summed height (mm) of the combined sparse-infill group emitted on this
+    /// layer (`PrintObject::combine_infill`); `None` when uncombined, in which
+    /// case sparse paths use `effective_layer_height`.
+    #[serde(default)]
+    pub sparse_infill_height_mm: Option<f32>,
+    /// The thick intersection polygons emitted at `sparse_infill_height_mm` on
+    /// the uppermost layer of a combined sparse group. Empty when uncombined.
+    #[serde(default)]
+    pub combined_sparse_infill_areas: Vec<ExPolygon>,
+    /// Cleared sparse zones excluded from sparse emission (`stInternalVoid`):
+    /// the clearance-expanded intersection removed from every grouped layer,
+    /// and the non-thick ring on the uppermost layer. Empty when uncombined.
+    #[serde(default)]
+    pub sparse_infill_void_areas: Vec<ExPolygon>,
     /// Internal-solid fill polygons. Dual content by construction: the PrePass
     /// shell-band marker (shell band minus depth-0 exposed seed — a subset of
     /// `top_solid_fill`) plus converted sparse islands

@@ -2523,6 +2523,15 @@ pub const BELT_REMAP_VALUES: &[&str] = &[
 /// Accepted `belt_slice_rotation` values (Orca's `BeltRotationAxis` spelling).
 pub const BELT_ROTATION_AXIS_VALUES: &[&str] = &["none", "x", "y", "z"];
 
+/// Accepted `ensure_vertical_shell_thickness` values (canonical
+/// `PrintConfig.cpp` `PrintConfigDef::init_fff_params`, declaration order).
+pub const ENSURE_VERTICAL_SHELL_THICKNESS_VALUES: &[&str] = &[
+    "none",
+    "ensure_critical_only",
+    "ensure_moderate",
+    "ensure_all",
+];
+
 /// Accepted `nozzle_type` values (canonical `PrintConfig.cpp`
 /// `s_keys_map_NozzleType` / `init_fff_params`).
 ///
@@ -5162,6 +5171,71 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         },
         selector: false,
         denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    // Packet orca-feature-gaps_45: object-level shell and infill-combination
+    // planning (`PrintConfigDef::init_fff_params`). All four ride
+    // `ResolvedConfig::extensions` so `RegionMapIR`'s postcard layout stays
+    // unchanged; every key is object/region capable.
+    HostRuntimeKey {
+        key: "ensure_vertical_shell_thickness",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some("ensure_all"),
+        meta: HostKeyMeta {
+            display: Some("Ensure vertical shell thickness"),
+            group: Some("Strength"),
+            values: ENSURE_VERTICAL_SHELL_THICKNESS_VALUES,
+            wire_type: Some("enum"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "extra_solid_infills",
+        field_type: "string",
+        scope: SCOPE_PRINT,
+        default: Some(""),
+        meta: HostKeyMeta {
+            display: Some("Insert solid layers"),
+            group: Some("Strength"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "infill_combination",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta {
+            display: Some("Infill combination"),
+            group: Some("Strength"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "infill_combination_max_layer_height",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("100%"),
+        meta: HostKeyMeta {
+            display: Some("Infill combination - Max layer height"),
+            group: Some("Strength"),
+            unit: Some("mm or %"),
+            min: Some(0.0),
+            base_key: Some("nozzle_diameter"),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
         vector_scope: VectorScope::None,
     },
 ];
@@ -8032,6 +8106,13 @@ mod scope_eligibility_tests {
         "wall_generator",
         "gcode_add_line_number",
         "post_process",
+        // Packet orca-feature-gaps_24: G-code output modes.
+        "exclude_object",
+        "gcode_label_objects",
+        "gcode_comments",
+        "gcode_skip_config_block",
+        // Packet orca-feature-gaps_37: slow-down layer ramp.
+        "slow_down_layers",
         // Ticket 10 (P2.1) belt-printer keys (HOST_RUNTIME_KEYS rows).
         "belt_printer",
         "belt_printer_infinite_y",

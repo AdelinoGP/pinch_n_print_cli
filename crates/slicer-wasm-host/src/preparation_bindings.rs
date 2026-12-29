@@ -337,6 +337,11 @@ pub(super) mod input {
             bridge_areas: ir_to_wit_expolygons(&region.bridge_areas),
             bridge_orientation_deg: region.bridge_orientation_deg,
             sparse_infill_area: ir_to_wit_expolygons(&region.sparse_infill_area),
+            sparse_infill_height_mm: region.sparse_infill_height_mm,
+            combined_sparse_infill_areas: ir_to_wit_expolygons(
+                &region.combined_sparse_infill_areas,
+            ),
+            sparse_infill_void_areas: ir_to_wit_expolygons(&region.sparse_infill_void_areas),
             internal_solid_fill: ir_to_wit_expolygons(&region.internal_solid_fill),
             internal_bridge_areas: ir_to_wit_expolygons(&region.internal_bridge_areas),
             internal_bridge_angles_deg: region.internal_bridge_angles_deg,

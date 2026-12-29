@@ -65,7 +65,8 @@ use slicer_core::algos::top_surface_expansion::{
 };
 use slicer_core::flow::line_width_to_spacing;
 use slicer_core::polygon_ops::{
-    difference, expolygon_area, intersection, offset, opening, opening_ex, union, OffsetJoinType,
+    closing_ex, difference, expolygon_area, intersection, offset, offset2_ex, opening, opening_ex,
+    union, union_ex, OffsetJoinType,
 };
 use slicer_ir::{
     ConfigValue, ExPolygon, ObjectId, PaintValue, RegionId, RegionKey, RegionMapIR, ResolvedConfig,
@@ -98,6 +99,11 @@ pub enum ShellClassificationError {
         /// Human-readable `NegativeSpacingError` detail.
         detail: String,
     },
+    /// `ensure_vertical_shell_thickness` carried an unknown enum spelling.
+    InvalidEnsureVerticalShellThickness {
+        /// The rejected value.
+        value: String,
+    },
 }
 
 impl fmt::Display for ShellClassificationError {
@@ -123,6 +129,11 @@ impl fmt::Display for ShellClassificationError {
             Self::TopSurfaceExpansionSpacing { detail } => write!(
                 f,
                 "PrePass::ShellClassification: top-surface expansion spacing resolution failed: {detail}"
+            ),
+            Self::InvalidEnsureVerticalShellThickness { value } => write!(
+                f,
+                "ensure_vertical_shell_thickness = {value:?} is not one of {:?}",
+                slicer_ir::resolved_config::ENSURE_VERTICAL_SHELL_THICKNESS_VALUES
             ),
         }
     }
@@ -212,7 +223,11 @@ pub fn commit_shell_classification_builtin(
                 resolve_shell_counts(region_map.as_ref(), source_key, timeline, &new_vec);
             let params =
                 resolve_opening_params(region_map.as_ref(), source_key, timeline, &new_vec);
-            compute_region_updates(
+            let mode = resolve_shell_mode(region_map.as_ref(), source_key, timeline, &new_vec)?;
+            let vertical = (mode == EnsureVerticalShellMode::All).then(|| {
+                resolve_vertical_shell_params(region_map.as_ref(), source_key, timeline, &new_vec)
+            });
+            compute_region_updates_for_mode(
                 &new_vec,
                 region_map.as_ref(),
                 source_key,
@@ -220,6 +235,8 @@ pub fn commit_shell_classification_builtin(
                 k_top,
                 k_bot,
                 params,
+                mode,
+                vertical.as_ref(),
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -254,6 +271,11 @@ pub fn commit_shell_classification_builtin(
         }
     }
 
+    // `extra_solid_infills` runs before the `evstAll` horizontal-shell skip
+    // in canonical `discover_horizontal_shells`; matching 1-based layers turn
+    // their sparse-infill domain into internal solid fill.
+    apply_extra_solid_infills(&mut new_vec, region_map.as_ref());
+
     // Too-small sparse islands become internal solid fill before anything
     // downstream reads the sparse/solid split (canonical
     // `LayerRegion::process_external_surfaces`'s `minimum_sparse_infill_area`
@@ -261,6 +283,12 @@ pub fn commit_shell_classification_builtin(
     // final, and before the internal-bridge gate so an island that just turned solid
     // counts as solid support for the layer above.
     convert_small_sparse_islands(&mut new_vec, region_map.as_ref());
+
+    // Infill combination (canonical `PrintObject::combine_infill`) runs after
+    // solid-vs-sparse classification is final and before bridge orientation /
+    // internal-bridge gating. It only writes the additive combination carriers
+    // on `SlicedRegion`; wall heights and locked bridge carriers are untouched.
+    apply_infill_combination(&mut new_vec, region_map.as_ref());
 
     // Bridge classification ran at the top of this stage (canonical
     // `detect_surfaces_type`'s difference against the lower reference
@@ -521,9 +549,168 @@ fn merge_shadow_contributions(
     received
 }
 
+/// Canonical `EnsureVerticalShellThickness` mode (`PrintConfig.hpp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnsureVerticalShellMode {
+    /// No vertical-shell projection.
+    None,
+    /// Critical slopes only (horizontal scatter path).
+    CriticalOnly,
+    /// Moderate slopes (horizontal scatter path).
+    Moderate,
+    /// Canonical default: vertical-shell projection and horizontal-shell
+    /// scattering bypassed.
+    All,
+}
+
+impl EnsureVerticalShellMode {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "ensure_critical_only" => Some(Self::CriticalOnly),
+            "ensure_moderate" => Some(Self::Moderate),
+            "ensure_all" => Some(Self::All),
+            _ => None,
+        }
+    }
+}
+
+/// Resolve the `ResolvedConfig` for a region timeline from its first key.
+fn first_timeline_config<'a>(
+    region_map: &'a RegionMapIR,
+    source_key: &SupportSourceKey,
+    timeline: &[usize],
+    slices: &[SliceIR],
+) -> Option<&'a ResolvedConfig> {
+    let &first_idx = timeline.first()?;
+    let key = RegionKey {
+        global_layer_index: slices[first_idx].global_layer_index,
+        object_id: source_key.object_id.clone(),
+        region_id: source_key.region_id,
+        variant_chain: source_key.variant_chain.clone(),
+    };
+    region_map
+        .entries
+        .contains_key(&key)
+        .then(|| region_map.config_for(&key))
+}
+
+/// Resolve `ensure_vertical_shell_thickness` for a region timeline. Missing
+/// key or missing plan entry uses the canonical default `ensure_all`; an
+/// unknown string is a typed error naming the key.
+fn resolve_shell_mode(
+    region_map: &RegionMapIR,
+    source_key: &SupportSourceKey,
+    timeline: &[usize],
+    slices: &[SliceIR],
+) -> Result<EnsureVerticalShellMode, ShellClassificationError> {
+    let Some(config) = first_timeline_config(region_map, source_key, timeline, slices) else {
+        return Ok(EnsureVerticalShellMode::All);
+    };
+    match config.extensions.get("ensure_vertical_shell_thickness") {
+        None => Ok(EnsureVerticalShellMode::All),
+        Some(ConfigValue::String(value)) => {
+            EnsureVerticalShellMode::parse(value).ok_or_else(|| {
+                ShellClassificationError::InvalidEnsureVerticalShellThickness {
+                    value: value.clone(),
+                }
+            })
+        }
+        Some(other) => Err(
+            ShellClassificationError::InvalidEnsureVerticalShellThickness {
+                value: format!("{other:?}"),
+            },
+        ),
+    }
+}
+
+const VERTICAL_SHELL_EXPANSION_COEFF: f32 = 0.05;
+
+/// Geometry constants of canonical `PrintObject::discover_vertical_shells`.
+#[derive(Clone, Copy, Debug)]
+struct VerticalShellParams {
+    expansion_mm: f32,
+    solid_infill_spacing_mm: f32,
+    external_perimeter_spacing_mm: f32,
+    /// Approximate wall-band inset from the raw region boundary to the fill
+    /// domain, matching canonical's `fill_expolygons` (`perimeter_offset` in
+    /// `PrintObject::discover_vertical_shells`). The prepass runs before
+    /// perimeters exist, so the vertical shell projection clips its internal
+    /// domain by this resolved width; otherwise the shell strip would land in
+    /// the wall band and be discarded at `Layer::Perimeters` partition.
+    fill_inset_mm: f32,
+}
+
+fn resolve_vertical_shell_params(
+    region_map: &RegionMapIR,
+    source_key: &SupportSourceKey,
+    timeline: &[usize],
+    slices: &[SliceIR],
+) -> VerticalShellParams {
+    let Some(config) = first_timeline_config(region_map, source_key, timeline, slices) else {
+        return VerticalShellParams {
+            expansion_mm: FALLBACK_LINE_WIDTH_MM * VERTICAL_SHELL_EXPANSION_COEFF,
+            solid_infill_spacing_mm: FALLBACK_LINE_WIDTH_MM,
+            external_perimeter_spacing_mm: FALLBACK_LINE_WIDTH_MM,
+            fill_inset_mm: 0.0,
+        };
+    };
+    let mut layer_height_mm = timeline
+        .first()
+        .and_then(|&idx| slices[idx].find_region(source_key))
+        .map(|region| region.effective_layer_height)
+        .filter(|height| height.is_finite() && *height > 0.0)
+        .unwrap_or_else(|| {
+            read_extension_float(config, "layer_height")
+                .map(|value| value as f32)
+                .filter(|height| height.is_finite() && *height > 0.0)
+                .unwrap_or(0.2)
+        });
+    if !layer_height_mm.is_finite() || layer_height_mm <= 0.0 {
+        layer_height_mm = 0.2;
+    }
+    let line_width = if config.line_width > 0.0 {
+        config.line_width as f32
+    } else {
+        FALLBACK_LINE_WIDTH_MM
+    };
+    let nozzle = read_extension_float(config, "nozzle_diameter")
+        .filter(|value| *value > 0.0)
+        .unwrap_or(0.4);
+    let solid_infill_width_mm =
+        resolve_extension_width_mm(config, "internal_solid_infill_line_width", nozzle)
+            .unwrap_or(line_width);
+    let external_width_mm = resolve_shell_external_width_mm(config);
+    let solid_infill_spacing_mm = line_width_to_spacing(solid_infill_width_mm, layer_height_mm)
+        .unwrap_or(solid_infill_width_mm);
+    let external_perimeter_spacing_mm =
+        line_width_to_spacing(external_width_mm, layer_height_mm).unwrap_or(external_width_mm);
+    let wall_loops = config.wall_loops;
+    let inner_wall_width_mm =
+        resolve_extension_width_mm(config, "inner_wall_line_width", nozzle).unwrap_or(line_width);
+    let inner_spacing_mm =
+        line_width_to_spacing(inner_wall_width_mm, layer_height_mm).unwrap_or(inner_wall_width_mm);
+    let fill_inset_mm = if wall_loops == 0 {
+        0.0
+    } else {
+        0.5 * (external_width_mm + external_perimeter_spacing_mm)
+            + (wall_loops.saturating_sub(1) as f32) * inner_spacing_mm
+    };
+    VerticalShellParams {
+        expansion_mm: solid_infill_spacing_mm * VERTICAL_SHELL_EXPANSION_COEFF,
+        solid_infill_spacing_mm,
+        external_perimeter_spacing_mm,
+        fill_inset_mm,
+    }
+}
+
 /// Run Pass 1 + Pass 2 for a single source region's timeline against the
 /// read-only `snapshot`. Returns one `RegionEdit` per slice that the region
 /// touched. The closure tracks all state in `local`, keyed by slice index.
+///
+/// This wrapper preserves the pre-packet horizontal-scatter baseline (mode
+/// `None`) used by the direct unit fixtures.
+#[cfg(test)]
 fn compute_region_updates(
     snapshot: &[SliceIR],
     region_map: &RegionMapIR,
@@ -532,6 +719,34 @@ fn compute_region_updates(
     k_top: u8,
     k_bot: u8,
     params: ShellClassificationParams,
+) -> Result<Vec<RegionEdit>, ShellClassificationError> {
+    compute_region_updates_for_mode(
+        snapshot,
+        region_map,
+        source_key,
+        timeline,
+        k_top,
+        k_bot,
+        params,
+        EnsureVerticalShellMode::None,
+        None,
+    )
+}
+
+/// Mode-aware per-region shell classification: Pass 1 always; `ensure_all`
+/// runs canonical vertical-shell projection instead of Pass 2 horizontal
+/// scattering, while the remaining modes keep the Pass-2 horizontal scatter.
+#[allow(clippy::too_many_arguments)]
+fn compute_region_updates_for_mode(
+    snapshot: &[SliceIR],
+    region_map: &RegionMapIR,
+    source_key: &SupportSourceKey,
+    timeline: &[usize],
+    k_top: u8,
+    k_bot: u8,
+    params: ShellClassificationParams,
+    mode: EnsureVerticalShellMode,
+    vertical_params: Option<&VerticalShellParams>,
 ) -> Result<Vec<RegionEdit>, ShellClassificationError> {
     // Pass 2 shrinks the shell shadow by one complete extrusion line width.
     // That width and Pass 1's opening radius are two different canonical
@@ -644,95 +859,113 @@ fn compute_region_updates(
         .flatten()
         .collect();
     let mut local: HashMap<usize, RegionUpdate> = pass1.into_iter().collect();
-    // Slices that received at least one top Pass-2 shadow. Every other slice's
-    // `top_solid_fill` is still the Pass-1 seed clone.
-    let mut top_received: HashSet<usize> = HashSet::new();
-    // Pass 2: shrinking-shadow projection for top (walk backward).
-    //
-    // Seeds are gathered from `local` *before* any Pass-2 write lands, so each
-    // seed's shadow starts from its own Pass-1 depth-0 fill — the layer's own
-    // classified top surface. That matches canonical `discover_horizontal_shells`
-    // (`PrintObject.cpp`), which builds its `solid` seed from the layer's own
-    // `slices`/`fill_surfaces` of the target type rather than from whatever a
-    // previous seed projected onto it. See the bottom walk below for why this
-    // matters there.
-    if k_top > 1 {
-        let seeds = gather_seeds(timeline, &local, |u| {
-            (u.top_shell_index, u.top_solid_fill.as_ref())
-        });
-        // Per-seed chains are independent: each reads only its own seed and the
-        // immutable `snapshot`, and writes nothing shared. The merge folds each
-        // target slice's contributions in ascending seed order — the order the
-        // sequential version visited them — so the `union` / `min` folds see an
-        // identical sequence per slice (see `merge_shadow_contributions`).
-        let contributions: Vec<Vec<ShadowContribution>> = seeds
-            .par_iter()
-            .map(|(pos, seed_fill)| {
-                project_shadow(
-                    seed_fill,
-                    snapshot,
-                    source_key,
-                    timeline,
-                    shell_width_mm,
-                    (1..k_top.min((*pos + 1) as u8)).map(|d| (d, *pos - d as usize)),
-                )
-            })
-            .collect();
-        top_received = merge_shadow_contributions(&mut local, contributions, ShellSide::Top);
-    }
-
-    // Pass 2: shrinking-shadow projection for bottom (walk forward).
-    //
-    // Unlike the top walk, this one projects *forward*, so it writes into
-    // positions the sequential version had not visited yet. Seeding each chain
-    // from the live `local` therefore fed one seed's projection into the next
-    // seed's shadow whenever two depth-0 bottom layers sat within `k_bot` of
-    // each other — letting a shadow propagate further than `k_bot` allows.
-    // Canonical `discover_horizontal_shells` (`PrintObject.cpp`) does not do
-    // this: it rebuilds `solid` for each seed layer from that layer's own
-    // `slices` / `fill_surfaces` of the target type, and only the *scatter
-    // target* is mutated. Gathering seeds up front restores that, and makes the
-    // chains independent as a side effect. See `docs/DEVIATION_LOG.md`.
-    if k_bot > 1 {
-        let seeds = gather_seeds(timeline, &local, |u| {
-            (u.bottom_shell_index, u.bottom_solid_fill.as_ref())
-        });
-        let contributions: Vec<Vec<ShadowContribution>> = seeds
-            .par_iter()
-            .map(|(pos, seed_fill)| {
-                let remaining = timeline.len() - pos - 1;
-                project_shadow(
-                    seed_fill,
-                    snapshot,
-                    source_key,
-                    timeline,
-                    shell_width_mm,
-                    (1..k_bot.min(remaining.saturating_add(1) as u8))
-                        .map(|d| (d, *pos + d as usize)),
-                )
-            })
-            .collect();
-        merge_shadow_contributions(&mut local, contributions, ShellSide::Bottom);
-    }
-
-    // The depth-0 exposed seed remains top solid, not internal solid. Only
-    // geometry propagated down from an upper shell layer is an internal-solid
-    // bridge candidate.
-    //
-    // Each entry's difference reads only that entry, so the map is processed
-    // in parallel. A slice that no top Pass-2 shadow reached still holds the
-    // fill Pass 1 wrote, which is a clone of its seed, and `A \ A` is empty:
-    // the clipper call is skipped for it.
-    local.par_iter_mut().for_each(|(slice_idx, update)| {
-        if let Some(top_fill) = update.top_solid_fill.as_ref() {
-            update.internal_solid_fill = Some(if top_received.contains(slice_idx) {
-                let top_seed = update.top_solid_seed.as_deref().unwrap_or_default();
-                difference(top_fill, top_seed)
-            } else {
-                Vec::new()
+    if mode == EnsureVerticalShellMode::All {
+        // Canonical `discover_horizontal_shells` skips its scatter entirely
+        // after `extra_solid_infills` when the mode is `ensure_all`; the
+        // vertical shell projection below is the solid-fill producer instead.
+        let default_vertical;
+        let vertical = match vertical_params {
+            Some(vertical) => vertical,
+            None => {
+                default_vertical = VerticalShellParams {
+                    expansion_mm: FALLBACK_LINE_WIDTH_MM * VERTICAL_SHELL_EXPANSION_COEFF,
+                    solid_infill_spacing_mm: FALLBACK_LINE_WIDTH_MM,
+                    external_perimeter_spacing_mm: FALLBACK_LINE_WIDTH_MM,
+                    fill_inset_mm: 0.0,
+                };
+                &default_vertical
+            }
+        };
+        apply_vertical_shell_projection(
+            snapshot, source_key, timeline, k_top, k_bot, vertical, &mut local,
+        );
+    } else {
+        // Slices that received at least one top Pass-2 shadow. Every other
+        // slice's `top_solid_fill` is still the Pass-1 seed clone.
+        let mut top_received: HashSet<usize> = HashSet::new();
+        // Pass 2: shrinking-shadow projection for top (walk backward).
+        //
+        // Seeds are gathered from `local` *before* any Pass-2 write lands, so
+        // each seed's shadow starts from its own Pass-1 depth-0 fill — the
+        // layer's own classified top surface. That matches canonical
+        // `discover_horizontal_shells` (`PrintObject.cpp`), which builds its
+        // `solid` seed from the layer's own `slices`/`fill_surfaces` of the
+        // target type rather than from whatever a previous seed projected onto
+        // it. See the bottom walk below for why this matters there.
+        if k_top > 1 {
+            let seeds = gather_seeds(timeline, &local, |u| {
+                (u.top_shell_index, u.top_solid_fill.as_ref())
             });
+            let contributions: Vec<Vec<ShadowContribution>> = seeds
+                .par_iter()
+                .map(|(pos, seed_fill)| {
+                    project_shadow(
+                        seed_fill,
+                        snapshot,
+                        source_key,
+                        timeline,
+                        shell_width_mm,
+                        (1..k_top.min((*pos + 1) as u8)).map(|d| (d, *pos - d as usize)),
+                    )
+                })
+                .collect();
+            top_received = merge_shadow_contributions(&mut local, contributions, ShellSide::Top);
         }
-    });
+
+        // Pass 2: shrinking-shadow projection for bottom (walk forward).
+        //
+        // Unlike the top walk, this one projects *forward*, so it writes into
+        // positions the sequential version had not visited yet. Seeding each
+        // chain from the live `local` therefore fed one seed's projection into
+        // the next seed's shadow whenever two depth-0 bottom layers sat within
+        // `k_bot` of each other — letting a shadow propagate further than
+        // `k_bot` allows. Canonical `discover_horizontal_shells`
+        // (`PrintObject.cpp`) does not do this: it rebuilds `solid` for each
+        // seed layer from that layer's own `slices` / `fill_surfaces` of the
+        // target type, and only the *scatter target* is mutated. Gathering
+        // seeds up front restores that, and makes the chains independent as a
+        // side effect. See `docs/DEVIATION_LOG.md`.
+        if k_bot > 1 {
+            let seeds = gather_seeds(timeline, &local, |u| {
+                (u.bottom_shell_index, u.bottom_solid_fill.as_ref())
+            });
+            let contributions: Vec<Vec<ShadowContribution>> = seeds
+                .par_iter()
+                .map(|(pos, seed_fill)| {
+                    let remaining = timeline.len() - pos - 1;
+                    project_shadow(
+                        seed_fill,
+                        snapshot,
+                        source_key,
+                        timeline,
+                        shell_width_mm,
+                        (1..k_bot.min(remaining.saturating_add(1) as u8))
+                            .map(|d| (d, *pos + d as usize)),
+                    )
+                })
+                .collect();
+            merge_shadow_contributions(&mut local, contributions, ShellSide::Bottom);
+        }
+
+        // The depth-0 exposed seed remains top solid, not internal solid. Only
+        // geometry propagated down from an upper shell layer is an
+        // internal-solid bridge candidate.
+        //
+        // Each entry's difference reads only that entry, so the map is
+        // processed in parallel. A slice that no top Pass-2 shadow reached
+        // still holds the fill Pass 1 wrote, which is a clone of its seed, and
+        // `A \ A` is empty: the clipper call is skipped for it.
+        local.par_iter_mut().for_each(|(slice_idx, update)| {
+            if let Some(top_fill) = update.top_solid_fill.as_ref() {
+                update.internal_solid_fill = Some(if top_received.contains(slice_idx) {
+                    let top_seed = update.top_solid_seed.as_deref().unwrap_or_default();
+                    difference(top_fill, top_seed)
+                } else {
+                    Vec::new()
+                });
+            }
+        });
+    }
 
     Ok(local
         .into_iter()
@@ -744,6 +977,654 @@ fn compute_region_updates(
             update,
         })
         .collect())
+}
+
+/// Canonical `PrintObject::discover_vertical_shells` projection for one
+/// region timeline, restricted to the `ensure_all` mode.
+///
+/// `local` carries the Pass-1 depth-0 top/bottom fills keyed by slice index.
+/// Every layer gathers the top surfaces projected from layers above within
+/// `top_shell_layers` (and bottom surfaces from below within
+/// `bottom_shell_layers`), intersects the accumulated shell with the region's
+/// internal fill domain, adds the internal area not covered by the
+/// intersection of the gathered layers' fill domains (the sloping-wall
+/// guarantee), regularizes it exactly as canonical does, and unions the
+/// resulting `stInternalSolid` polygons into `internal_solid_fill`.
+fn apply_vertical_shell_projection(
+    snapshot: &[SliceIR],
+    source_key: &SupportSourceKey,
+    timeline: &[usize],
+    k_top: u8,
+    k_bot: u8,
+    params: &VerticalShellParams,
+    local: &mut HashMap<usize, RegionUpdate>,
+) {
+    let len = timeline.len();
+    if len == 0 {
+        return;
+    }
+    let top_surfaces: Vec<Vec<ExPolygon>> = timeline
+        .iter()
+        .map(|slice_idx| {
+            let fill = local
+                .get(slice_idx)
+                .and_then(|update| update.top_solid_fill.as_deref())
+                .unwrap_or(&[]);
+            offset(fill, params.expansion_mm, OffsetJoinType::Miter, 0.0)
+        })
+        .collect();
+    let bottom_surfaces: Vec<Vec<ExPolygon>> = timeline
+        .iter()
+        .map(|slice_idx| {
+            let fill = local
+                .get(slice_idx)
+                .and_then(|update| update.bottom_solid_fill.as_deref())
+                .unwrap_or(&[]);
+            offset(fill, params.expansion_mm, OffsetJoinType::Miter, 0.0)
+        })
+        .collect();
+    let inset_to_fill = |regions: &[slicer_ir::SlicedRegion]| -> Vec<ExPolygon> {
+        let mut fills = Vec::new();
+        for region in regions {
+            let source = if region.infill_areas.is_empty() {
+                &region.polygons
+            } else {
+                &region.infill_areas
+            };
+            if params.fill_inset_mm > 0.0 {
+                fills.extend(offset(
+                    source,
+                    -params.fill_inset_mm,
+                    OffsetJoinType::Miter,
+                    0.0,
+                ));
+            } else {
+                fills.extend(source.iter().cloned());
+            }
+        }
+        union_ex(&fills)
+    };
+    let holes_by_pos: Vec<Vec<ExPolygon>> = timeline
+        .iter()
+        .map(|&slice_idx| inset_to_fill(&snapshot[slice_idx].regions))
+        .collect();
+    let slice_footprints: Vec<Vec<ExPolygon>> = timeline
+        .iter()
+        .map(|&slice_idx| snapshot[slice_idx].object_reference_footprint(&source_key.object_id))
+        .collect();
+
+    let combine_holes = |holes: &mut Vec<ExPolygon>, holes2: &[ExPolygon]| {
+        if holes.is_empty() || holes2.is_empty() {
+            holes.clear();
+        } else {
+            *holes = intersection(holes, holes2);
+        }
+    };
+    let combine_shell = |shell: &mut Vec<ExPolygon>, shells2: &[ExPolygon]| {
+        if shell.is_empty() {
+            *shell = shells2.to_vec();
+        } else if !shells2.is_empty() {
+            shell.extend_from_slice(shells2);
+            *shell = union_ex(shell);
+        }
+    };
+
+    for pos in 0..len {
+        let slice = &snapshot[timeline[pos]];
+        let Some(region) = slice.find_region(source_key) else {
+            continue;
+        };
+        let top_cur = local
+            .get(&timeline[pos])
+            .and_then(|update| update.top_solid_fill.clone())
+            .unwrap_or_default();
+        let bottom_cur = local
+            .get(&timeline[pos])
+            .and_then(|update| update.bottom_solid_fill.clone())
+            .unwrap_or_default();
+        let not_sparse = union(&union(&top_cur, &bottom_cur), &region.bridge_areas);
+        let fill_domain = if params.fill_inset_mm > 0.0 {
+            offset(
+                &region.infill_areas,
+                -params.fill_inset_mm,
+                OffsetJoinType::Miter,
+                0.0,
+            )
+        } else {
+            region.infill_areas.clone()
+        };
+        let mut polygons_internal = difference(&fill_domain, &not_sparse);
+        if !region.internal_solid_fill.is_empty() {
+            polygons_internal = union(&polygons_internal, &region.internal_solid_fill);
+        }
+        if polygons_internal.is_empty() {
+            continue;
+        }
+
+        let mut shell: Vec<ExPolygon> = Vec::new();
+        let mut holes = holes_by_pos[pos].clone();
+        if k_top > 0 {
+            let mut i = pos + 1;
+            let itop = pos + k_top as usize;
+            let mut at_least_one = false;
+            while i < len && i < itop {
+                at_least_one = true;
+                combine_holes(&mut holes, &holes_by_pos[i]);
+                combine_shell(&mut shell, &top_surfaces[i]);
+                i += 1;
+            }
+            if !at_least_one && i < len {
+                let anchor_area = intersection(
+                    &offset(
+                        &top_surfaces[pos],
+                        params.external_perimeter_spacing_mm,
+                        OffsetJoinType::Miter,
+                        0.0,
+                    ),
+                    &slice_footprints[i],
+                );
+                combine_shell(&mut shell, &anchor_area);
+            }
+        }
+        if k_bot > 0 {
+            let mut i = pos as isize - 1;
+            let ibottom = pos as isize - k_bot as isize;
+            let mut at_least_one = false;
+            while i >= 0 && i > ibottom {
+                at_least_one = true;
+                let index = i as usize;
+                combine_holes(&mut holes, &holes_by_pos[index]);
+                combine_shell(&mut shell, &bottom_surfaces[index]);
+                i -= 1;
+            }
+            if !at_least_one && i >= 0 {
+                let index = i as usize;
+                let anchor_area = intersection(
+                    &offset(
+                        &bottom_surfaces[pos],
+                        params.external_perimeter_spacing_mm,
+                        OffsetJoinType::Miter,
+                        0.0,
+                    ),
+                    &slice_footprints[index],
+                );
+                combine_shell(&mut shell, &anchor_area);
+            }
+        }
+
+        let mut trimmed_shell = intersection(&shell, &polygons_internal);
+        let outside_holes = difference(&polygons_internal, &holes);
+        trimmed_shell.extend(outside_holes);
+        if trimmed_shell.is_empty() {
+            continue;
+        }
+        if !region.internal_solid_fill.is_empty() {
+            trimmed_shell.extend(region.internal_solid_fill.iter().cloned());
+        }
+        let shell_union = union_ex(&trimmed_shell);
+        if shell_union.is_empty() {
+            continue;
+        }
+
+        let min_spacing = params.solid_infill_spacing_mm * 1.05;
+        let r1 = 0.5 * 0.65 * min_spacing;
+        let narrow_sparse = 0.5 * 1.2 * min_spacing;
+        let tiny_overlap = 0.2 * min_spacing;
+        let closed = offset2_ex(
+            &shell_union,
+            f64::from(-r1),
+            f64::from(r1 + narrow_sparse),
+            OffsetJoinType::Square,
+            2.0,
+        );
+        let regularized: Vec<ExPolygon> = offset(
+            &closed,
+            -(narrow_sparse - tiny_overlap),
+            OffsetJoinType::Square,
+            0.0,
+        )
+        .into_iter()
+        .filter(|polygon| {
+            let object_volume = if pos > 0 && pos + 1 < len {
+                intersection(&slice_footprints[pos - 1], &slice_footprints[pos + 1])
+            } else {
+                Vec::new()
+            };
+            let internal_volume = closing_ex(&polygons_internal, 0.0001, OffsetJoinType::Miter);
+            let area_mm2 = expolygon_area(polygon) / MM2_IN_SQUARED_UNITS;
+            let tiny = area_mm2 < f64::from(min_spacing) * 1.5;
+            let covered_tiny = area_mm2 < f64::from(min_spacing) * 8.0
+                && difference(std::slice::from_ref(polygon), &object_volume).is_empty();
+            if !(tiny || covered_tiny) {
+                return true;
+            }
+            let grown = offset(
+                std::slice::from_ref(polygon),
+                min_spacing,
+                OffsetJoinType::Miter,
+                0.0,
+            );
+            difference(&internal_volume, &grown).len() < internal_volume.len()
+        })
+        .collect();
+        if regularized.is_empty() {
+            continue;
+        }
+        let new_internal_solid = intersection(&polygons_internal, &regularized);
+        if new_internal_solid.is_empty() {
+            continue;
+        }
+        let merged = union(&region.internal_solid_fill, &new_internal_solid);
+        local.entry(timeline[pos]).or_default().internal_solid_fill = Some(merged);
+    }
+}
+
+/// Canonical `check_layer_id_pattern` (`utils.cpp`): 1-based dynamic solid
+/// layer pattern matching for `extra_solid_infills`.
+///
+/// Accepted forms: `N` (every Nth layer, matching 1-based layers whose
+/// `% N == 0`), `N#K` (K consecutive layers every N), and a comma-separated
+/// explicit list where each token may be `N` or `N#K`. Whitespace and
+/// surrounding single/double quotes are stripped; malformed tokens are
+/// ignored (canonical `catch (...)`).
+pub fn check_layer_id_pattern(pattern: &str, layer_id: i32) -> bool {
+    if pattern.is_empty() || layer_id < 0 {
+        return false;
+    }
+    let layer_id = layer_id + 1;
+
+    let mut p: String = pattern
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r'))
+        .collect();
+    if p.starts_with('"') || p.starts_with('\'') {
+        p.remove(0);
+    }
+    if p.ends_with('"') || p.ends_with('\'') {
+        p.pop();
+    }
+    if p.is_empty() {
+        return false;
+    }
+
+    let parse = |token: &str| -> Option<i32> {
+        if token.is_empty() {
+            return None;
+        }
+        token.parse::<i32>().ok()
+    };
+
+    if p.contains(',') {
+        for token in p.split(',') {
+            if token.is_empty() {
+                continue;
+            }
+            let Some((base, count_str)) = token.split_once('#') else {
+                if let Some(value) = parse(token) {
+                    if value == layer_id {
+                        return true;
+                    }
+                }
+                continue;
+            };
+            let Some(base_layer) = parse(base) else {
+                continue;
+            };
+            let local_count = if count_str.is_empty() {
+                1
+            } else {
+                let Some(count) = parse(count_str) else {
+                    continue;
+                };
+                count
+            };
+            if base_layer > 0
+                && local_count > 0
+                && layer_id >= base_layer
+                && layer_id < base_layer.saturating_add(local_count)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    let (interval, count) = match p.split_once('#') {
+        Some((base, count_str)) => {
+            let Some(interval) = parse(base) else {
+                return false;
+            };
+            let count = if count_str.is_empty() {
+                1
+            } else {
+                let Some(count) = parse(count_str) else {
+                    return false;
+                };
+                count
+            };
+            (interval, count)
+        }
+        None => {
+            let Some(interval) = parse(&p) else {
+                return false;
+            };
+            (interval, 1)
+        }
+    };
+    if interval <= 0 || count <= 0 {
+        return false;
+    }
+    if layer_id < interval {
+        return false;
+    }
+    let modulus = layer_id % interval;
+    modulus >= 0 && modulus < count
+}
+
+/// Apply `extra_solid_infills` after shell projection: each matching layer's
+/// sparse-infill domain becomes internal solid fill (`stInternal` ->
+/// `stInternalSolid`). Top/bottom solid fills and locked bridge carriers are
+/// excluded from the conversion.
+fn apply_extra_solid_infills(slices: &mut [SliceIR], region_map: &RegionMapIR) {
+    for slice in slices.iter_mut() {
+        let layer_id = slice.global_layer_index as i32;
+        let layer_index = slice.global_layer_index;
+        for region in &mut slice.regions {
+            let exact = RegionKey {
+                global_layer_index: layer_index,
+                object_id: region.object_id.clone(),
+                region_id: region.region_id,
+                variant_chain: region.variant_chain.clone(),
+            };
+            let resolved = if let Some(plan) = region_map.entries.get(&exact) {
+                Some(region_map.config_for_raw(plan.config))
+            } else {
+                crate::layer_executor::config_for_region_smallest_chain(
+                    region_map,
+                    layer_index,
+                    &region.object_id,
+                    region.region_id,
+                )
+                .map(|config| region_map.config_for_raw(config))
+            };
+            let Some(resolved) = resolved else {
+                continue;
+            };
+            let pattern = match resolved.extensions.get("extra_solid_infills") {
+                Some(ConfigValue::String(text)) => text.as_str(),
+                _ => continue,
+            };
+            if !check_layer_id_pattern(pattern, layer_id) {
+                continue;
+            }
+            let solids = union(
+                &union(&region.top_solid_fill, &region.bottom_solid_fill),
+                &region.bridge_areas,
+            );
+            let sparse = difference(&region.infill_areas, &solids);
+            if !sparse.is_empty() {
+                region.internal_solid_fill = union(&region.internal_solid_fill, &sparse);
+            }
+        }
+    }
+}
+
+/// Group contiguous sparse-infill layers per region (`PrintObject::combine_infill`).
+///
+/// Writes only the additive combination carriers on `SlicedRegion`:
+/// `sparse_infill_height_mm` (summed height on the uppermost layer of each
+/// group), `combined_sparse_infill_areas` (the thick intersection), and
+/// `sparse_infill_void_areas` (the cleared zone excluded from sparse emission).
+/// Walls (`effective_layer_height`) and locked bridge carriers are untouched.
+fn apply_infill_combination(slices: &mut [SliceIR], region_map: &RegionMapIR) {
+    let mut timelines: HashMap<SupportSourceKey, Vec<usize>> = HashMap::new();
+    for (idx, slice) in slices.iter().enumerate() {
+        for region in &slice.regions {
+            timelines.entry(region.source_key()).or_default().push(idx);
+        }
+    }
+    let canonical_epsilon = 1e-4_f64;
+    for (source_key, timeline) in timelines {
+        let Some(first_idx) = timeline.first().copied() else {
+            continue;
+        };
+        let first_slice = &slices[first_idx];
+        let exact = RegionKey {
+            global_layer_index: first_slice.global_layer_index,
+            object_id: source_key.object_id.clone(),
+            region_id: source_key.region_id,
+            variant_chain: source_key.variant_chain.clone(),
+        };
+        let resolved = if let Some(plan) = region_map.entries.get(&exact) {
+            Some(region_map.config_for_raw(plan.config))
+        } else {
+            crate::layer_executor::config_for_region_smallest_chain(
+                region_map,
+                first_slice.global_layer_index,
+                &source_key.object_id,
+                source_key.region_id,
+            )
+            .map(|config| region_map.config_for_raw(config))
+        };
+        let Some(config) = resolved else {
+            continue;
+        };
+        let enabled = matches!(
+            config.extensions.get("infill_combination"),
+            Some(ConfigValue::Bool(true))
+        );
+        if !enabled || config.sparse_infill_density == 0.0 {
+            continue;
+        }
+        let nozzle_diameter = read_extension_float(config, "nozzle_diameter")
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(0.4);
+        let max_lh = config
+            .extensions
+            .get("infill_combination_max_layer_height")
+            .map(|value| match value {
+                ConfigValue::FloatOrPercent {
+                    value,
+                    is_percent: true,
+                } => value / 100.0 * nozzle_diameter,
+                ConfigValue::FloatOrPercent {
+                    value,
+                    is_percent: false,
+                } => *value,
+                ConfigValue::Float(value) => *value,
+                ConfigValue::Int(value) => *value as f64,
+                ConfigValue::Percent(value) => value / 100.0 * nozzle_diameter,
+                _ => 0.0,
+            })
+            .unwrap_or(nozzle_diameter);
+        let cap = if max_lh > 0.0 {
+            max_lh.min(nozzle_diameter)
+        } else {
+            nozzle_diameter
+        };
+
+        let layer_height_for = |region: &slicer_ir::SlicedRegion| -> f64 {
+            let height = f64::from(region.effective_layer_height);
+            if height.is_finite() && height > 0.0 {
+                height
+            } else {
+                read_extension_float(config, "layer_height")
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or(0.2)
+            }
+        };
+
+        let mut combine = vec![0usize; timeline.len()];
+        {
+            let mut current_height = 0.0_f64;
+            let mut num_layers = 0usize;
+            for (pos, &slice_idx) in timeline.iter().enumerate() {
+                let slice = &slices[slice_idx];
+                if slice.global_layer_index == 0 {
+                    continue;
+                }
+                let Some(region) = slice.find_region(&source_key) else {
+                    continue;
+                };
+                let layer_height = layer_height_for(region);
+                if current_height + layer_height >= cap + canonical_epsilon {
+                    if pos > 0 {
+                        combine[pos - 1] = num_layers;
+                    }
+                    current_height = 0.0;
+                    num_layers = 0;
+                }
+                current_height += layer_height;
+                num_layers += 1;
+            }
+            if let Some(last) = combine.last_mut() {
+                *last = num_layers;
+            }
+        }
+
+        // Geometry constants from the first grouped layer's config.
+        let line_width = if config.line_width > 0.0 {
+            config.line_width as f32
+        } else {
+            FALLBACK_LINE_WIDTH_MM
+        };
+        let mut width_context = slicer_core::flow::RoleWidthContext {
+            line_width,
+            nozzle_diameter: nozzle_diameter as f32,
+            ..Default::default()
+        };
+        width_context.inner_wall_line_width =
+            resolve_extension_width_mm(config, "inner_wall_line_width", nozzle_diameter).unwrap_or(
+                if config.line_width > 0.0 {
+                    config.line_width as f32
+                } else {
+                    line_width
+                },
+            );
+        width_context.internal_solid_infill_line_width =
+            resolve_extension_width_mm(config, "internal_solid_infill_line_width", nozzle_diameter)
+                .unwrap_or(line_width);
+        width_context.sparse_infill_line_width =
+            resolve_extension_width_mm(config, "sparse_infill_line_width", nozzle_diameter)
+                .unwrap_or(line_width);
+        width_context.outer_wall_line_width = width_context.inner_wall_line_width;
+        let perimeter_width = slicer_core::flow::resolve_role_width(
+            slicer_ir::ExtrusionRole::InnerWall,
+            false,
+            false,
+            &width_context,
+        );
+        let solid_infill_width = slicer_core::flow::resolve_role_width(
+            slicer_ir::ExtrusionRole::InternalSolidInfill,
+            false,
+            false,
+            &width_context,
+        );
+
+        for (pos, &num_layers) in combine.iter().enumerate() {
+            if num_layers <= 1 {
+                continue;
+            }
+            let start = pos + 1 - num_layers;
+            let group_positions: Vec<usize> = (start..=pos).collect();
+            let group_sparse: Vec<Vec<ExPolygon>> = group_positions
+                .iter()
+                .map(|&position| {
+                    let slice = &slices[timeline[position]];
+                    slice
+                        .find_region(&source_key)
+                        .map(sparse_zone_of_region)
+                        .unwrap_or_default()
+                })
+                .collect();
+            if group_sparse.iter().any(Vec::is_empty) {
+                continue;
+            }
+            let mut intersection_polys = group_sparse[0].clone();
+            for sparse in &group_sparse[1..] {
+                intersection_polys = intersection(&intersection_polys, sparse);
+                if intersection_polys.is_empty() {
+                    break;
+                }
+            }
+            if intersection_polys.is_empty() {
+                continue;
+            }
+            let first_layer_height = slices[timeline[start]]
+                .find_region(&source_key)
+                .map(layer_height_for)
+                .unwrap_or(0.2);
+            let solid_spacing =
+                line_width_to_spacing(solid_infill_width, first_layer_height as f32)
+                    .unwrap_or(solid_infill_width);
+            let area_threshold_units =
+                f64::from(solid_spacing) * f64::from(solid_spacing) * MM2_IN_SQUARED_UNITS;
+            if area_threshold_units > 0.0 {
+                intersection_polys.retain(|polygon| expolygon_area(polygon) > area_threshold_units);
+            }
+            if intersection_polys.is_empty() {
+                continue;
+            }
+            // Pattern-dependent clearance: sparse pattern selection is
+            // holder-only (ADR-0076); use the canonical 1.5x factor for the
+            // rectilinear/grid/line/monotonic/honeycomb class conservatively.
+            let clearance_offset = 0.5 * perimeter_width + 1.5 * solid_infill_width;
+            let mut clearance = Vec::new();
+            for polygon in &intersection_polys {
+                clearance.extend(offset(
+                    std::slice::from_ref(polygon),
+                    clearance_offset,
+                    OffsetJoinType::Miter,
+                    0.0,
+                ));
+            }
+            let clearance = union_ex(&clearance);
+            let mut summed_height = 0.0_f32;
+            for &position in &group_positions {
+                if let Some(region) = slices[timeline[position]].find_region(&source_key) {
+                    summed_height += layer_height_for(region) as f32;
+                }
+            }
+            for (group_index, &position) in group_positions.iter().enumerate() {
+                let slice_idx = timeline[position];
+                let sparse = {
+                    let Some(region) = slices[slice_idx].find_region(&source_key) else {
+                        continue;
+                    };
+                    sparse_zone_of_region(region)
+                };
+                let cleared = intersection(&sparse, &clearance);
+                let is_upper = group_index + 1 == group_positions.len();
+                let Some(region) = slices[slice_idx].find_region_mut(&source_key) else {
+                    continue;
+                };
+                if is_upper {
+                    region.combined_sparse_infill_areas =
+                        union(&region.combined_sparse_infill_areas, &intersection_polys);
+                    region.sparse_infill_height_mm = Some(summed_height);
+                    let cleared_ring = difference(&cleared, &intersection_polys);
+                    region.sparse_infill_void_areas =
+                        union(&region.sparse_infill_void_areas, &cleared_ring);
+                } else {
+                    region.sparse_infill_void_areas =
+                        union(&region.sparse_infill_void_areas, &cleared);
+                }
+            }
+        }
+    }
+}
+
+/// Sparse-only fill domain of a pre-partition region: `infill_areas` minus
+/// the solid roles (top, bottom, internal-solid, bridges).
+fn sparse_zone_of_region(region: &slicer_ir::SlicedRegion) -> Vec<ExPolygon> {
+    let solids = union(
+        &union(
+            &union(&region.top_solid_fill, &region.bottom_solid_fill),
+            &region.internal_solid_fill,
+        ),
+        &region.bridge_areas,
+    );
+    difference(&region.infill_areas, &solids)
 }
 
 // ============================================================================
@@ -2264,6 +3145,89 @@ mod tests {
         }
     }
 
+    fn rect_box(x0: f32, y0: f32, x1: f32, y1: f32) -> ExPolygon {
+        ExPolygon {
+            contour: Polygon {
+                points: vec![
+                    Point2::from_mm(x0, y0),
+                    Point2::from_mm(x1, y0),
+                    Point2::from_mm(x1, y1),
+                    Point2::from_mm(x0, y1),
+                ],
+            },
+            holes: vec![],
+        }
+    }
+
+    fn area_mm2(polys: &[ExPolygon]) -> f64 {
+        polys.iter().map(expolygon_area).sum::<f64>() / MM2_IN_SQUARED_UNITS
+    }
+
+    fn flat_box_slices(layers: u32, side: f32) -> Vec<SliceIR> {
+        (0..layers)
+            .map(|index| {
+                let square = vec![rect_box(0.0, 0.0, side, side)];
+                slice_with(index, square)
+            })
+            .collect()
+    }
+
+    fn shell_test_config(
+        mode: Option<&str>,
+        top_shell_layers: u32,
+        bottom_shell_layers: u32,
+    ) -> ResolvedConfig {
+        let mut extensions = std::collections::BTreeMap::new();
+        if let Some(mode) = mode {
+            extensions.insert(
+                "ensure_vertical_shell_thickness".to_owned(),
+                ConfigValue::String(mode.to_owned()),
+            );
+        }
+        extensions.insert("nozzle_diameter".to_owned(), ConfigValue::Float(0.4));
+        ResolvedConfig {
+            top_shell_layers,
+            bottom_shell_layers,
+            wall_loops: 1,
+            line_width: 0.4,
+            sparse_infill_density: 15.0,
+            minimum_sparse_infill_area: 0.0,
+            extensions,
+            ..Default::default()
+        }
+    }
+
+    fn commit_with_config(
+        slices: Vec<SliceIR>,
+        config: ResolvedConfig,
+    ) -> Result<Vec<SliceIR>, ShellClassificationError> {
+        let mut region_map = RegionMapIR::default();
+        let config_id = region_map.intern_config(config);
+        for slice in &slices {
+            for region in &slice.regions {
+                region_map.entries.insert(
+                    RegionKey {
+                        global_layer_index: slice.global_layer_index,
+                        object_id: region.object_id.clone(),
+                        region_id: region.region_id,
+                        variant_chain: region.variant_chain.clone(),
+                    },
+                    slicer_ir::RegionPlan {
+                        config: config_id,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let mut bb = crate::blackboard::Blackboard::new(Arc::new(Default::default()), slices.len());
+        bb.commit_region_map(Arc::new(region_map))
+            .expect("commit region map");
+        bb.commit_slice_ir(Arc::new(slices))
+            .expect("commit slice IR");
+        commit_shell_classification_builtin(&mut bb)?;
+        Ok(bb.slice_ir().expect("classified slices").as_ref().clone())
+    }
+
     fn slice_with(index: u32, polygons: Vec<ExPolygon>) -> SliceIR {
         SliceIR {
             schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
@@ -3394,6 +4358,379 @@ mod tests {
         assert!(!missed, "nothing was speculated, so nothing can miss");
         assert_eq!(calls.get(), 2);
         assert_eq!(outcomes, vec![(0, None), (1, None)]);
+    }
+
+    /// AC-2: canonical default `ensure_vertical_shell_thickness = ensure_all`
+    /// runs vertical-shell projection; an unset key matches it, and `none`
+    /// keeps the pre-packet horizontal-scatter baseline (strictly less
+    /// `internal_solid_fill` on slope-adjacent layers).
+    #[test]
+    fn vertical_shell_mode_drives_solid_fill() {
+        let make_wedge = || -> Vec<SliceIR> {
+            (0..8u32)
+                .map(|index| {
+                    let x_max = 20.0 - index as f32;
+                    let footprint = vec![rect_box(0.0, 0.0, x_max, 10.0)];
+                    slice_with(index, footprint)
+                })
+                .collect()
+        };
+        let default_run =
+            commit_with_config(make_wedge(), shell_test_config(None, 2, 1)).expect("default");
+        let all_run = commit_with_config(make_wedge(), shell_test_config(Some("ensure_all"), 2, 1))
+            .expect("ensure_all");
+        let none_run =
+            commit_with_config(make_wedge(), shell_test_config(Some("none"), 2, 1)).expect("none");
+
+        assert_eq!(
+            serde_json::to_vec(&default_run).unwrap(),
+            serde_json::to_vec(&all_run).unwrap(),
+            "unset ensure_vertical_shell_thickness must match explicit ensure_all"
+        );
+        let internal_area = |slices: &[SliceIR], layer: u32| {
+            area_mm2(&slices[layer as usize].regions[0].internal_solid_fill)
+        };
+        let total = |slices: &[SliceIR]| -> f64 {
+            (0..slices.len() as u32)
+                .map(|layer| internal_area(slices, layer))
+                .sum()
+        };
+        let all_total = total(&all_run);
+        let none_total = total(&none_run);
+        assert!(
+            all_total > none_total + 1.0,
+            "ensure_all ({all_total} mm2) must add strictly more internal_solid_fill \
+             than none ({none_total} mm2) on a sloping wedge"
+        );
+        let mut strictly_more_on_slope_layers = 0usize;
+        for layer in 1..7u32 {
+            if internal_area(&all_run, layer) > internal_area(&none_run, layer) + 1e-6 {
+                strictly_more_on_slope_layers += 1;
+            }
+        }
+        assert!(
+            strictly_more_on_slope_layers >= 1,
+            "no slope-adjacent layer gained internal solid area under ensure_all"
+        );
+    }
+
+    /// AC-3: `extra_solid_infills` uses canonical 1-based
+    /// `check_layer_id_pattern` semantics and converts matching layers'
+    /// sparse domain to internal solid fill.
+    #[test]
+    fn extra_solid_pattern_inserts_solid_layers() {
+        assert!(check_layer_id_pattern("3", 2));
+        assert!(!check_layer_id_pattern("3", 0));
+        assert!(!check_layer_id_pattern("3", 1));
+        assert!(!check_layer_id_pattern("3", 3));
+        assert!(check_layer_id_pattern("2#2", 1));
+        assert!(check_layer_id_pattern("2#2", 2));
+        assert!(check_layer_id_pattern("2#2", 3));
+        assert!(!check_layer_id_pattern("2#2", 0));
+        assert!(check_layer_id_pattern("1,4#2", 0));
+        assert!(!check_layer_id_pattern("1,4#2", 2));
+        assert!(check_layer_id_pattern("1,4#2", 3));
+        assert!(check_layer_id_pattern("1,4#2", 4));
+        assert!(check_layer_id_pattern(" 2 ", 1));
+        assert!(check_layer_id_pattern("\"3\"", 2));
+        assert!(!check_layer_id_pattern("bad", 0));
+        assert!(!check_layer_id_pattern("0", 0));
+        assert!(!check_layer_id_pattern("3#0", 2));
+        assert!(!check_layer_id_pattern("", 0));
+        assert!(!check_layer_id_pattern("3", -1));
+        assert!(check_layer_id_pattern("1x,bad,4#2", 3));
+
+        let converted_layers = |pattern: &str| -> Vec<u32> {
+            let mut config = shell_test_config(None, 1, 1);
+            config.extensions.insert(
+                "extra_solid_infills".to_owned(),
+                ConfigValue::String(pattern.to_owned()),
+            );
+            let slices =
+                commit_with_config(flat_box_slices(6, 20.0), config).expect("extra_solid commit");
+            slices
+                .iter()
+                .filter(|slice| {
+                    !slice.regions[0].internal_solid_fill.is_empty()
+                        && slice.regions[0].sparse_infill_area.is_empty()
+                })
+                .map(|slice| slice.global_layer_index)
+                .collect()
+        };
+
+        assert_eq!(converted_layers(""), Vec::<u32>::new());
+        assert_eq!(converted_layers("3"), vec![2]);
+        assert_eq!(converted_layers("2#2"), vec![1, 2, 3, 4]);
+        assert_eq!(converted_layers("1,4#2"), vec![3, 4]);
+        assert_eq!(converted_layers(" 2 "), vec![1, 3]);
+        assert_eq!(converted_layers("\"3\""), vec![2]);
+        assert_eq!(converted_layers("1x,bad,4#2"), vec![3, 4]);
+    }
+
+    /// AC-N1: unknown `ensure_vertical_shell_thickness` is rejected both at
+    /// config resolution (typed error naming the key) and at the prepass.
+    #[test]
+    fn unknown_shell_mode_rejects() {
+        let error = commit_with_config(
+            flat_box_slices(2, 20.0),
+            shell_test_config(Some("bogus_mode"), 1, 1),
+        )
+        .expect_err("unknown shell mode must not decay silently");
+        assert_eq!(
+            error,
+            ShellClassificationError::InvalidEnsureVerticalShellThickness {
+                value: "bogus_mode".to_owned()
+            }
+        );
+        assert!(error
+            .to_string()
+            .contains("ensure_vertical_shell_thickness"));
+
+        let registry =
+            slicer_config::assemble_registry(&[], &slicer_config::HostChannels::from_live())
+                .expect("live registry")
+                .registry;
+        let scoped = slicer_config::ScopedConfig {
+            deltas: std::collections::BTreeMap::from([(
+                slicer_config::ConfigScope::Global,
+                slicer_config::ScopeDelta {
+                    values: std::collections::BTreeMap::from([(
+                        "ensure_vertical_shell_thickness".to_owned(),
+                        ConfigValue::String("bogus_mode".to_owned()),
+                    )]),
+                },
+            )]),
+            ..Default::default()
+        };
+        let error = slicer_config::resolve_scope_stack(
+            &registry,
+            &scoped,
+            &slicer_config::ResolutionTarget::default(),
+            &slicer_config::ExpansionContext::default(),
+        )
+        .expect_err("strict config validation must reject the unknown enum value");
+        assert!(
+            matches!(
+                error,
+                slicer_config::ResolutionError::InvalidEnumValue { ref key, .. }
+                    if key == "ensure_vertical_shell_thickness"
+            ),
+            "expected typed enum rejection naming the key, got {error:?}"
+        );
+        assert!(error
+            .to_string()
+            .contains("ensure_vertical_shell_thickness"));
+    }
+
+    fn combination_config(enabled: bool, max_height: ConfigValue, density: f32) -> ResolvedConfig {
+        let mut config = shell_test_config(None, 1, 1);
+        config.sparse_infill_density = density;
+        config
+            .extensions
+            .insert("infill_combination".to_owned(), ConfigValue::Bool(enabled));
+        config
+            .extensions
+            .insert("infill_combination_max_layer_height".to_owned(), max_height);
+        config
+    }
+
+    /// Verification anchor for the `--lib shell_classification` filter:
+    /// `extra_solid_infills` still runs when `ensure_vertical_shell_thickness`
+    /// is `ensure_all` (canonical `discover_horizontal_shells` applies it
+    /// before the `evstAll` continue).
+    #[test]
+    fn shell_classification_extra_solid_runs_before_evst_all_skip() {
+        let mut config = shell_test_config(Some("ensure_all"), 1, 1);
+        config.extensions.insert(
+            "extra_solid_infills".to_owned(),
+            ConfigValue::String("2#2".to_owned()),
+        );
+        let slices = commit_with_config(flat_box_slices(5, 20.0), config)
+            .expect("ensure_all + extra_solid commit");
+        let converted: Vec<u32> = slices
+            .iter()
+            .filter(|slice| !slice.regions[0].internal_solid_fill.is_empty())
+            .map(|slice| slice.global_layer_index)
+            .collect();
+        assert_eq!(
+            converted,
+            vec![1, 2, 3],
+            "ensure_all must not skip extra_solid_infills on matching layers"
+        );
+    }
+
+    /// AC-5: 4-layer 0.2 mm box combines layers 1+2 at `100%` (0.4 mm nozzle),
+    /// leaves layer 0 uncombined, capping at `0.2` yields strictly fewer
+    /// combined layers, and `infill_combination=false` matches the pre-packet
+    /// baseline (no carriers written).
+    #[test]
+    fn infill_combination_groups_sparse_layers() {
+        let hundred = ConfigValue::FloatOrPercent {
+            value: 100.0,
+            is_percent: true,
+        };
+        let tenth = ConfigValue::FloatOrPercent {
+            value: 0.2,
+            is_percent: false,
+        };
+        let full = commit_with_config(
+            flat_box_slices(4, 20.0),
+            combination_config(true, hundred.clone(), 15.0),
+        )
+        .expect("100% combination");
+        let combined_layers: Vec<u32> = full
+            .iter()
+            .filter(|slice| !slice.regions[0].combined_sparse_infill_areas.is_empty())
+            .map(|slice| slice.global_layer_index)
+            .collect();
+        assert_eq!(
+            combined_layers,
+            vec![2],
+            "layers 1+2 combine onto uppermost layer 2; layer 0 stays uncombined"
+        );
+        let upper = &full[2].regions[0];
+        assert_eq!(upper.sparse_infill_height_mm, Some(0.4));
+        assert!(
+            (area_mm2(&upper.combined_sparse_infill_areas) - 400.0).abs() < 1.0,
+            "combined thick area should cover the 20x20 sparse intersection"
+        );
+        assert!(
+            !full[1].regions[0].sparse_infill_void_areas.is_empty(),
+            "lower grouped layer marks the cleared zone as void"
+        );
+        assert_eq!(full[0].regions[0].sparse_infill_height_mm, None);
+        assert!(full[0].regions[0].combined_sparse_infill_areas.is_empty());
+
+        let capped = commit_with_config(
+            flat_box_slices(4, 20.0),
+            combination_config(true, tenth, 15.0),
+        )
+        .expect("0.2 cap combination");
+        let capped_layers: Vec<u32> = capped
+            .iter()
+            .filter(|slice| !slice.regions[0].combined_sparse_infill_areas.is_empty())
+            .map(|slice| slice.global_layer_index)
+            .collect();
+        assert!(
+            capped_layers.len() < combined_layers.len(),
+            "0.2 cap ({capped_layers:?}) must combine strictly fewer layers than 100% ({combined_layers:?})"
+        );
+
+        let baseline = commit_with_config(
+            flat_box_slices(4, 20.0),
+            combination_config(false, hundred.clone(), 15.0),
+        )
+        .expect("baseline combination=false");
+        let no_key = commit_with_config(flat_box_slices(4, 20.0), shell_test_config(None, 1, 1))
+            .expect("pre-packet baseline");
+        assert_eq!(
+            serde_json::to_vec(&baseline).unwrap(),
+            serde_json::to_vec(&no_key).unwrap(),
+            "infill_combination=false must match the pre-packet baseline"
+        );
+        for slice in &baseline {
+            let region = &slice.regions[0];
+            assert_eq!(region.sparse_infill_height_mm, None);
+            assert!(region.combined_sparse_infill_areas.is_empty());
+            assert!(region.sparse_infill_void_areas.is_empty());
+        }
+    }
+
+    /// AC-N2: zero sparse density makes `infill_combination=true` a no-op
+    /// identical to `false`.
+    #[test]
+    fn combination_zero_density_is_noop() {
+        let max = ConfigValue::FloatOrPercent {
+            value: 100.0,
+            is_percent: true,
+        };
+        let enabled = commit_with_config(
+            flat_box_slices(5, 20.0),
+            combination_config(true, max.clone(), 0.0),
+        )
+        .expect("zero-density combination");
+        let disabled = commit_with_config(
+            flat_box_slices(5, 20.0),
+            combination_config(false, max, 0.0),
+        )
+        .expect("zero-density baseline");
+        assert_eq!(
+            serde_json::to_vec(&enabled).unwrap(),
+            serde_json::to_vec(&disabled).unwrap(),
+            "zero density must skip combination entirely"
+        );
+        for slice in &enabled {
+            assert!(slice.regions[0].combined_sparse_infill_areas.is_empty());
+            assert!(slice.regions[0].sparse_infill_void_areas.is_empty());
+            assert_eq!(slice.regions[0].sparse_infill_height_mm, None);
+        }
+    }
+
+    /// AC-N3: locked bridge carriers (wave-overhangs anchors / internal
+    /// bridge sites) are neither clipped nor merged when both `ensure_all`
+    /// vertical shells and `infill_combination` engage.
+    #[test]
+    fn combination_and_shell_bypass_locked_paths() {
+        let mut slices = flat_box_slices(4, 20.0);
+        // Layer 2 overhangs a 5 mm bridge tab over layer 1, so canonical
+        // bridge classification produces its locked bridge carrier.
+        slices[2].regions[0].polygons = vec![rect_box(0.0, 0.0, 25.0, 10.0)];
+        slices[2].regions[0].infill_areas = slices[2].regions[0].polygons.clone();
+        // Pre-author an internal-bridge subset inside the overhang tab; the
+        // prepass must leave the aligned angle carrier untouched.
+        let locked_internal = vec![rect_box(21.0, 1.0, 24.0, 9.0)];
+        slices[2].regions[0].internal_bridge_areas = locked_internal.clone();
+        slices[2].regions[0].internal_bridge_angles_deg = vec![42.0];
+        let mut config = combination_config(
+            true,
+            ConfigValue::FloatOrPercent {
+                value: 100.0,
+                is_percent: true,
+            },
+            15.0,
+        );
+        config.top_shell_layers = 0;
+        config.extensions.insert(
+            "ensure_vertical_shell_thickness".to_owned(),
+            ConfigValue::String("ensure_all".to_owned()),
+        );
+        let result = commit_with_config(slices, config).expect("combined + vertical shells");
+        let layer2 = &result[2].regions[0];
+        assert!(
+            !layer2.bridge_areas.is_empty(),
+            "fixture precondition: overhang tab must classify as a bridge"
+        );
+        assert_eq!(
+            layer2.internal_bridge_areas, locked_internal,
+            "locked internal-bridge polygons must not be clipped or merged"
+        );
+        assert_eq!(
+            layer2.internal_bridge_angles_deg,
+            vec![42.0],
+            "locked internal-bridge angles must stay aligned and unchanged"
+        );
+        assert!(
+            !layer2.combined_sparse_infill_areas.is_empty(),
+            "infill combination must engage on the same run"
+        );
+        for locked in &layer2.bridge_areas {
+            assert!(
+                intersection(
+                    std::slice::from_ref(locked),
+                    &layer2.combined_sparse_infill_areas
+                )
+                .is_empty(),
+                "combined sparse area must not absorb the locked bridge carrier"
+            );
+            assert!(
+                intersection(
+                    std::slice::from_ref(locked),
+                    &layer2.sparse_infill_void_areas
+                )
+                .is_empty(),
+                "void mask must not overlap the locked bridge carrier"
+            );
+        }
     }
 }
 

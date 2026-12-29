@@ -17,6 +17,7 @@
 #![warn(missing_docs)]
 #![warn(unused_imports)]
 
+use slicer_core::polygon_ops::{clip_polylines, difference, intersection};
 use slicer_ir::{ConfigValue, ConfigView, ExtrusionPath3D, ExtrusionRole, Point3WithWidth};
 use slicer_sdk::builders::InfillOutputBuilder;
 use slicer_sdk::error::ModuleError;
@@ -183,7 +184,72 @@ impl LayerModule for LightningInfill {
 
                     let canonical_width = require_host_canonical_width(region.object_id())?;
                     let line_width = canonical_width_as_f32(region.object_id(), canonical_width)?;
+                    let sparse_area = region.sparse_infill_area();
+                    let void_areas = region.sparse_infill_void_areas();
+                    let combined_areas = region.combined_sparse_infill_areas();
+                    let height_scale = match (
+                        region.sparse_infill_height_mm(),
+                        region.effective_layer_height(),
+                    ) {
+                        (Some(height), effective)
+                            if height.is_finite()
+                                && height > 0.0
+                                && effective.is_finite()
+                                && effective > 0.0 =>
+                        {
+                            height / effective
+                        }
+                        _ => 1.0,
+                    };
+                    let combined_mask = if combined_areas.is_empty() {
+                        Vec::new()
+                    } else {
+                        let clipped = intersection(sparse_area, combined_areas);
+                        if void_areas.is_empty() {
+                            clipped
+                        } else {
+                            difference(&clipped, void_areas)
+                        }
+                    };
+                    let remainder_mask = if void_areas.is_empty() && combined_areas.is_empty() {
+                        Vec::new()
+                    } else {
+                        let mut remainder = sparse_area.to_vec();
+                        if !combined_areas.is_empty() {
+                            remainder = difference(&remainder, combined_areas);
+                        }
+                        if !void_areas.is_empty() {
+                            remainder = difference(&remainder, void_areas);
+                        }
+                        remainder
+                    };
+                    let legacy_unmasked = void_areas.is_empty() && combined_areas.is_empty();
+                    let mut emissions: Vec<(Vec<slicer_ir::Point2>, f32)> = Vec::new();
                     for polyline in chain_tree_segments(&segments) {
+                        if legacy_unmasked {
+                            emissions.push((polyline, 1.0));
+                            continue;
+                        }
+                        if !combined_mask.is_empty() {
+                            for piece in
+                                clip_polylines(std::slice::from_ref(&polyline), &combined_mask)
+                            {
+                                if piece.len() >= 2 {
+                                    emissions.push((piece, height_scale));
+                                }
+                            }
+                        }
+                        if !remainder_mask.is_empty() {
+                            for piece in
+                                clip_polylines(std::slice::from_ref(&polyline), &remainder_mask)
+                            {
+                                if piece.len() >= 2 {
+                                    emissions.push((piece, 1.0));
+                                }
+                            }
+                        }
+                    }
+                    for (polyline, flow_factor) in emissions {
                         let points = polyline
                             .iter()
                             .map(|point| Point3WithWidth {
@@ -191,7 +257,7 @@ impl LayerModule for LightningInfill {
                                 y: slicer_ir::units_to_mm(point.y),
                                 z,
                                 width: line_width,
-                                flow_factor: 1.0,
+                                flow_factor,
                                 overhang_quartile: None,
                                 overhang_distance_mm: None,
                                 dist_to_top_mm: 0.0,
@@ -367,5 +433,168 @@ mod tests {
         };
         assert!(error.fatal);
         assert!(error.message.contains("nozzle_diameter"));
+    }
+
+    #[test]
+    fn combined_height_scales_combined_lightning_and_excludes_void() {
+        use slicer_ir::ExPolygon;
+        use slicer_schema::preparation::PreparationTransportError;
+        use slicer_sdk::builders::InfillOutputBuilder;
+        use slicer_sdk::preparation::{
+            with_prepared_plan_view, PreparedPieceRead, PreparedPlanRead,
+        };
+        use slicer_sdk::traits::PaintRegionLayerView;
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        struct MemoryPiece(Vec<u8>);
+        impl PreparedPieceRead for MemoryPiece {
+            fn len(&self) -> u64 {
+                self.0.len() as u64
+            }
+            fn read(
+                &self,
+                offset: u64,
+                max_bytes: u64,
+            ) -> Result<Vec<u8>, PreparationTransportError> {
+                let start =
+                    usize::try_from(offset).map_err(|_| PreparationTransportError::RangeError)?;
+                if start > self.0.len() {
+                    return Err(PreparationTransportError::RangeError);
+                }
+                let take = usize::try_from(max_bytes.min((self.0.len() - start) as u64))
+                    .map_err(|_| PreparationTransportError::RangeError)?;
+                Ok(self.0[start..start + take].to_vec())
+            }
+        }
+        struct MemoryPlan(BTreeMap<String, Vec<u8>>);
+        impl PreparedPlanRead for MemoryPlan {
+            fn open(
+                &self,
+                name: &str,
+            ) -> Result<Option<Arc<dyn PreparedPieceRead + Send + Sync>>, PreparationTransportError>
+            {
+                Ok(self.0.get(name).map(|bytes| {
+                    Arc::new(MemoryPiece(bytes.clone())) as Arc<dyn PreparedPieceRead + Send + Sync>
+                }))
+            }
+        }
+
+        let mut piece = Vec::new();
+        piece.extend_from_slice(b"LTPL");
+        piece.extend_from_slice(&1_u16.to_le_bytes());
+        piece.extend_from_slice(&1_u32.to_le_bytes()); // one entry
+        piece.extend_from_slice(&4_u32.to_le_bytes());
+        piece.extend_from_slice(b"obj1");
+        piece.extend_from_slice(&1_u64.to_le_bytes()); // region id
+        piece.extend_from_slice(&0_u32.to_le_bytes()); // layer
+        piece.extend_from_slice(&0_u32.to_le_bytes()); // chain length
+        let segments = [
+            [
+                slicer_ir::Point2::from_mm(1.0, 5.0),
+                slicer_ir::Point2::from_mm(9.0, 5.0),
+            ],
+            [
+                slicer_ir::Point2::from_mm(5.5, 5.0),
+                slicer_ir::Point2::from_mm(6.5, 5.0),
+            ],
+        ];
+        piece.extend_from_slice(&(segments.len() as u32).to_le_bytes());
+        for segment in &segments {
+            for point in segment {
+                piece.extend_from_slice(&point.x.to_le_bytes());
+                piece.extend_from_slice(&point.y.to_le_bytes());
+            }
+        }
+        let plan = MemoryPlan(BTreeMap::from([("lightning-layer-0".to_string(), piece)]));
+
+        let mut values = std::collections::HashMap::new();
+        values.insert("bridge_line_width".into(), ConfigValue::Float(0.4));
+        values.insert("initial_layer_line_width".into(), ConfigValue::Float(0.4));
+        values.insert("line_width".into(), ConfigValue::Float(0.45));
+        values.insert("sparse_infill_density".into(), ConfigValue::Float(20.0));
+        values.insert("nozzle_diameter".into(), ConfigValue::Float(0.4));
+        values.insert(
+            format!("{}obj1", slicer_sdk::host::CANONICAL_LIGHTNING_WIDTH_PREFIX),
+            ConfigValue::Float(0.45),
+        );
+        let config = ConfigView::from_map(values);
+        let module = LightningInfill::from_config(&config).unwrap();
+
+        let rectangle = |x0: f32, y0: f32, x1: f32, y1: f32| ExPolygon {
+            contour: slicer_ir::Polygon {
+                points: vec![
+                    slicer_ir::Point2::from_mm(x0, y0),
+                    slicer_ir::Point2::from_mm(x1, y0),
+                    slicer_ir::Point2::from_mm(x1, y1),
+                    slicer_ir::Point2::from_mm(x0, y1),
+                ],
+            },
+            holes: Vec::new(),
+        };
+        let mut region = SliceRegionView::default();
+        region.set_object_id("obj1");
+        region.set_region_id(1);
+        region.set_z(0.3);
+        region.set_effective_layer_height(0.2);
+        region.set_held_claims(vec!["claim:sparse-fill".to_string()]);
+        region.set_sparse_infill_area(vec![rectangle(0.0, 0.0, 10.0, 10.0)]);
+        region.set_combined_sparse_infill_areas(vec![rectangle(0.0, 0.0, 5.0, 10.0)]);
+        region.set_sparse_infill_void_areas(vec![rectangle(5.0, 0.0, 7.0, 10.0)]);
+        region.set_sparse_infill_height_mm(Some(0.4));
+
+        let mut output = InfillOutputBuilder::new();
+        with_prepared_plan_view(Arc::new(plan), || {
+            module
+                .run_infill(
+                    0,
+                    &[region],
+                    &PaintRegionLayerView::new(0),
+                    &mut output,
+                    &config,
+                )
+                .expect("lightning combined run");
+        });
+        let sparse = output.sparse_paths();
+        assert_eq!(
+            sparse.len(),
+            2,
+            "combined + remainder segments emit; the void-only segment is dropped"
+        );
+        let combined = sparse
+            .iter()
+            .find(|path| (path.points[0].flow_factor - 2.0).abs() < 1e-4)
+            .expect("combined segment must scale by summed/effective height");
+        let remainder = sparse
+            .iter()
+            .find(|path| (path.points[0].flow_factor - 1.0).abs() < 1e-4)
+            .expect("remainder segment must keep the original layer height");
+        let combined_min_x = combined
+            .points
+            .iter()
+            .map(|point| point.x)
+            .fold(f32::INFINITY, f32::min);
+        let combined_max_x = combined
+            .points
+            .iter()
+            .map(|point| point.x)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (combined_min_x - 1.0).abs() < 0.05 && (combined_max_x - 5.0).abs() < 0.05,
+            "combined segment must be clipped to the combined area [1,5], got [{combined_min_x},{combined_max_x}]"
+        );
+        assert!(
+            remainder.points.iter().all(|point| point.x >= 6.95),
+            "remainder segment must not enter the void zone [5,7]"
+        );
+        let remainder_max_x = remainder
+            .points
+            .iter()
+            .map(|point| point.x)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (remainder_max_x - 9.0).abs() < 0.05,
+            "remainder segment must reach x=9, got max {remainder_max_x}"
+        );
     }
 }

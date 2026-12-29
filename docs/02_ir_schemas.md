@@ -1094,7 +1094,7 @@ and `PrePass::PaintSegmentation`, mutated before analysis by
 `PrePass::SliceTransform` and after segmentation by
 `PrePass::SlicePostProcess`
 
-**Current schema_version: 4.11.0** (`CURRENT_SLICE_IR_SCHEMA_VERSION` in
+**Current schema_version: 4.12.0** (`CURRENT_SLICE_IR_SCHEMA_VERSION` in
 `crates/slicer-ir/src/slice_ir.rs`). Recent minor bumps: 4.7.0 by P112 —
 additive `ExtrusionJunction` / `ExtrusionLine` types for Arachne variable-width
 walls; 4.8.0 — the typed `InternalBridgeInfill` extrusion role; 4.9.0 by packet
@@ -1103,7 +1103,11 @@ walls; 4.8.0 — the typed `InternalBridgeInfill` extrusion role; 4.9.0 by packe
 per-polygon internal-bridge angle carrier
 `SlicedRegion.internal_bridge_angles_deg` (see "Internal bridge support
 gating" below); 4.11.0 by packet 60 — the additive un-compensated footprint
-`SlicedRegion.uncompensated_polygons` (see below). The "Reservation Table —
+`SlicedRegion.uncompensated_polygons` (see below); 4.12.0 by packet
+`orca-feature-gaps_45_object-level-shell-infill-planning` — the additive
+infill-combination carriers `SlicedRegion.sparse_infill_height_mm`,
+`SlicedRegion.combined_sparse_infill_areas` and
+`SlicedRegion.sparse_infill_void_areas` (see "Infill combination" below). The "Reservation Table —
 perimeter parity roadmap (P102–P112)" at the end of this document is
 authoritative for the reserved versions of *that roadmap only*; bumps after
 4.7.0 fall outside it and are documented at their point of use. The doc comment
@@ -1131,6 +1135,8 @@ position.
 `SlicedRegion.internal_solid_fill: Vec<ExPolygon>` is a `#[serde(default)]` dense-interior polygon carrier authored by shell classification. `SlicedRegion.internal_bridge_areas: Vec<ExPolygon>` is a `#[serde(default)]` qualification carrier authored by the host's internal-bridge gate and mirrored into module views; `SlicedRegion.internal_bridge_angles_deg: Vec<f32>` (`#[serde(default)]`, schema 4.10.0) is index-aligned with it. All three are additive, region-owned, and preserved through region partition/restore (the two internal-bridge carriers are split and restored polygon by polygon, never unioned, so the pairing survives).
 
 `SlicedRegion.uncompensated_polygons: Option<Vec<ExPolygon>>` (`#[serde(default)]`, schema 4.11.0) is the canonical un-compensated reference footprint (`lslices_elfoot_uncompensated`). It is `Some` only on an elephant-foot-compensated layer and `None` everywhere else, so a 4.10.0 document decodes with `None`. Readers must use `SliceIR::object_reference_footprint` (`crates/slicer-ir/src/slice_ir.rs`), which unions each region's `uncompensated_polygons` when present and falls back to `polygons`; `PrePass::OverhangAnnotation`, `PrePass::ShellClassification` and `PrePass::SupportAnalysis` are its three readers. `PrePass::PaintSegmentation` re-attaches the pre-split footprint after rebuilding variant regions, so support analysis running after paint still sees the reference geometry.
+
+`SlicedRegion.sparse_infill_height_mm: Option<f32>`, `SlicedRegion.combined_sparse_infill_areas: Vec<ExPolygon>` and `SlicedRegion.sparse_infill_void_areas: Vec<ExPolygon>` (`#[serde(default)]`, schema 4.12.0) are the additive `PrintObject::combine_infill` carriers produced by `PrePass::ShellClassification` when `infill_combination` is enabled. On the uppermost layer of a combined sparse group, `sparse_infill_height_mm` is `Some(sum of grouped layer heights)` and `combined_sparse_infill_areas` holds the thick intersection emitted at that summed height; on grouped lower layers the cleared zone is recorded in `sparse_infill_void_areas` and excluded from sparse emission. `sync_perimeter_infill_areas_into_slice` clips both polygon carriers to the partitioned sparse bucket so they stay inside the effective wall inset `W` and disjoint from bridge/bottom/top/internal-solid buckets. All three fields decode as `None` / empty from pre-4.12.0 documents (uncombined), and the sparse holders (`rectilinear-infill`, `gyroid-infill`, `lightning-infill`) scale combined sparse flow by `sparse_infill_height_mm / effective_layer_height` while leaving uncombined remainders and wall roles at the original per-layer height. The additive `slice-region-view` accessors are `sparse-infill-height-mm`, `combined-sparse-infill-areas` and `sparse-infill-void-areas`; `wave-overhangs` does not read them and keeps its bridge-flow scaling unchanged.
 
 ### Stage commit and output carriers (packet 60)
 

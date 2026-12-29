@@ -224,6 +224,12 @@ pub struct PreparationRegion {
     pub bridge_orientation_deg: f32,
     /// Committed sparse-infill input; may be empty before perimeters.
     pub sparse_infill_area: Vec<ExPolygon>,
+    /// Summed height (mm) of a combined sparse-infill group on this layer.
+    pub sparse_infill_height_mm: Option<f32>,
+    /// Thick combined sparse-infill intersection polygons.
+    pub combined_sparse_infill_areas: Vec<ExPolygon>,
+    /// Cleared sparse zones excluded from sparse emission.
+    pub sparse_infill_void_areas: Vec<ExPolygon>,
     /// Internal solid-fill geometry.
     pub internal_solid_fill: Vec<ExPolygon>,
     /// Internal bridge geometry.

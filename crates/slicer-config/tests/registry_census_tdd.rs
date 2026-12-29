@@ -375,8 +375,9 @@ fn host_runtime_rows_are_exact() {
     // rows + four packet-24 G-code output-mode rows + one packet-48
     // counterbore-hole-bridging row + twelve packet-23 retraction/wipe/lift/
     // firmware/cut-placeholder rows + one packet orca-feature-gaps_37
-    // slow_down_layers row = 180.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 180);
+    // slow_down_layers row + four packet orca-feature-gaps_45 shell /
+    // infill-combination rows = 184.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 184);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -776,6 +777,11 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "retraction_distances_when_ec",
             // Packet orca-feature-gaps_37: first-layer speeds and slow-down ramp.
             "slow_down_layers",
+            // Packet orca-feature-gaps_45: object-level shell and infill-combination planning.
+            "ensure_vertical_shell_thickness",
+            "extra_solid_infills",
+            "infill_combination",
+            "infill_combination_max_layer_height",
         ]
     );
 
