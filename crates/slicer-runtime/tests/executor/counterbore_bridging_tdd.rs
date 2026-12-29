@@ -761,3 +761,197 @@ fn counterbore_exposed_bottom_bridge_rim_leaves_no_degenerate_bottom_sliver() {
         "the bridge claim must remain after the sliver is dropped"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Issue 277 part 1: chbFilled sacrificial fill survives region_partition
+// ---------------------------------------------------------------------------
+
+/// Canonical `Layer::make_perimeters` extra-fill recovery: `process_no_bridge`
+/// authors the sacrificial bridge outside the region's slice polygons (across
+/// the cleared hole interior); `region_partition` must recover that part of
+/// the bridge claim instead of clipping it away with the wall-inset
+/// intersection, so the G-code bridge layer extrudes across the hole.
+#[test]
+fn counterbore_filled_bridge_survives_region_partition_into_hole_interior() {
+    let layers = stepped_layers();
+    let classified = classify(Some("sacrificiallayer"), &layers, &[None, None]);
+    let region = &classified[1].regions[0];
+    assert!(
+        covered(&region.bridge_areas, 0.0, 0.0),
+        "fixture precondition: sacrificiallayer bridge_areas must span the hole interior"
+    );
+    assert!(
+        !region.polygons.is_empty(),
+        "fixture precondition: the carved perimeter surface must keep the supported outer ring"
+    );
+
+    // The perimeter module generates its wall inset on the carved surface; the
+    // hole interior is therefore outside `infill_areas` and outside
+    // `slice_region.polygons`.
+    let wall_inset = offset(&region.polygons, -0.9, OffsetJoinType::Miter, 0.0);
+    assert!(
+        !wall_inset.is_empty(),
+        "fixture precondition: the carved outer ring must yield a wall inset"
+    );
+    let perimeter = PerimeterRegion {
+        object_id: OBJECT.to_owned(),
+        region_id: 0,
+        infill_areas: wall_inset,
+        ..PerimeterRegion::default()
+    };
+    let perimeter_ir = PerimeterIR {
+        schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
+        global_layer_index: classified[1].global_layer_index,
+        regions: vec![perimeter],
+    };
+    let mut arena = LayerArena::new();
+    arena
+        .set_slice(classified[1].clone())
+        .expect("stage classified counterbore layer");
+    arena.set_perimeter(perimeter_ir).expect("stage perimeter");
+    sync_perimeter_infill_areas_into_slice(&mut arena, classified[1].global_layer_index)
+        .expect("partition counterbore layer");
+
+    let partition = arena.slice().expect("partitioned slice").regions[0].clone();
+    assert!(
+        covered(&partition.bridge_areas, 0.0, 0.0),
+        "partitioned bridge_areas must preserve the sacrificial fill across the hole \
+         center (area {:.3} mm²)",
+        area_mm2(&partition.bridge_areas)
+    );
+    assert!(
+        covered(&partition.bridge_areas, 2.5, 0.0),
+        "sacrificial fill must cover the 3 mm hole interior up to the hole wall"
+    );
+    assert!(
+        covered(&partition.bridge_areas, 4.5, 0.0),
+        "sacrificial fill must still cover the unsupported 3..6 mm rim"
+    );
+    assert!(
+        !covered(&partition.bridge_areas, 8.2, 0.0),
+        "recovered bridge fill must stay off the supported outer ring"
+    );
+    assert!(
+        !covered(&partition.sparse_infill_area, 0.0, 0.0),
+        "sparse infill must not reclaim the hole interior"
+    );
+    assert!(
+        area_mm2(&partition.bridge_areas) > 100.0,
+        "recovered sacrificial bridge must keep the full span area, got {:.3} mm²",
+        area_mm2(&partition.bridge_areas)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Issue 277 part 3: transition-layer surface carve removes floating hole walls
+// ---------------------------------------------------------------------------
+
+/// On the counterbore transition layer `process_no_bridge` removes the
+/// unsupported span from the perimeter surface. `none` leaves the raw slice
+/// (with its floating hole wall), while `partiallybridge` and `sacrificiallayer`
+/// carve that span out so perimeters are generated on the supported ring and
+/// relocate to the bridge-span boundary, matching OrcaSlicer 2.5.1.
+#[test]
+fn counterbore_transition_layer_carves_unsupported_hole_walls() {
+    let layers = stepped_layers();
+    let none = classify(Some("none"), &layers, &[None, None]);
+    let partial = classify(Some("partiallybridge"), &layers, &[None, None]);
+    let filled = classify(Some("sacrificiallayer"), &layers, &[None, None]);
+
+    let none_region = region(&none, 1);
+    let partial_region = region(&partial, 1);
+    let filled_region = region(&filled, 1);
+
+    // `none`: process_no_bridge returns early; the raw slice surface keeps the
+    // 3..10 mm ring, so the 3 mm hole wall stays in the perimeter input.
+    assert!(
+        covered(&none_region.polygons, 3.2, 0.0)
+            && covered(&none_region.polygons, 4.5, 0.0)
+            && covered(&none_region.polygons, 8.0, 0.0),
+        "fixture precondition: none mode must keep the raw hole-bearing slice surface"
+    );
+
+    for (mode, classified_region) in [
+        ("partiallybridge", partial_region),
+        ("sacrificiallayer", filled_region),
+    ] {
+        assert!(
+            !covered(&classified_region.polygons, 3.2, 0.0),
+            "{mode}: the unsupported inner hole wall must be carved out of the perimeter surface"
+        );
+        assert!(
+            !covered(&classified_region.polygons, 4.5, 0.0),
+            "{mode}: the unsupported 3..6 mm rim must be carved out of the perimeter surface"
+        );
+        assert!(
+            covered(&classified_region.polygons, 8.0, 0.0),
+            "{mode}: the supported outer ring must remain in the perimeter surface"
+        );
+    }
+
+    let raw_area = area_mm2(&none_region.polygons);
+    let filled_area = area_mm2(&filled_region.polygons);
+    assert!(
+        raw_area - filled_area > 50.0,
+        "fixture precondition: sacrificiallayer carve must remove the unsupported \
+         rim + hole area from the surface (raw {raw_area:.3} mm², carved {filled_area:.3} mm²)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Issue 277 part 2: chbFilled fill counts as solid support for the layer above
+// ---------------------------------------------------------------------------
+
+/// Canonical `PrintObject::detect_surfaces_type` counts `chbFilled` sacrificial
+/// fill as solid support for layers above. On a 3-layer fixture where layer 2
+/// is solid over layer 1's 3 mm hole, the unsupported-bottom classifier would
+/// mark that hole as a bridge site on layer 2 (as `none` does); with
+/// `sacrificiallayer`, layer 1's sacrificial fill covers the hole and layer 2
+/// must not treat it as unsupported air.
+#[test]
+fn counterbore_chbfilled_fill_supports_upper_layer_in_shell_classification() {
+    let layers = vec![
+        vec![rect_with_hole_mm(-10.0, -10.0, 10.0, 10.0, 6.0)],
+        vec![rect_with_hole_mm(-10.0, -10.0, 10.0, 10.0, 3.0)],
+        vec![rect_mm(-10.0, -10.0, 10.0, 10.0)],
+    ];
+
+    let none = classify(Some("none"), &layers, &[None, None, None]);
+    let filled = classify(Some("sacrificiallayer"), &layers, &[None, None, None]);
+
+    // Fixture precondition / control: without sacrificial bridging, the solid
+    // layer above the 3 mm hole sees it as unsupported bottom and bridges it.
+    assert!(
+        covered(&region(&none, 2).bridge_areas, 0.0, 0.0),
+        "control: none mode treats the hole under layer 2 as unsupported air"
+    );
+    assert!(
+        covered(&region(&none, 1).bridge_areas, 4.5, 0.0),
+        "control: none mode bridges the 3..6 mm rim on layer 1"
+    );
+    assert!(
+        region(&none, 2).bottom_shell_index == Some(0),
+        "control: none mode stamps layer 2 with an exposed bottom shell"
+    );
+
+    // With chbFilled sacrificial fill on layer 1, the layer above must count
+    // that fill as solid support: no bridge claim, no bottom shell, no bottom
+    // solid fill over the filled hole.
+    let upper = region(&filled, 2);
+    assert!(
+        !covered(&upper.bridge_areas, 0.0, 0.0),
+        "sacrificiallayer fill must clear the layer-above bridge claim over the hole"
+    );
+    assert!(
+        !covered(&upper.bottom_solid_fill, 0.0, 0.0),
+        "sacrificiallayer fill must clear the layer-above bottom solid fill over the hole"
+    );
+    assert!(
+        upper.bottom_shell_index.is_none(),
+        "sacrificiallayer fill must keep the layer above from classifying the filled hole as an exposed bottom"
+    );
+    assert!(
+        covered(&region(&filled, 1).bridge_areas, 0.0, 0.0),
+        "fixture precondition: the sacrificial fill itself still spans the hole on layer 1"
+    );
+}
