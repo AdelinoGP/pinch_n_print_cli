@@ -2577,6 +2577,7 @@ name = "machine-gcode-emit"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "slicer-config",
  "slicer-ir",
  "slicer-schema",
  "slicer-sdk",

@@ -882,6 +882,65 @@ group         = "Machine G-code"
 description   = "OrcaSlicer coFloats nullable key retraction_distances_when_ec; published as singular [retraction_distance_when_ec] (active tool) and plural [retraction_distances_when_ec] (comma-separated per-tool list)."
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
+# Packet orca-feature-gaps_26 (P46): canonical `PrintConfig.cpp` `init_fff_params`
+# declares `bed_mesh_min` / `bed_mesh_max` / `bed_mesh_probe_distance` as
+# `coPoint` values and `adaptive_bed_mesh_margin` as `coFloat`. `GCode.cpp`
+# `GCode::_do_export` consumes all four to derive the adaptive bed-mesh
+# placeholders (`adaptive_bed_mesh_min`/`max`, `bed_mesh_probe_count`,
+# `bed_mesh_algo`) consumed by `machine_start_gcode` templates. The raw inputs
+# are never published as placeholders; the derived scalars live in the module
+# site-variable map as `[adaptive_bed_mesh_min_x]` / `_y`, `[adaptive_bed_mesh_max_x]`
+# / `_y`, `[bed_mesh_probe_count_x]` / `_y`, and `[bed_mesh_algo]`. All four are
+# machine/printer settings consumed once for the whole command stream, so every
+# sub-print scope is denied (ADR-0069).
+[config.schema.bed_mesh_min]
+type            = "float-list"
+default         = [-99999.0, -99999.0]
+min_list_length = 2
+max_list_length = 2
+advanced        = true
+unit            = "mm"
+display         = "Bed mesh min"
+group           = "Machine G-code"
+description     = "OrcaSlicer coPoint key bed_mesh_min: lower clamp for the adaptive bed-mesh bounds in mm."
+denied_scopes   = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.bed_mesh_max]
+type            = "float-list"
+default         = [99999.0, 99999.0]
+min_list_length = 2
+max_list_length = 2
+advanced        = true
+unit            = "mm"
+display         = "Bed mesh max"
+group           = "Machine G-code"
+description     = "OrcaSlicer coPoint key bed_mesh_max: upper clamp for the adaptive bed-mesh bounds in mm."
+denied_scopes   = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.bed_mesh_probe_distance]
+type            = "float-list"
+default         = [50.0, 50.0]
+min             = 0.0
+min_list_length = 2
+max_list_length = 2
+advanced        = true
+unit            = "mm"
+display         = "Probe point distance"
+group           = "Machine G-code"
+description     = "OrcaSlicer coPoint key bed_mesh_probe_distance: preferred probe spacing in mm; runtime floors each component at 1.0 mm."
+denied_scopes   = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.adaptive_bed_mesh_margin]
+type          = "float"
+default       = 0.0
+min           = 0.0
+advanced      = true
+unit          = "mm"
+display       = "Mesh margin"
+group         = "Machine G-code"
+description   = "OrcaSlicer coFloat key adaptive_bed_mesh_margin: expansion distance in mm applied to the moved XY bounding box before clamping to bed_mesh_min/max."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
 [config.overridable-per-region]
 keys = []
 

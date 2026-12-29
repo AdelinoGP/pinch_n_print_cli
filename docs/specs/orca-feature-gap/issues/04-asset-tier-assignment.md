@@ -450,10 +450,10 @@ findings (the one flagged row was a stale-asset artifact).
 | `timelapse_type` | B | wipe-tower (primary) + crates/slicer-gcode |
 
 ### Printer / Machine / Bed mesh
-| `adaptive_bed_mesh_margin` | B | crates/slicer-gcode (G29 emission) |
-| `bed_mesh_max` | B | crates/slicer-gcode (G29 emission) |
-| `bed_mesh_min` | B | crates/slicer-gcode (G29 emission) |
-| `bed_mesh_probe_distance` | B | crates/slicer-gcode (G29 emission) |
+| `adaptive_bed_mesh_margin` | B | machine-gcode-emit (adaptive bed-mesh bounds/margin placeholder derivation; packet `orca-feature-gaps_26_bed-mesh-adaptive-placeholders` / 280) — **live** |
+| `bed_mesh_max` | B | machine-gcode-emit (adaptive bed-mesh upper clamp placeholder derivation; packet `orca-feature-gaps_26_bed-mesh-adaptive-placeholders` / 280) — **live** |
+| `bed_mesh_min` | B | machine-gcode-emit (adaptive bed-mesh lower clamp placeholder derivation; packet `orca-feature-gaps_26_bed-mesh-adaptive-placeholders` / 280) — **live** |
+| `bed_mesh_probe_distance` | B | machine-gcode-emit (adaptive bed-mesh probe count placeholder derivation; packet `orca-feature-gaps_26_bed-mesh-adaptive-placeholders` / 280) — **live** |
 
 ### Printer / Machine / Motion limits
 | `machine_max_acceleration_extruding` | B | crates/slicer-gcode (M201/M203 emission) |

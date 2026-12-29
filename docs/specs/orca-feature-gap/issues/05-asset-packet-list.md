@@ -553,9 +553,9 @@ returned to host-export/CLI (follow-up draft in ticket 216).
 
 `spiral_mode` adopts the canonical OrcaSlicer spelling; legacy `spiral_vase` resolves through `CONFIG_KEY_ALIASES` (packet `orca-feature-gaps_25_spiral-vase-modes`).
 
-### P46 — Printer / Machine / Bed mesh — emitter (4 keys, Tier B)
+### P46 — Printer / Machine / Bed mesh — emitter (4 keys, Tier B) — packet 280
 
-`adaptive_bed_mesh_margin`, `bed_mesh_max`, `bed_mesh_min`, `bed_mesh_probe_distance`
+**Implemented by packet `orca-feature-gaps_26_bed-mesh-adaptive-placeholders` (packet 280, `status: implemented`).** All four keys are retained and live in `machine-gcode-emit` (`modules/core-modules/machine-gcode-emit/machine-gcode-emit.toml` + `src/lib.rs`) as typed manifest inputs deriving the scalar site variables `adaptive_bed_mesh_min_x` / `_y`, `adaptive_bed_mesh_max_x` / `_y`, `bed_mesh_probe_count_x` / `_y`, and `bed_mesh_algo` for `machine_start_gcode` substitution; owner corrected from `crates/slicer-gcode` to `machine-gcode-emit`. `adaptive_bed_mesh_margin`, `bed_mesh_max`, `bed_mesh_min`, `bed_mesh_probe_distance`
 
 ### P47 — Printer / Machine / Motion limits — emitter (9 keys, Tier B)
 

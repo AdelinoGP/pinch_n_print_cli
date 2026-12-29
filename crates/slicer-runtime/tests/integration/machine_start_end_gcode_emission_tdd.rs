@@ -173,6 +173,23 @@ fn try_slice_with_raw(raw: HashMap<ConfigKey, ConfigValue>) -> Result<String, Pi
                     pipeline_source.insert(key.clone(), cv);
                 }
             }
+            "float-list" => {
+                // Comma-joined registry defaults for `coPoint` / `coFloats`
+                // keys (e.g. bed_mesh_min) must reach the guest as a numeric
+                // list; the string-sentinel fallback below would deliver a
+                // debug string instead of the list the module's float-list
+                // schema declares (packet 26).
+                let values = default_str
+                    .split(',')
+                    .filter_map(|item| item.trim().parse::<f64>().ok())
+                    .map(slicer_ir::ConfigValue::Float)
+                    .collect::<Vec<_>>();
+                if !values.is_empty() {
+                    let cv = slicer_ir::ConfigValue::List(values);
+                    binding_source.insert(key.clone(), cv.clone());
+                    pipeline_source.insert(key.clone(), cv);
+                }
+            }
             "enum" => {
                 // Enum defaults are single-token and bounds-checked by
                 // `ConfigBoundsIndex` against the manifest's `values` list, so the

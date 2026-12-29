@@ -314,7 +314,11 @@ is the authoritative catalog of their defaults and ranges.
 | `activate_air_filtration_during_print` | bool | `true` | — | — | `machine-gcode-emit` |
 | `activate_air_filtration_on_completion` | bool | `true` | — | — | `machine-gcode-emit` |
 | `activate_chamber_temp_control` | bool | `false` | — | — | `machine-gcode-emit` |
+| `adaptive_bed_mesh_margin` | float | `0.0` | >= 0.0 | — | `machine-gcode-emit` |
 | `auxiliary_fan` | bool | `false` | — | — | `machine-gcode-emit` |
+| `bed_mesh_max` | float-list | `[…]` | — | — | `machine-gcode-emit` |
+| `bed_mesh_min` | float-list | `[…]` | — | — | `machine-gcode-emit` |
+| `bed_mesh_probe_distance` | float-list | `[…]` | >= 0.0 | — | `machine-gcode-emit` |
 | `bed_temperature_formula` | enum | `—` | — (values: by_first_filament|by_highest_temp) | — | `machine-gcode-emit` |
 | `bed_temperature_initial_layer_single` | int | `60` | [0.0, 120.0] | — | `machine-gcode-emit` |
 | `before_layer_change_gcode` | string | `""` | — | — | `machine-gcode-emit` |

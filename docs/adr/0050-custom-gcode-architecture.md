@@ -265,6 +265,34 @@ consequence. All other text stands.
   amended to match. The BBL label-object block and the `M624` mask are not
   injection points; ticket 203 carries them.
 
+## Amendment — 2026-12-29 (packet 280)
+
+Packet `orca-feature-gaps_26_bed-mesh-adaptive-placeholders` (packet 280)
+publishes emission-time derived bed-mesh values into the placeholder lookup.
+Section 2's contested sentence is quoted verbatim:
+
+> The resolvable name set is **exactly `machine-gcode-emit`'s manifest-declared
+> `[config.schema]` keys**, as handed to the guest through `ConfigView`, plus a
+> `const PLACEHOLDER_ALIASES: &[(&str, &str)]` table applied *after* the
+> `config.keys()` sweep so a real config key of the same name would win.
+
+That domain is widened by the module's existing site-variable escape: values
+derived by the module from its inputs and the emitted command stream are
+inserted into the module-local `site_lookup` / `base_lookup` map, the same seam
+that already carries dynamic `layer_num`, `layer_z`, `max_layer_z`,
+`current_object_idx`, and per-tool singular retraction variables without being
+manifest-declared config keys. For packet 280 the escape carries
+`adaptive_bed_mesh_min_x`, `adaptive_bed_mesh_min_y`, `adaptive_bed_mesh_max_x`,
+`adaptive_bed_mesh_max_y`, `bed_mesh_probe_count_x`, `bed_mesh_probe_count_y`,
+and `bed_mesh_algo`, derived from the four manifest-declared inputs
+`bed_mesh_min`, `bed_mesh_max`, `bed_mesh_probe_distance`, and
+`adaptive_bed_mesh_margin`. Those four raw inputs remain manifest keys but are
+deliberately excluded from the generic `config.keys()` placeholder sweep so
+they are never published as placeholders. All other Section 2 rules stand:
+single-pass `[snake_case_key]` substitution stays private to the module,
+unresolved keys pass through verbatim with one aggregated warning, and no
+host-injected config key is introduced.
+
 ## Alternatives considered
 
 - **Warn and pass through**, via `slicer_sdk::host::log_warn`. Chosen: it
