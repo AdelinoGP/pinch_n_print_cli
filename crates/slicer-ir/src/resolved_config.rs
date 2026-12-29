@@ -556,6 +556,127 @@ impl ResolvedConfig {
         }
     }
 
+    /// Parse a non-negative tool-index list carried in `extensions`
+    /// (`first_layer_print_sequence` / `other_layers_print_sequence`).
+    ///
+    /// The keys are canonical `coInts` (default `{0}`) but ride this port's
+    /// `float-list` wire shape with round-to-index conversion (DEV-258(a)).
+    /// Absent reads the canonical `[0]` default; entries must be finite and
+    /// non-negative, so a negative entry rejects with a `TypeMismatch` naming
+    /// the key (DEV-258(d)).
+    fn extension_tool_index_sequence(
+        &self,
+        key: &'static str,
+    ) -> Result<Vec<u32>, ConfigResolutionError> {
+        let Some(value) = self.extensions.get(key) else {
+            return Ok(vec![0]);
+        };
+        let element_error = |actual: String| ConfigResolutionError::TypeMismatch {
+            key: key.to_owned(),
+            expected: "non-negative tool-index list",
+            actual,
+        };
+        let elements: Vec<&ConfigValue> = match value {
+            ConfigValue::List(items) => items.iter().collect(),
+            // Mirror `extract_float_list`'s scalar tolerance for hand-written
+            // configs: a bare number/list string is a one-element list.
+            ConfigValue::Float(_) | ConfigValue::Int(_) | ConfigValue::String(_) => vec![value],
+            other => return Err(element_error(variant_name(other))),
+        };
+        let mut out = Vec::with_capacity(elements.len());
+        for element in elements {
+            let numeric = match element {
+                ConfigValue::Float(number) => *number,
+                ConfigValue::Int(number) => *number as f64,
+                ConfigValue::String(text) => text
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| element_error(format!("String({text:?})")))?,
+                other => return Err(element_error(variant_name(other))),
+            };
+            if !numeric.is_finite() || numeric < 0.0 || numeric.round() > f64::from(u32::MAX) {
+                return Err(element_error(format!("Float({numeric})")));
+            }
+            out.push(numeric.round() as u32);
+        }
+        Ok(out)
+    }
+
+    /// Ordered tool-index list for the first layer
+    /// (`first_layer_print_sequence`, canonical `coInts`, default `{0}`).
+    ///
+    /// Carried in [`ResolvedConfig::extensions`] (a [`HOST_RUNTIME_KEYS`] row)
+    /// rather than as a typed field so the frozen `RegionMapIR` Postcard layout
+    /// is untouched. The emitter stable-sorts layer-0 tools by this list's
+    /// positions when it is at least as long as the layer's distinct tool set
+    /// (canonical `apply_first_layer_order` ignore-condition). Absent reads
+    /// `[0]`; a negative or non-finite entry rejects with a `TypeMismatch`
+    /// naming the key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigResolutionError::TypeMismatch`] when the carrier is not
+    /// a numeric list or an entry is negative/non-finite/out of `u32` range.
+    pub fn first_layer_print_sequence(&self) -> Result<Vec<u32>, ConfigResolutionError> {
+        self.extension_tool_index_sequence("first_layer_print_sequence")
+    }
+
+    /// Ordered tool-index list for layers after the first
+    /// (`other_layers_print_sequence`, canonical `coInts`, default `{0}`).
+    ///
+    /// Carried in [`ResolvedConfig::extensions`]; see
+    /// [`Self::first_layer_print_sequence`] for the float-list/rounding shape
+    /// and rejection contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigResolutionError::TypeMismatch`] when the carrier is not
+    /// a numeric list or an entry is negative/non-finite/out of `u32` range.
+    pub fn other_layers_print_sequence(&self) -> Result<Vec<u32>, ConfigResolutionError> {
+        self.extension_tool_index_sequence("other_layers_print_sequence")
+    }
+
+    /// Repeat-cycle count for `other_layers_print_sequence`
+    /// (`other_layers_print_sequence_nums`, canonical `coInt`, default `0`).
+    ///
+    /// Carried in [`ResolvedConfig::extensions`]. `0` disables the other-layer
+    /// override; `N > 0` covers the first `N` full cycles of `len(seq)` layers
+    /// after layer 0 (DEV-258(b)). Absent reads `0`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigResolutionError::TypeMismatch`] when the carrier is not
+    /// a non-negative integer representable as `u32`.
+    pub fn other_layers_print_sequence_nums(&self) -> Result<u32, ConfigResolutionError> {
+        const KEY: &str = "other_layers_print_sequence_nums";
+        let Some(value) = self.extensions.get(KEY) else {
+            return Ok(0);
+        };
+        let error = |actual: String| ConfigResolutionError::TypeMismatch {
+            key: KEY.to_owned(),
+            expected: "non-negative u32",
+            actual,
+        };
+        match value {
+            ConfigValue::Int(number) => {
+                u32::try_from(*number).map_err(|_| error(format!("Int({number})")))
+            }
+            ConfigValue::Float(number)
+                if number.is_finite()
+                    && number.fract() == 0.0
+                    && *number >= 0.0
+                    && *number <= f64::from(u32::MAX) =>
+            {
+                Ok(*number as u32)
+            }
+            ConfigValue::String(text) => text
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| error(format!("String({text:?})"))),
+            other => Err(error(variant_name(other))),
+        }
+    }
+
     /// Module ID holding `claim:internal-solid-fill` (ADR-0076).
     ///
     /// The internal-solid fill axis is an extension holder key declared as a
@@ -5613,6 +5734,67 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: &["extruder", "tool"],
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_41 (P66): canonical `first_layer_print_sequence`
+    // (`coInts`, default `{0}`), `other_layers_print_sequence` (`coInts`,
+    // default `{0}`), and `other_layers_print_sequence_nums` (`coInt`, default
+    // `0`) from `PrintConfigDef::init_fff_params` (`PrintConfig.cpp`). These
+    // are print-wide ordered global tool-index lists consumed by the host
+    // emitter's sequence-driven stable re-sort (`DefaultGCodeEmitter`), so
+    // they omit the extruder/tool scopes. Carried in `extensions` to keep the
+    // frozen `RegionMapIR` Postcard layout untouched; the float-list spelling
+    // plus round-to-index is DEV-258(a).
+    HostRuntimeKey {
+        key: "first_layer_print_sequence",
+        field_type: "float-list",
+        scope: SCOPE_PRINT,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            display: Some("First layer print sequence"),
+            group: Some("Quality"),
+            description: Some(
+                "Ordered tool indices for the first layer; ignored when shorter than the layer's distinct tool set.",
+            ),
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "other_layers_print_sequence",
+        field_type: "float-list",
+        scope: SCOPE_PRINT,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            display: Some("Other layers print sequence"),
+            group: Some("Quality"),
+            description: Some(
+                "Ordered tool indices for layers after the first; cycles over len(list) layers per repeat.",
+            ),
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "other_layers_print_sequence_nums",
+        field_type: "int",
+        scope: SCOPE_PRINT,
+        default: Some("0"),
+        meta: HostKeyMeta {
+            display: Some("Other layers print sequence repeat count"),
+            group: Some("Quality"),
+            description: Some("Number of repeat cycles for other_layers_print_sequence; 0 disables it."),
+            min: Some(0.0),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -8522,6 +8704,10 @@ mod scope_eligibility_tests {
         "gcode_skip_config_block",
         // Packet orca-feature-gaps_37: slow-down layer ramp.
         "slow_down_layers",
+        // Packet orca-feature-gaps_41 (P66): print-wide tool-order sequences.
+        "first_layer_print_sequence",
+        "other_layers_print_sequence",
+        "other_layers_print_sequence_nums",
         // Ticket 10 (P2.1) belt-printer keys (HOST_RUNTIME_KEYS rows).
         "belt_printer",
         "belt_printer_infinite_y",

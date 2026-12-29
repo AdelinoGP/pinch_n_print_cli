@@ -379,8 +379,9 @@ fn host_runtime_rows_are_exact() {
     // scarf/slope-seam and wipe rows + one packet orca-feature-gaps_30
     // enable_arc_fitting row + four packet orca-feature-gaps_45 shell /
     // infill-combination rows + one packet orca-feature-gaps_42 slicing_mode
-    // row + one packet orca-feature-gaps_47 interface_shells row = 204.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 204);
+    // row + one packet orca-feature-gaps_47 interface_shells row + three packet
+    // orca-feature-gaps_41 print-sequence rows = 207.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 207);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -810,6 +811,10 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             "slicing_mode",
             // Packet orca-feature-gaps_47 (P76): interface shells gate.
             "interface_shells",
+            // Packet orca-feature-gaps_41 (P66): print-sequence tool ordering.
+            "first_layer_print_sequence",
+            "other_layers_print_sequence",
+            "other_layers_print_sequence_nums",
         ]
     );
 

@@ -24,7 +24,7 @@ use slicer_ir::resolved_config::{JerkConfig, MachineLimitPair, PowerLossRecovery
 use slicer_ir::FeedrateConfig;
 use slicer_ir::{
     ConfigValue, ExtrusionRole, GCodeCommand, GCodeIR, LayerAnnotationKind, LayerCollectionIR,
-    ObjectMesh, PrintMetadata, PrintSequence, ResolvedConfig, TravelMove,
+    ObjectMesh, PrintEntity, PrintMetadata, PrintSequence, ResolvedConfig, TravelMove,
 };
 
 use crate::arc_fitter::{self, ArcRun, RunSegment, RunStart};
@@ -2684,6 +2684,7 @@ impl DefaultGCodeEmitter {
     ) -> Result<GCodeIR, GCodeEmitError> {
         if !self.by_object_driver_active(objects)? {
             apply_cross_layer_tool_rotation(&mut layer_irs);
+            apply_print_sequence_ordering(&mut layer_irs, &self.resolved_config)?;
         }
         let result = self.emit_from_reconciled_layers(&layer_irs, objects);
         let total_entities: usize = layer_irs.iter().map(|l| l.ordered_entities.len()).sum();
@@ -5720,18 +5721,23 @@ fn apply_cross_layer_tool_rotation(layers: &mut [LayerCollectionIR]) {
     let mut prev_ending_tool: Option<u32> = None;
 
     for layer in layers.iter_mut() {
-        let entities = &mut layer.ordered_entities;
-        if entities.is_empty() {
+        if layer.ordered_entities.is_empty() {
             continue;
         }
 
-        let first_tool = entities[0].tool_index;
+        let first_tool = layer.ordered_entities[0].tool_index;
 
         if let Some(prev_tool) = prev_ending_tool {
             if prev_tool != first_tool {
-                if let Some(mut start) = entities.iter().position(|e| e.tool_index == prev_tool) {
+                if let Some(mut start) = layer
+                    .ordered_entities
+                    .iter()
+                    .position(|e| e.tool_index == prev_tool)
+                {
                     let mut end = start;
-                    while end < entities.len() && entities[end].tool_index == prev_tool {
+                    while end < layer.ordered_entities.len()
+                        && layer.ordered_entities[end].tool_index == prev_tool
+                    {
                         end += 1;
                     }
 
@@ -5747,18 +5753,19 @@ fn apply_cross_layer_tool_rotation(layers: &mut [LayerCollectionIR]) {
                         let mut new_start = start;
                         let mut new_end = end;
                         for i in start..end {
-                            let Some(lock) = entities[i].path.order_lock else {
+                            let Some(lock) = layer.ordered_entities[i].path.order_lock else {
                                 continue;
                             };
                             let mut block_start = i;
                             while block_start > 0
-                                && entities[block_start - 1].path.order_lock == Some(lock)
+                                && layer.ordered_entities[block_start - 1].path.order_lock
+                                    == Some(lock)
                             {
                                 block_start -= 1;
                             }
                             let mut block_end = i + 1;
-                            while block_end < entities.len()
-                                && entities[block_end].path.order_lock == Some(lock)
+                            while block_end < layer.ordered_entities.len()
+                                && layer.ordered_entities[block_end].path.order_lock == Some(lock)
                             {
                                 block_end += 1;
                             }
@@ -5776,63 +5783,194 @@ fn apply_cross_layer_tool_rotation(layers: &mut [LayerCollectionIR]) {
                         end = new_end;
                     }
 
-                    let n = entities.len();
-                    let cluster_size = end - start;
-                    let mut old_to_new: Vec<usize> = vec![0; n];
-
-                    for i in start..end {
-                        old_to_new[i] = i - start;
-                    }
-                    for i in 0..start {
-                        old_to_new[i] = i + cluster_size;
-                    }
-                    for i in end..n {
-                        old_to_new[i] = i;
-                    }
-
-                    let mut new_entities = Vec::with_capacity(n);
-                    new_entities.extend(entities.drain(start..end));
-                    new_entities.append(entities);
-                    *entities = new_entities;
-
-                    let mut new_tcs: Vec<slicer_ir::ToolChange> = Vec::new();
-                    for i in 0..entities.len().saturating_sub(1) {
-                        let tool_i = entities[i].tool_index;
-                        let tool_next = entities[i + 1].tool_index;
-                        if tool_i != tool_next {
-                            new_tcs.push(slicer_ir::ToolChange {
-                                after_entity_index: i as u32,
-                                from_tool: tool_i,
-                                to_tool: tool_next,
-                            });
-                        }
-                    }
-                    layer.tool_changes = new_tcs;
-
-                    for zh in &mut layer.z_hops {
-                        let old_idx = zh.after_entity_index as usize;
-                        if let Some(&new_idx) = old_to_new.get(old_idx) {
-                            zh.after_entity_index = new_idx as u32;
-                        }
-                    }
-                    for r in &mut layer.retracts {
-                        let old_idx = r.after_entity_index as usize;
-                        if let Some(&new_idx) = old_to_new.get(old_idx) {
-                            r.after_entity_index = new_idx as u32;
-                        }
-                    }
-                    for ann in &mut layer.annotations {
-                        let old_idx = ann.after_entity_index as usize;
-                        if let Some(&new_idx) = old_to_new.get(old_idx) {
-                            ann.after_entity_index = new_idx as u32;
-                        }
-                    }
+                    let n = layer.ordered_entities.len();
+                    let mut new_order: Vec<usize> = Vec::with_capacity(n);
+                    new_order.extend(start..end);
+                    new_order.extend(0..start);
+                    new_order.extend(end..n);
+                    apply_layer_entity_order(layer, &new_order);
                 }
             }
         }
 
-        prev_ending_tool = entities.last().map(|e| e.tool_index);
+        prev_ending_tool = layer.ordered_entities.last().map(|e| e.tool_index);
     }
+}
+
+/// Reorder one layer's entities to `new_order` (new position -> old index),
+/// recomputing `tool_changes` and remapping the index-anchored side tables
+/// (`z_hops`, `retracts`, `annotations`).
+///
+/// Shared by cross-layer tool rotation and the print-sequence sort so both
+/// stages use the same tool-change recompute and anchor-remap tail. An identity
+/// permutation is a no-op, preserving every byte of the pre-packet baseline.
+fn apply_layer_entity_order(layer: &mut LayerCollectionIR, new_order: &[usize]) {
+    let n = layer.ordered_entities.len();
+    if new_order.len() != n
+        || new_order
+            .iter()
+            .enumerate()
+            .all(|(new_idx, &old_idx)| new_idx == old_idx)
+    {
+        return;
+    }
+
+    let mut old_to_new = vec![0usize; n];
+    for (new_idx, &old_idx) in new_order.iter().enumerate() {
+        old_to_new[old_idx] = new_idx;
+    }
+
+    let old_entities = std::mem::take(&mut layer.ordered_entities);
+    let mut slots: Vec<Option<PrintEntity>> = old_entities.into_iter().map(Some).collect();
+    layer.ordered_entities = new_order
+        .iter()
+        .map(|&old_idx| {
+            slots[old_idx]
+                .take()
+                .expect("new_order must be a permutation of entity indices")
+        })
+        .collect();
+
+    let mut new_tcs: Vec<slicer_ir::ToolChange> = Vec::new();
+    for i in 0..layer.ordered_entities.len().saturating_sub(1) {
+        let tool_i = layer.ordered_entities[i].tool_index;
+        let tool_next = layer.ordered_entities[i + 1].tool_index;
+        if tool_i != tool_next {
+            new_tcs.push(slicer_ir::ToolChange {
+                after_entity_index: i as u32,
+                from_tool: tool_i,
+                to_tool: tool_next,
+            });
+        }
+    }
+    layer.tool_changes = new_tcs;
+
+    for zh in &mut layer.z_hops {
+        let old_idx = zh.after_entity_index as usize;
+        if let Some(&new_idx) = old_to_new.get(old_idx) {
+            zh.after_entity_index = new_idx as u32;
+        }
+    }
+    for r in &mut layer.retracts {
+        let old_idx = r.after_entity_index as usize;
+        if let Some(&new_idx) = old_to_new.get(old_idx) {
+            r.after_entity_index = new_idx as u32;
+        }
+    }
+    for ann in &mut layer.annotations {
+        let old_idx = ann.after_entity_index as usize;
+        if let Some(&new_idx) = old_to_new.get(old_idx) {
+            ann.after_entity_index = new_idx as u32;
+        }
+    }
+}
+
+/// Stable tool-order permutation for one layer under a print-sequence list
+/// (`first_layer_print_sequence` / `other_layers_print_sequence`).
+///
+/// Returns a new-order permutation (`new_order[new_idx] = old_idx`) over
+/// `PrintEntity.tool_index`. Entities carrying a `path.order_lock` tag stay
+/// pinned at their authored indices (ADR-0062 locked blocks never split or
+/// interleave); unlocked entities are stable-partitioned by tool in sequence
+/// order, with tools absent from `seq` trailing in their original relative
+/// order. Pure reorder: no geometry or entity fields are touched.
+fn sort_layer_tools_by_sequence(entities: &[PrintEntity], seq: &[u32]) -> Vec<usize> {
+    let n = entities.len();
+    let mut order: Vec<Option<usize>> = vec![None; n];
+    let mut unlocked: Vec<(usize, usize)> = Vec::new();
+    for (old_idx, entity) in entities.iter().enumerate() {
+        if entity.path.order_lock.is_some() {
+            order[old_idx] = Some(old_idx);
+        } else {
+            let rank = seq
+                .iter()
+                .position(|&tool| tool == entity.tool_index)
+                .unwrap_or(seq.len());
+            unlocked.push((rank, old_idx));
+        }
+    }
+    unlocked.sort_by_key(|&(rank, old_idx)| (rank, old_idx));
+    let mut unlocked = unlocked.into_iter();
+    for slot in &mut order {
+        if slot.is_none() {
+            *slot = Some(
+                unlocked
+                    .next()
+                    .expect("unlocked entity count matches empty slots")
+                    .1,
+            );
+        }
+    }
+    order
+        .into_iter()
+        .map(|slot| slot.expect("every layer position is filled"))
+        .collect()
+}
+
+/// Whether `other_layers_print_sequence` covers the 0-based layer index
+/// `layer_idx`.
+///
+/// Layer 0 is never covered by the other-layers sequence. Layers >= 1 are
+/// covered while `nums > 0` and `(layer_idx - 1) / seq_len < nums` — the first
+/// `nums` full cycles of `seq_len` layers after layer 0 (DEV-258(b)). An empty
+/// sequence or zero count covers nothing.
+fn other_layer_covered(layer_idx: usize, seq_len: usize, nums: u32) -> bool {
+    if layer_idx == 0 || seq_len == 0 || nums == 0 {
+        return false;
+    }
+    (layer_idx - 1) / seq_len < nums as usize
+}
+
+/// Number of distinct tools present in one layer's entity list.
+fn distinct_tool_count(entities: &[PrintEntity]) -> usize {
+    entities
+        .iter()
+        .map(|entity| entity.tool_index)
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
+/// Apply the print-sequence trio to by-layer emission order.
+///
+/// Layer 0 re-sorts by `first_layer_print_sequence` only when the list is at
+/// least as long as the layer's distinct tool set (canonical
+/// `apply_first_layer_order` ignore-condition). Layers >= 1 re-sort by
+/// `other_layers_print_sequence` while covered by `nums` full cycles. Runs
+/// after `apply_cross_layer_tool_rotation` so explicit user order is
+/// authoritative over the port-internal rotation; no geometry is touched.
+fn apply_print_sequence_ordering(
+    layers: &mut [LayerCollectionIR],
+    config: &ResolvedConfig,
+) -> Result<(), GCodeEmitError> {
+    let first_sequence = config
+        .first_layer_print_sequence()
+        .map_err(|error| GCodeEmitError::Config(error.to_string()))?;
+    let other_sequence = config
+        .other_layers_print_sequence()
+        .map_err(|error| GCodeEmitError::Config(error.to_string()))?;
+    let other_nums = config
+        .other_layers_print_sequence_nums()
+        .map_err(|error| GCodeEmitError::Config(error.to_string()))?;
+
+    for layer in layers.iter_mut() {
+        if layer.ordered_entities.is_empty() {
+            continue;
+        }
+        let layer_index = layer.global_layer_index as usize;
+        let sequence = if layer_index == 0 {
+            if first_sequence.len() < distinct_tool_count(&layer.ordered_entities) {
+                continue;
+            }
+            &first_sequence
+        } else if other_layer_covered(layer_index, other_sequence.len(), other_nums) {
+            &other_sequence
+        } else {
+            continue;
+        };
+        let new_order = sort_layer_tools_by_sequence(&layer.ordered_entities, sequence);
+        apply_layer_entity_order(layer, &new_order);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -6098,6 +6236,141 @@ mod tests {
         assert_eq!(
             layers[1].annotations[0].after_entity_index, 0,
             "Annotation anchor must remap from old 2 to new 0"
+        );
+    }
+
+    // ── print-sequence ordering kernel unit tests (packet orca-feature-gaps_41) ──
+
+    #[test]
+    fn sort_layer_tools_by_sequence_orders_present_tools_and_trails_absent() {
+        let entities = layer_with_tools(0, &[0, 1, 2, 0, 1, 3]).ordered_entities;
+        let order = sort_layer_tools_by_sequence(&entities, &[1, 0]);
+        assert_eq!(
+            order,
+            vec![1, 4, 0, 3, 2, 5],
+            "tool-1 entities then tool-0 entities, absent tools 2/3 trailing in authored order"
+        );
+        let empty: Vec<slicer_ir::PrintEntity> = Vec::new();
+        assert!(
+            sort_layer_tools_by_sequence(&empty, &[1, 0]).is_empty(),
+            "empty layer has empty permutation"
+        );
+        let identity = sort_layer_tools_by_sequence(&entities, &[]);
+        assert_eq!(
+            identity,
+            (0..entities.len()).collect::<Vec<_>>(),
+            "empty sequence leaves authored order unchanged"
+        );
+    }
+
+    #[test]
+    fn sort_layer_tools_by_sequence_pins_locked_entities_at_authored_indices() {
+        let mut entities = layer_with_tools(0, &[0, 1, 2, 0, 1, 3]).ordered_entities;
+        entities[2].path.order_lock = Some(7);
+        let order = sort_layer_tools_by_sequence(&entities, &[1, 0]);
+        assert_eq!(
+            order,
+            vec![1, 4, 2, 0, 3, 5],
+            "locked entity 2 stays pinned at index 2 while unlocked entities sort around it"
+        );
+        assert_eq!(order[2], 2, "locked entity stays at its authored index");
+    }
+
+    #[test]
+    fn other_layer_covered_covers_first_n_cycles_only() {
+        // seq_len 2, nums 2 -> layers 1..=4 covered, 5+ not.
+        for (layer, expected) in [
+            (0, false),
+            (1, true),
+            (2, true),
+            (3, true),
+            (4, true),
+            (5, false),
+            (100, false),
+        ] {
+            assert_eq!(
+                other_layer_covered(layer, 2, 2),
+                expected,
+                "layer {layer} coverage at len=2 nums=2"
+            );
+        }
+        assert!(!other_layer_covered(1, 2, 0), "nums=0 covers nothing");
+        assert!(
+            !other_layer_covered(1, 0, 2),
+            "empty sequence covers nothing"
+        );
+        assert!(other_layer_covered(1, 1, 2) && other_layer_covered(2, 1, 2));
+        assert!(!other_layer_covered(3, 1, 2));
+    }
+
+    #[test]
+    fn apply_print_sequence_ordering_recomputes_tool_changes_and_remaps_anchors() {
+        let mut layer = layer_with_tools(0, &[0, 0, 1, 1]);
+        layer.z_hops = vec![slicer_ir::ZHop {
+            after_entity_index: 0,
+            hop_height: 0.3,
+        }];
+        layer.retracts = vec![slicer_ir::TravelRetract {
+            after_entity_index: 3,
+            length: 0.8,
+            speed: 1800.0,
+            ..Default::default()
+        }];
+        layer.annotations = vec![slicer_ir::LayerAnnotation {
+            after_entity_index: 1,
+            kind: slicer_ir::LayerAnnotationKind::Comment("seq".to_string()),
+        }];
+        let mut config = ResolvedConfig::default();
+        config.extensions.insert(
+            "first_layer_print_sequence".to_string(),
+            slicer_ir::ConfigValue::List(vec![
+                slicer_ir::ConfigValue::Float(1.0),
+                slicer_ir::ConfigValue::Float(0.0),
+            ]),
+        );
+        let mut layers = vec![layer];
+        apply_print_sequence_ordering(&mut layers, &config).expect("valid sequence config");
+        let tools: Vec<u32> = layers[0]
+            .ordered_entities
+            .iter()
+            .map(|entity| entity.tool_index)
+            .collect();
+        assert_eq!(tools, vec![1, 1, 0, 0], "sequence sorts tool 1 first");
+        let tcs: Vec<(u32, u32, u32)> = layers[0]
+            .tool_changes
+            .iter()
+            .map(|tc| (tc.after_entity_index, tc.from_tool, tc.to_tool))
+            .collect();
+        assert_eq!(
+            tcs,
+            vec![(1, 1, 0)],
+            "tool_changes recompute from the sorted entity order"
+        );
+        // Old index -> new index: 0->2, 1->3, 2->0, 3->1.
+        assert_eq!(layers[0].z_hops[0].after_entity_index, 2);
+        assert_eq!(layers[0].retracts[0].after_entity_index, 1);
+        assert_eq!(layers[0].annotations[0].after_entity_index, 3);
+    }
+
+    #[test]
+    fn apply_print_sequence_ordering_rejects_malformed_sequence_config() {
+        let mut layer = layer_with_tools(0, &[0, 1]);
+        layer.ordered_entities[0].path.order_lock = Some(1);
+        let mut config = ResolvedConfig::default();
+        config.extensions.insert(
+            "first_layer_print_sequence".to_string(),
+            slicer_ir::ConfigValue::List(vec![slicer_ir::ConfigValue::Float(-1.0)]),
+        );
+        let mut layers = vec![layer];
+        let error = apply_print_sequence_ordering(&mut layers, &config)
+            .expect_err("negative sequence entry must fail emission");
+        assert!(
+            matches!(error, GCodeEmitError::Config(_)),
+            "malformed sequence config must surface as GCodeEmitError::Config, got {error:?}"
+        );
+        assert!(
+            error.to_string().contains("first_layer_print_sequence"),
+            "configuration error must name the key, got {error}"
         );
     }
 

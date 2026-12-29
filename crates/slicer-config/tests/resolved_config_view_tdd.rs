@@ -1493,3 +1493,123 @@ fn spiral_mode_rejects_invalid_values() {
         );
     }
 }
+
+// ── Packet orca-feature-gaps_41: print-sequence resolution ────────────────
+
+#[test]
+fn print_sequence_defaults_and_roundtrip_resolve() {
+    let registry = live_host_registry();
+    let default_resolved = resolve_scope_stack(
+        &registry,
+        &scoped(std::iter::empty()),
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect("empty scope stack must resolve");
+    assert_eq!(
+        default_resolved
+            .extensions
+            .get("first_layer_print_sequence"),
+        Some(&ConfigValue::List(vec![ConfigValue::Float(0.0)])),
+        "registry seeding must materialize the canonical [0] first-layer default"
+    );
+    assert_eq!(
+        default_resolved
+            .extensions
+            .get("other_layers_print_sequence"),
+        Some(&ConfigValue::List(vec![ConfigValue::Float(0.0)])),
+        "registry seeding must materialize the canonical [0] other-layer default"
+    );
+    assert_eq!(
+        default_resolved
+            .extensions
+            .get("other_layers_print_sequence_nums"),
+        Some(&ConfigValue::Int(0)),
+        "registry seeding must materialize the canonical 0 repeat count"
+    );
+    assert_eq!(default_resolved.first_layer_print_sequence(), Ok(vec![0]));
+    assert_eq!(default_resolved.other_layers_print_sequence(), Ok(vec![0]));
+    assert_eq!(default_resolved.other_layers_print_sequence_nums(), Ok(0));
+
+    let resolved = resolve_scope_stack(
+        &registry,
+        &scoped([(
+            ConfigScope::Global,
+            delta([
+                (
+                    "first_layer_print_sequence",
+                    ConfigValue::List(vec![ConfigValue::Float(1.0), ConfigValue::Float(0.0)]),
+                ),
+                (
+                    "other_layers_print_sequence",
+                    ConfigValue::List(vec![ConfigValue::Float(1.0), ConfigValue::Float(0.0)]),
+                ),
+                ("other_layers_print_sequence_nums", ConfigValue::Int(2)),
+            ]),
+        )]),
+        &ResolutionTarget::default(),
+        &expansion(),
+    )
+    .expect("valid print-sequence values must resolve");
+    assert_eq!(resolved.first_layer_print_sequence(), Ok(vec![1, 0]));
+    assert_eq!(resolved.other_layers_print_sequence(), Ok(vec![1, 0]));
+    assert_eq!(resolved.other_layers_print_sequence_nums(), Ok(2));
+}
+
+#[test]
+fn print_sequence_negative_entry_rejected_at_resolution() {
+    let registry = live_host_registry();
+    for key in ["first_layer_print_sequence", "other_layers_print_sequence"] {
+        let error = resolve_scope_stack(
+            &registry,
+            &scoped([(
+                ConfigScope::Global,
+                delta([(
+                    key,
+                    ConfigValue::List(vec![ConfigValue::Float(-1.0), ConfigValue::Float(0.0)]),
+                )]),
+            )]),
+            &ResolutionTarget::default(),
+            &expansion(),
+        )
+        .expect_err("a negative print-sequence entry must reject at resolution");
+        match &error {
+            ResolutionError::Application(ConfigResolutionError::TypeMismatch {
+                key: error_key,
+                ..
+            }) => {
+                assert_eq!(error_key, key);
+            }
+            other => panic!("expected a TypeMismatch-family error naming {key}, got {other:?}"),
+        }
+        assert!(
+            error.to_string().contains(key),
+            "rejection must name the key, got {error}"
+        );
+    }
+
+    // The three keys are print-wide: an object-scope statement is denied.
+    let object_target = ResolutionTarget {
+        object_id: "obj".to_owned(),
+        ..ResolutionTarget::default()
+    };
+    let error = resolve_scope_stack(
+        &registry,
+        &scoped([(
+            ConfigScope::Object("obj".to_owned()),
+            delta([(
+                "first_layer_print_sequence",
+                ConfigValue::List(vec![ConfigValue::Float(1.0), ConfigValue::Float(0.0)]),
+            )]),
+        )]),
+        &object_target,
+        &expansion(),
+    )
+    .expect_err("print-sequence keys are whole-print only");
+    match error {
+        ResolutionError::ScopeDenied { key, .. } => {
+            assert_eq!(key, "first_layer_print_sequence");
+        }
+        other => panic!("expected ScopeDenied for object-scope print sequence, got {other:?}"),
+    }
+}

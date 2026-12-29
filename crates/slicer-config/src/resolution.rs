@@ -1174,27 +1174,59 @@ fn validate_extension(
             }
             other => Err(type_mismatch(key, "List", other)),
         },
-        "float-list" => match value {
-            ConfigValue::List(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    match item {
-                        ConfigValue::Float(number) => {
-                            check_extension_scalar(key, *number, entry, Some(index))?
-                        }
-                        ConfigValue::Int(number) => {
-                            check_extension_scalar(key, *number as f64, entry, Some(index))?
-                        }
-                        other => return Err(type_mismatch(key, "Float", other)),
+        "float-list" => {
+            // Packet orca-feature-gaps_41: the print-sequence lists are
+            // non-negative tool-index lists. A negative entry rejects with a
+            // TypeMismatch-family error naming the key (DEV-258(d)) rather
+            // than the generic numeric OutOfRange, matching the accessor's
+            // rejection contract.
+            let reject_negative_sequence_entry =
+                |number: f64, index: usize| -> Result<(), ResolutionError> {
+                    if matches!(
+                        key,
+                        "first_layer_print_sequence" | "other_layers_print_sequence"
+                    ) && (!number.is_finite() || number < 0.0)
+                    {
+                        return Err(ResolutionError::Application(
+                            ConfigResolutionError::TypeMismatch {
+                                key: key.to_owned(),
+                                expected: "non-negative tool-index list",
+                                actual: format!("Float({number}) at index {index}"),
+                            },
+                        ));
                     }
+                    Ok(())
+                };
+            match value {
+                ConfigValue::List(items) => {
+                    for (index, item) in items.iter().enumerate() {
+                        match item {
+                            ConfigValue::Float(number) => {
+                                reject_negative_sequence_entry(*number, index)?;
+                                check_extension_scalar(key, *number, entry, Some(index))?
+                            }
+                            ConfigValue::Int(number) => {
+                                reject_negative_sequence_entry(*number as f64, index)?;
+                                check_extension_scalar(key, *number as f64, entry, Some(index))?
+                            }
+                            other => return Err(type_mismatch(key, "Float", other)),
+                        }
+                    }
+                    Ok(())
                 }
-                Ok(())
+                // A bare scalar is accepted as a one-element list, matching the
+                // extractors' scalar tolerance; the element index is 0.
+                ConfigValue::Float(number) => {
+                    reject_negative_sequence_entry(*number, 0)?;
+                    check_extension_scalar(key, *number, entry, Some(0))
+                }
+                ConfigValue::Int(number) => {
+                    reject_negative_sequence_entry(*number as f64, 0)?;
+                    check_extension_scalar(key, *number as f64, entry, Some(0))
+                }
+                other => Err(type_mismatch(key, "List", other)),
             }
-            // A bare scalar is accepted as a one-element list, matching the
-            // extractors' scalar tolerance; the element index is 0.
-            ConfigValue::Float(number) => check_extension_scalar(key, *number, entry, Some(0)),
-            ConfigValue::Int(number) => check_extension_scalar(key, *number as f64, entry, Some(0)),
-            other => Err(type_mismatch(key, "List", other)),
-        },
+        }
         "string-list" => match value {
             ConfigValue::List(items) => {
                 for item in items {

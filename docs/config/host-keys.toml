@@ -320,3 +320,9 @@ infill_combination_max_layer_height    = { default = "100%", type = "float_or_pe
 # Packet orca-feature-gaps_47 (P76): canonical PrintObjectConfig coBool, default
 # false; object-capable scalar denied at extruder/tool scopes.
 interface_shells                       = { default = false, type = "bool", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coBool, default false; false subtracts the collective all-regions/objects union at the adjacent layer, true subtracts only the same-timeline region neighbour (self-standing bodies with the extra bottom on other material); gated by !spiral_mode in PrePass::ShellClassification" }
+# Packet orca-feature-gaps_41 (P66): print-wide tool-order sequences
+# (`PrintConfigDef::init_fff_params` coInts/coInt). Carried in
+# `ResolvedConfig::extensions`; consumed by the host emitter stable re-sort.
+first_layer_print_sequence           = { default = 0, type = "float-list", range = ">= 0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts default {0}, print-wide ordered tool indices for layer 0; ignored when shorter than the layer's distinct tool set; float-list with round-to-index (DEV-258a)" }
+other_layers_print_sequence          = { default = 0, type = "float-list", range = ">= 0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInts default {0}, print-wide ordered tool indices for layers after the first; float-list with round-to-index (DEV-258a)" }
+other_layers_print_sequence_nums     = { default = 0, type = "int", range = ">= 0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coInt default 0; repeat cycles for other_layers_print_sequence (0 disables); port models N full cycles of len(seq) layers after layer 0 (DEV-258b)" }

@@ -160,6 +160,10 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "z_offset",
     // Packet orca-feature-gaps_37: first-layer speeds and slow-down ramp.
     "slow_down_layers",
+    // Packet orca-feature-gaps_41 (P66): print-wide tool-order sequences.
+    "first_layer_print_sequence",
+    "other_layers_print_sequence",
+    "other_layers_print_sequence_nums",
     // Packet orca-feature-gaps_30: arc fitting toggle.
     "enable_arc_fitting",
 ];
