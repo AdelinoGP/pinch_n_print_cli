@@ -619,8 +619,8 @@ findings (the one flagged row was a stale-asset artifact).
 | `travel_jerk` | B | crates/slicer-gcode (per-entity jerk-selection stage in emit.rs) — **in packet 292** by ticket 66 |
 
 ### Speed / Other layers speed
-| `internal_solid_infill_speed` | B | crates/slicer-gcode (internal-solid reseat in `resolve_feedrate` over the feedrate.rs table) — **in packet 293** by ticket 67 |
-| `small_perimeter_speed` | B | crates/slicer-gcode (loop-length-gated small-loop `F` override at the per-entity site) — **in packet 293** by ticket 67 |
+| `internal_solid_infill_speed` | B | **implemented** by packet `orca-feature-gaps_39` (P60, 2026-12-28): `SPEED_KEYS` row (`FeedrateConfig`, default 100, min 1, resolved-config twin through registry seeding) driving the `InternalSolidInfill` role arm in `role_base_speed_mm_per_s`; `DEV-258` records bounds-as-divergence, scalar-global vs per-nozzle vectors, and the small-perimeter gate notes |
+| `small_perimeter_speed` | B | **implemented** by packet `orca-feature-gaps_39` (P60, 2026-12-28): `HOST_RUNTIME_KEYS` `float_or_percent` default `50%` over live `outer_wall_speed` (min 0, host-only omitted) plus `small_perimeter_threshold` host row; loop-length-gated small-loop `F` override at the per-entity emitter seam (closed `OuterWall`/`InnerWall`/`ThinWall` loops at or under `threshold * 2 * PI`); `DEV-258` records the reconciliation |
 
 ### Strength / Advanced (Strength)
 | `align_infill_direction_to_model` | B | infill modules |

@@ -380,8 +380,9 @@ fn host_runtime_rows_are_exact() {
     // enable_arc_fitting row + four packet orca-feature-gaps_45 shell /
     // infill-combination rows + one packet orca-feature-gaps_42 slicing_mode
     // row + one packet orca-feature-gaps_47 interface_shells row + two packet
-    // orca-feature-gaps_46 top/bottom shell-thickness rows = 206.
-    assert_eq!(HOST_RUNTIME_KEYS.len(), 206);
+    // orca-feature-gaps_46 top/bottom shell-thickness rows + two packet
+    // orca-feature-gaps_39 small-perimeter rows = 208.
+    assert_eq!(HOST_RUNTIME_KEYS.len(), 208);
 
     let relative_e_distances = &HOST_RUNTIME_KEYS[0];
     assert_eq!(relative_e_distances.key, "use_relative_e_distances");
@@ -814,6 +815,9 @@ fn host_runtime_step_2a_rows_are_registered_with_option_defaults() {
             // Packet orca-feature-gaps_46: top/bottom shell thickness.
             "top_shell_thickness",
             "bottom_shell_thickness",
+            // Packet orca-feature-gaps_39 (P60): small-perimeter speed gate.
+            "small_perimeter_speed",
+            "small_perimeter_threshold",
         ]
     );
 
@@ -2349,4 +2353,69 @@ fn packet31_seam_scarf_and_wipe_keys_carry_canonical_registry_shape() {
         "has_scarf_joint_seam is viewer-only and must stay undeclared"
     );
     assert!(registry.entry("has_scarf_joint_seam").is_none());
+}
+
+/// Packet `orca-feature-gaps_39` (P60): the two small-perimeter rows ride the
+/// `HOST_RUNTIME_KEYS` extensions carrier (no typed `ResolvedConfig` field, so
+/// the frozen `RegionMapIR` Postcard layout is unchanged), carry canonical
+/// `50%` / `0.0` defaults and `min = 0`, are omitted from `CONFIG_BLOCK`, and
+/// reconcile through registry assembly.
+#[test]
+fn packet39_small_perimeter_rows_carry_canonical_shape() {
+    let registry = assemble_registry(&[], &HostChannels::from_live())
+        .expect("host-only registry must assemble")
+        .registry;
+    for (key, field_type, default, min) in [
+        (
+            "small_perimeter_speed",
+            "float_or_percent",
+            "50%",
+            Some(0.0),
+        ),
+        ("small_perimeter_threshold", "float", "0.0", Some(0.0)),
+    ] {
+        let row = HOST_RUNTIME_KEYS
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(row.scope, "print", "{key} scope");
+        assert_eq!(row.field_type, field_type, "{key} type");
+        assert_eq!(row.default, Some(default), "{key} default");
+        assert_eq!(
+            (row.meta.min, row.meta.max),
+            (min, None),
+            "{key} canonical min and no max"
+        );
+        assert_eq!(
+            row.meta.base_key, None,
+            "{key} resolves percent at emission"
+        );
+        assert!(
+            row.meta.omit_from_config_block,
+            "{key} is host-only omitted"
+        );
+        assert!(row.denied_scopes.is_empty(), "{key} scope-permissive");
+        assert_eq!(row.vector_scope, VectorScope::None, "{key} scalar-global");
+        assert!(!row.selector, "{key} is not a selector");
+
+        let entry = registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("assembled registry must include {key}"));
+        assert_eq!(entry.field_type, field_type, "{key} registry type");
+        assert_eq!(
+            entry.default.as_deref(),
+            Some(default),
+            "{key} registry default"
+        );
+        assert_eq!(entry.min, min, "{key} registry min");
+        assert!(entry.omit_from_config_block, "{key} omitted from block");
+        assert!(
+            !ResolvedConfig::FIELD_NAMES.contains(&key),
+            "{key} must stay in extensions"
+        );
+        assert!(
+            !ResolvedConfig::typed_field_keys().contains(&key),
+            "{key} must stay in extensions"
+        );
+    }
 }

@@ -20,11 +20,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rayon::prelude::*;
 use slicer_ir::feedrate::resolve_internal_bridge_speed_mm;
-use slicer_ir::resolved_config::{JerkConfig, MachineLimitPair, PowerLossRecoveryMode};
+use slicer_ir::resolved_config::{
+    JerkConfig, MachineLimitPair, PowerLossRecoveryMode, ResolvedFloatOrPercent,
+};
 use slicer_ir::FeedrateConfig;
 use slicer_ir::{
     ConfigValue, ExtrusionRole, GCodeCommand, GCodeIR, LayerAnnotationKind, LayerCollectionIR,
-    ObjectMesh, PrintMetadata, PrintSequence, ResolvedConfig, TravelMove,
+    ObjectMesh, Point3WithWidth, PrintMetadata, PrintSequence, ResolvedConfig, TravelMove,
 };
 
 use crate::arc_fitter::{self, ArcRun, RunSegment, RunStart};
@@ -2011,6 +2013,7 @@ impl DefaultGCodeEmitter {
         width: f32,
         height_delta: f32,
         flow_factor: f32,
+        small_perimeter_override: Option<f32>,
         sloped_cfg: Option<&crate::scarf::SeamScarfConfig>,
     ) -> Result<f32, GCodeEmitError> {
         let mut base_speed = self.role_base_speed_mm_per_s(role);
@@ -2019,7 +2022,13 @@ impl DefaultGCodeEmitter {
                 base_speed = cfg.scarf_speed_cap_mm_s(base_speed);
             }
         }
-        let adjusted_base = self.adjust_layer_speed(role, base_speed, layer_index);
+        let mut adjusted_base = self.adjust_layer_speed(role, base_speed, layer_index);
+        if let Some(small_perimeter_base) = small_perimeter_override {
+            // Canonical `GCode::extrude_loop` small-perimeter speed
+            // (`speed_for_path`): a wall loop at or under the gate replaces
+            // the blended role base outright (fallback, never composition).
+            adjusted_base = small_perimeter_base;
+        }
         if base_speed != 0.0 || adjusted_base != 0.0 {
             // A nonzero base, or a first-layer / over-raft / skirt override
             // that already selected a speed from a zero placeholder base (e.g.
@@ -2167,6 +2176,65 @@ fn is_perimeter_role(role: &ExtrusionRole) -> bool {
             | ExtrusionRole::ThinWall
             | ExtrusionRole::OverhangPerimeter
     )
+}
+
+/// Planar loop length in millimetres, summing `hypot(dx, dy)` over consecutive
+/// entity points. The closing repeat (`points.first().xy == points.last().xy`)
+/// contributes zero.
+fn planar_length_mm(points: &[Point3WithWidth]) -> f64 {
+    points
+        .windows(2)
+        .map(|pair| {
+            let dx = f64::from(pair[1].x) - f64::from(pair[0].x);
+            let dy = f64::from(pair[1].y) - f64::from(pair[0].y);
+            dx.hypot(dy)
+        })
+        .sum()
+}
+
+/// Canonical `GCode::extrude_loop` (`GCode.cpp`) small-perimeter speed
+/// override: when `threshold > 0`, `role` is a wall perimeter
+/// (`OuterWall`/`InnerWall`/`ThinWall`, canonical `is_perimeter`), the entity
+/// is a closed loop (`ExtrusionPath3D::is_closed`), and its planar length is
+/// at or under the `SMALL_PERIMETER_LENGTH` circumference
+/// (`threshold * 2 * PI`, `libslic3r.h`), returns the replacement base speed
+/// in mm/s:
+///
+/// - a magnitude of `0` selects the canonical auto arm (`outer * 0.5`);
+/// - a percent magnitude resolves against the live `outer_wall_speed`;
+/// - an absolute magnitude is returned as-is.
+///
+/// A non-positive resolved value (or any ineligible entity) returns `None`,
+/// leaving the blended role base unchanged. The caller applies the returned
+/// speed as a replacement over the layer-adjusted role base (the gate wraps
+/// the first-layer / `slow_down_layers` blend, never composed with it), and
+/// the single `feedrate_from_base_mm_per_s` conversion seam still applies the
+/// move's speed factor.
+fn small_perimeter_f(
+    role: &ExtrusionRole,
+    points: &[Point3WithWidth],
+    is_closed: bool,
+    threshold_mm: f32,
+    speed_value: ResolvedFloatOrPercent,
+    outer_wall_speed_mm_s: f32,
+) -> Option<f32> {
+    if !(threshold_mm.is_finite() && threshold_mm > 0.0) || !is_perimeter_role(role) || !is_closed {
+        return None;
+    }
+    let gate_mm = f64::from(threshold_mm) * 2.0 * std::f64::consts::PI;
+    if planar_length_mm(points) > gate_mm {
+        return None;
+    }
+    let outer = f64::from(outer_wall_speed_mm_s);
+    let resolved = if speed_value.value == 0.0 {
+        outer * 0.5
+    } else if speed_value.is_percent {
+        speed_value.value / 100.0 * outer
+    } else {
+        speed_value.value
+    };
+    let resolved = resolved as f32;
+    (resolved.is_finite() && resolved > 0.0).then_some(resolved)
 }
 
 /// Reads `support_raft_layers` from the resolved-config extension carrier
@@ -3871,6 +3939,19 @@ impl DefaultGCodeEmitter {
                 let entity_idx = entity_idx as u32;
                 let points = &entity.path.points;
                 let role = &entity.path.role;
+                // Canonical `GCode::extrude_loop` small-perimeter override: a
+                // pure per-entity decision over role, closed-ness, planar loop
+                // length, the threshold and the live outer-wall speed. Applied
+                // as a replacement over the blended role base at the per-move
+                // `resolve_extrusion_feedrate` seam.
+                let small_perimeter_override = small_perimeter_f(
+                    role,
+                    points,
+                    entity.path.is_closed(),
+                    self.resolved_config.small_perimeter_threshold(),
+                    self.resolved_config.small_perimeter_speed(),
+                    self.feedrate_config.outer_wall_speed,
+                );
                 // Producer-guaranteed footprint paths (ADR-0062/0063) bypass
                 // every flow-ratio multiplier and SAFC adjustment.
                 let flow_ratios_bypassed = entity.path.order_lock.is_some();
@@ -4202,6 +4283,7 @@ impl DefaultGCodeEmitter {
                                 base_loop_points[0].width,
                                 height_delta,
                                 lead_flow,
+                                small_perimeter_override,
                                 None,
                             )?;
                             let (offset_x, offset_y) = self.extruder_offset_for_tool(active_tool);
@@ -4358,6 +4440,7 @@ impl DefaultGCodeEmitter {
                         point.width,
                         height_delta,
                         effective_flow_factor,
+                        small_perimeter_override,
                         if vertex.sloped { Some(&seam_cfg) } else { None },
                     )?;
                     let emit_x = point.x - offset_x;

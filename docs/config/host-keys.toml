@@ -324,3 +324,11 @@ interface_shells                       = { default = false, type = "bool", owner
 # `PrintConfigDef::init_fff_params`; object-level shell projection).
 top_shell_thickness                    = { default = 0.6, type = "float", range = ">= 0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat, default 0.6 mm, min 0; top solid-shell projection extends past top_shell_layers while seed print_z - neighbour print_z < thickness - EPSILON (discover_horizontal_shells / discover_vertical_shells); denied at extruder/tool scopes" }
 bottom_shell_thickness                 = { default = 0.0, type = "float", range = ">= 0", owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloat, default 0.0 mm (disabled), min 0; bottom solid-shell projection extends past bottom_shell_layers while neighbour bottom_z - seed bottom_z < thickness - EPSILON (discover_horizontal_shells / discover_vertical_shells); denied at extruder/tool scopes" }
+# Packet orca-feature-gaps_39 (P60): canonical small-perimeter speed gate
+# (`PrintConfigDef::init_fff_params` in `PrintConfig.cpp`; `GCode::extrude_loop`
+# in `GCode.cpp`). Host-only emission controls (`omit_from_config_block`); the
+# percent form resolves against the live `FeedrateConfig::outer_wall_speed` at
+# emission (no Phase-B base_key, preserving the ADR-0072 outer_wall_speed=0
+# AUTO sentinel).
+small_perimeter_speed                = { default = "50%", type = "float_or_percent", range = ">= 0", omit_from_config_block = true, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloatsOrPercents over outer_wall_speed, default 50%, min 0; 0 = auto (outer_wall_speed * 0.5); applies to closed wall loops at or under threshold * 2 * PI" }
+small_perimeter_threshold            = { default = 0.0, type = "float", range = ">= 0", omit_from_config_block = true, owner = "resolved_config.rs::HOST_RUNTIME_KEYS", note = "canonical coFloats default 0, min 0; radius threshold (mm) gating the small-perimeter speed on loop length <= threshold * 2 * PI; 0 disables" }

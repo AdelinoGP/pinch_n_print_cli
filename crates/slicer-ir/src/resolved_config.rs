@@ -521,6 +521,89 @@ impl ResolvedConfig {
         }
     }
 
+    /// Effective small-perimeter speed override (`small_perimeter_speed`,
+    /// canonical `coFloatsOrPercents` over `outer_wall_speed`, default `50%`,
+    /// min 0). A magnitude of `0` selects the canonical auto arm
+    /// (`outer_wall_speed * 0.5`); a percent magnitude resolves against the
+    /// live `outer_wall_speed` at emission.
+    ///
+    /// Carried in [`ResolvedConfig::extensions`] (a [`HOST_RUNTIME_KEYS`] row)
+    /// rather than as a typed field so the frozen `RegionMapIR` Postcard layout
+    /// is untouched. Absent or malformed values read as the canonical `50%`.
+    #[must_use]
+    pub fn small_perimeter_speed(&self) -> ResolvedFloatOrPercent {
+        const DEFAULT: ResolvedFloatOrPercent = ResolvedFloatOrPercent {
+            value: 50.0,
+            is_percent: true,
+        };
+        match self.extensions.get("small_perimeter_speed") {
+            Some(ConfigValue::Float(value)) if value.is_finite() => ResolvedFloatOrPercent {
+                value: *value,
+                is_percent: false,
+            },
+            Some(ConfigValue::Int(value)) => ResolvedFloatOrPercent {
+                value: *value as f64,
+                is_percent: false,
+            },
+            Some(ConfigValue::Percent(value)) if value.is_finite() => ResolvedFloatOrPercent {
+                value: *value,
+                is_percent: true,
+            },
+            Some(ConfigValue::FloatOrPercent { value, is_percent }) if value.is_finite() => {
+                ResolvedFloatOrPercent {
+                    value: *value,
+                    is_percent: *is_percent,
+                }
+            }
+            Some(ConfigValue::String(text)) => {
+                let trimmed = text.trim();
+                if let Some(percent) = trimmed.strip_suffix('%') {
+                    percent
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite())
+                        .map_or(DEFAULT, |value| ResolvedFloatOrPercent {
+                            value,
+                            is_percent: true,
+                        })
+                } else {
+                    trimmed
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite())
+                        .map_or(DEFAULT, |value| ResolvedFloatOrPercent {
+                            value,
+                            is_percent: false,
+                        })
+                }
+            }
+            _ => DEFAULT,
+        }
+    }
+
+    /// Effective small-perimeter threshold radius in millimetres
+    /// (`small_perimeter_threshold`, canonical `coFloats`, default `0`, min 0).
+    /// The emitter gates on its circumference (`threshold * 2 * PI`); `0`
+    /// disables the small-perimeter override entirely.
+    ///
+    /// Carried in [`ResolvedConfig::extensions`] (a [`HOST_RUNTIME_KEYS`] row)
+    /// rather than as a typed field so the frozen `RegionMapIR` Postcard layout
+    /// is untouched. Absent, malformed, or non-positive values read as `0.0`.
+    #[must_use]
+    pub fn small_perimeter_threshold(&self) -> f32 {
+        let value = match self.extensions.get("small_perimeter_threshold") {
+            Some(ConfigValue::Float(value)) => Some(*value as f32),
+            Some(ConfigValue::Int(value)) => Some(*value as f32),
+            Some(ConfigValue::String(text)) => text.trim().parse::<f32>().ok(),
+            _ => None,
+        };
+        match value {
+            Some(value) if value.is_finite() && value > 0.0 => value,
+            _ => 0.0,
+        }
+    }
+
     /// Effective mesh-slice fill rule (`slicing_mode`, canonical
     /// `PrintObjectConfig` coEnum `regular` / `even_odd` / `close_holes`,
     /// default `regular`).
@@ -5709,6 +5792,55 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: &["extruder", "tool"],
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_39 (P60): canonical small-perimeter speed gate
+    // (`PrintConfigDef::init_fff_params` in `PrintConfig.cpp`; consumed by
+    // `GCode::extrude_loop` in `GCode.cpp`). Carried in
+    // `ResolvedConfig::extensions` so the frozen `RegionMapIR` Postcard layout
+    // is untouched; both rows are host-only emission controls and therefore
+    // `omit_from_config_block` (ticket-42 precedent). The percent form
+    // resolves against the live `FeedrateConfig::outer_wall_speed` at emission
+    // (no Phase-B `base_key`, so the ADR-0072 `outer_wall_speed = 0` AUTO
+    // sentinel is never rejected as a non-positive expansion base).
+    HostRuntimeKey {
+        key: "small_perimeter_speed",
+        field_type: "float_or_percent",
+        scope: SCOPE_PRINT,
+        default: Some("50%"),
+        meta: HostKeyMeta {
+            display: Some("Small perimeter speed"),
+            description: Some(
+                "Speed for closed wall loops at or under the small-perimeter threshold (% of outer wall speed; 0 selects half outer wall speed).",
+            ),
+            group: Some("Speed"),
+            unit: Some("mm/s"),
+            min: Some(0.0),
+            omit_from_config_block: true,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
+    HostRuntimeKey {
+        key: "small_perimeter_threshold",
+        field_type: "float",
+        scope: SCOPE_PRINT,
+        default: Some("0.0"),
+        meta: HostKeyMeta {
+            display: Some("Small perimeter threshold"),
+            description: Some(
+                "Radius threshold (mm) for the small-perimeter speed override; a loop qualifies when its length is at most threshold * 2 * PI. 0 disables.",
+            ),
+            group: Some("Speed"),
+            unit: Some("mm"),
+            min: Some(0.0),
+            omit_from_config_block: true,
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: &[],
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -8444,6 +8576,79 @@ mod config_map_parity_tests {
         );
     }
 
+    /// Packet `orca-feature-gaps_39` AC-1 reconciliation: `small_perimeter_speed`
+    /// and `small_perimeter_threshold` ride the `extensions` carrier (typed
+    /// fields would break the frozen `RegionMapIR` Postcard layout), default to
+    /// canonical `50%` / `0.0`, and live values reach the flattened config map.
+    #[test]
+    fn small_perimeter_extension_defaults_and_values_reach_config_map() {
+        let default = ResolvedConfig::default();
+        assert_eq!(
+            default.small_perimeter_speed(),
+            ResolvedFloatOrPercent {
+                value: 50.0,
+                is_percent: true
+            }
+        );
+        assert_eq!(default.small_perimeter_threshold(), 0.0);
+        let map = default.to_config_map();
+        assert!(
+            !map.contains_key("small_perimeter_speed")
+                && !map.contains_key("small_perimeter_threshold"),
+            "absent extension keys are not synthesized into the config map"
+        );
+
+        let mut configured = ResolvedConfig::default();
+        configured.extensions.insert(
+            "small_perimeter_speed".into(),
+            ConfigValue::FloatOrPercent {
+                value: 50.0,
+                is_percent: true,
+            },
+        );
+        configured
+            .extensions
+            .insert("small_perimeter_threshold".into(), ConfigValue::Float(10.0));
+        assert_eq!(
+            configured.small_perimeter_speed(),
+            ResolvedFloatOrPercent {
+                value: 50.0,
+                is_percent: true
+            }
+        );
+        assert_eq!(configured.small_perimeter_threshold(), 10.0);
+        let map = configured.to_config_map();
+        assert_eq!(
+            map.get("small_perimeter_speed"),
+            Some(&ConfigValue::FloatOrPercent {
+                value: 50.0,
+                is_percent: true
+            })
+        );
+        assert_eq!(
+            map.get("small_perimeter_threshold"),
+            Some(&ConfigValue::Float(10.0))
+        );
+
+        // Malformed or negative values read as the disabled defaults.
+        let mut malformed = ResolvedConfig::default();
+        malformed.extensions.insert(
+            "small_perimeter_speed".into(),
+            ConfigValue::String("fast".into()),
+        );
+        malformed
+            .extensions
+            .insert("small_perimeter_threshold".into(), ConfigValue::Float(-1.0));
+        assert_eq!(
+            malformed.small_perimeter_speed(),
+            ResolvedFloatOrPercent {
+                value: 50.0,
+                is_percent: true
+            }
+        );
+        assert_eq!(malformed.small_perimeter_threshold(), 0.0);
+    }
+
     #[test]
     fn generated_to_config_map_matches_legacy_rendering() {
         let cases = [
@@ -8556,6 +8761,8 @@ mod config_map_parity_tests {
                 "pnp_claim_holders",
                 "pnp_disabled_modules",
                 "silent_mode",
+                "small_perimeter_speed",
+                "small_perimeter_threshold",
                 "support_base_fill_holder",
                 "support_interface_fill_holder",
                 "thumbnail_path",

@@ -1859,3 +1859,103 @@ fn packet46_shell_thickness_rows_match_host_runtime_declarations() {
         "expected OutOfRange naming top_shell_thickness, got {error:?}"
     );
 }
+
+/// Packet `orca-feature-gaps_39` (P60): locks the two small-perimeter rows in
+/// `docs/config/host-keys.toml` against their `HOST_RUNTIME_KEYS` declarations
+/// and pins the extension accessors' canonical defaults plus config-map
+/// emission. The internal-solid speed row is already covered by
+/// `speeds_match_feedrate_default`.
+#[test]
+fn packet39_small_perimeter_keys_match_host_runtime_declarations() {
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let v = host_keys();
+    let t = v["host_runtime"].as_table().expect("[host_runtime] table");
+
+    for (key, field_type, default, min) in [
+        ("small_perimeter_speed", "float_or_percent", "50%", 0.0),
+        ("small_perimeter_threshold", "float", "0.0", 0.0),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("HOST_RUNTIME_KEYS must declare {key}"));
+        assert_eq!(row.scope, "print", "{key} scope");
+        assert_eq!(row.field_type, field_type, "{key} type");
+        assert_eq!(row.default, Some(default), "{key} default");
+        assert_eq!(row.meta.min, Some(min), "{key} min");
+        assert_eq!(row.meta.max, None, "{key} max");
+        assert_eq!(row.meta.base_key, None, "{key} base_key");
+        assert!(row.meta.omit_from_config_block, "{key} host-only omitted");
+        assert!(row.denied_scopes.is_empty(), "{key} permissive");
+        assert_eq!(
+            row.vector_scope,
+            slicer_ir::VectorScope::None,
+            "{key} scalar-global"
+        );
+        assert!(!row.selector, "{key} not a selector");
+
+        let doc = t
+            .get(key)
+            .unwrap_or_else(|| panic!("host-keys.toml [host_runtime] must declare {key}"));
+        assert_eq!(doc["type"].as_str(), Some(field_type), "{key} doc type");
+        assert_eq!(
+            doc["omit_from_config_block"].as_bool(),
+            Some(true),
+            "{key} doc omission"
+        );
+        assert_eq!(
+            doc["owner"].as_str(),
+            Some("resolved_config.rs::HOST_RUNTIME_KEYS"),
+            "{key} doc owner"
+        );
+        assert_eq!(
+            doc.get("base_key").and_then(toml::Value::as_str),
+            None,
+            "{key} doc base_key"
+        );
+        assert_eq!(
+            doc.get("vector_scope").and_then(toml::Value::as_str),
+            None,
+            "{key} doc vector_scope"
+        );
+        if field_type == "float" {
+            assert!(
+                (doc_num(doc) - default.parse::<f64>().expect("numeric default")).abs() < 1e-9,
+                "{key} doc default"
+            );
+        } else {
+            assert_eq!(doc["default"].as_str(), Some(default), "{key} doc default");
+        }
+    }
+
+    let default = ResolvedConfig::default();
+    assert_eq!(
+        default.small_perimeter_speed(),
+        slicer_ir::resolved_config::ResolvedFloatOrPercent {
+            value: 50.0,
+            is_percent: true,
+        }
+    );
+    assert_eq!(default.small_perimeter_threshold(), 0.0);
+
+    let mut configured = ResolvedConfig::default();
+    configured.extensions.insert(
+        "small_perimeter_speed".to_owned(),
+        ConfigValue::FloatOrPercent {
+            value: 50.0,
+            is_percent: true,
+        },
+    );
+    configured.extensions.insert(
+        "small_perimeter_threshold".to_owned(),
+        ConfigValue::Float(10.0),
+    );
+    assert_eq!(
+        configured.to_config_map().get("small_perimeter_speed"),
+        Some(&ConfigValue::FloatOrPercent {
+            value: 50.0,
+            is_percent: true
+        })
+    );
+    assert_eq!(configured.small_perimeter_threshold(), 10.0);
+}
