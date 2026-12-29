@@ -857,6 +857,10 @@ fn config_for(case: &SkirtBrimCase) -> ConfigView {
             ConfigValue::Float(f64::from(BRIM_OBJECT_GAP_MM)),
         ),
         (
+            "brim_type".to_string(),
+            ConfigValue::String("auto_brim".to_string()),
+        ),
+        (
             "min_skirt_length".to_string(),
             ConfigValue::Float(f64::from(MIN_SKIRT_LENGTH_MM)),
         ),
@@ -1596,13 +1600,13 @@ fn check_observed(
                     entity.layer_pos
                 ));
             }
-            if entity.region_key.object_id != "brim"
+            if entity.region_key.object_id != "obj1"
                 || entity.region_key.region_id != 0
                 || !entity.region_key.variant_chain.is_empty()
                 || entity.region_key.global_layer_index != layer_zero
             {
                 return Err(format!(
-                    "{label}: region key {:?} must be brim/0/empty at layer {layer_zero}",
+                    "{label}: region key {:?} must be obj1/0/empty at layer {layer_zero}",
                     entity.region_key
                 ));
             }

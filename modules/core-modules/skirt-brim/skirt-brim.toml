@@ -63,6 +63,21 @@ max     = 30.0
 display = "Brim Width"
 group   = "Skirt/Brim"
 
+# Canonical `BrimType` declared order and default (`PrintConfig.hpp`
+# `enum BrimType`: btAutoBrim, btEar, btPainted, btOuterOnly, btInnerOnly,
+# btOuterAndInner, btNoBrim). All seven values are declared so the manifest is
+# honest about the enum's shape; `brim_ears` (deferred to packet 257b) and
+# `painted` (no point-valued paint carrier) are rejected by `from_config`.
+# Canonical declares the key on PrintObjectConfig, so it stays statable per
+# object and is denied at the whole-print-ish extruder/tool scopes.
+[config.schema.brim_type]
+type          = "enum"
+default       = "auto_brim"
+values        = ["auto_brim", "brim_ears", "painted", "outer_only", "inner_only", "outer_and_inner", "no_brim"]
+display       = "Brim Type"
+group         = "Skirt/Brim"
+denied_scopes = ["extruder", "tool"]
+
 [config.schema.line_width]
 type    = "float"
 default = 0.4
@@ -85,15 +100,16 @@ max     = 1.0
 display = "Initial Layer Height"
 group   = "Skirt/Brim"
 
-# Canonical `brim_object_gap` (OrcaSlicer default 0.1 mm): the brim ring starts
-# this far outside the object outline.
+# Canonical `brim_object_gap` (OrcaSlicer default 0.0 mm): the brim band starts
+# this far outside the object outline (and inside each hole for inner brims).
 [config.schema.brim_object_gap]
-type    = "float"
-default = 0.1
-min     = 0.0
-max     = 2.0
-display = "Brim Object Gap"
-group   = "Skirt/Brim"
+type          = "float"
+default       = 0.0
+min           = 0.0
+max           = 2.0
+display       = "Brim Object Gap"
+group         = "Skirt/Brim"
+denied_scopes = ["extruder", "tool"]
 
 # Canonical `min_skirt_length` (mm of filament). The port has no filament-flow
 # model, so a non-zero value fails closed at construction instead of silently

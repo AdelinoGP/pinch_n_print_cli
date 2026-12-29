@@ -73,7 +73,11 @@ fn empty_config() -> ConfigView {
         ("skirt_distance".to_string(), ConfigValue::Float(3.0)),
         ("skirt_height".to_string(), ConfigValue::Int(1)),
         ("brim_width".to_string(), ConfigValue::Float(8.0)),
-        ("brim_object_gap".to_string(), ConfigValue::Float(0.1)),
+        ("brim_object_gap".to_string(), ConfigValue::Float(0.0)),
+        (
+            "brim_type".to_string(),
+            ConfigValue::String("auto_brim".to_string()),
+        ),
         ("min_skirt_length".to_string(), ConfigValue::Float(0.0)),
         ("line_width".to_string(), ConfigValue::Float(0.4)),
     ]))
@@ -96,7 +100,11 @@ fn custom_config(
     );
     fields.insert("skirt_height".to_string(), ConfigValue::Int(height as i64));
     fields.insert("brim_width".to_string(), ConfigValue::Float(brim as f64));
-    fields.insert("brim_object_gap".to_string(), ConfigValue::Float(0.1));
+    fields.insert("brim_object_gap".to_string(), ConfigValue::Float(0.0));
+    fields.insert(
+        "brim_type".to_string(),
+        ConfigValue::String("auto_brim".to_string()),
+    );
     fields.insert("min_skirt_length".to_string(), ConfigValue::Float(0.0));
     fields.insert("line_width".to_string(), ConfigValue::Float(line_w as f64));
     ConfigView::from_map(fields)
@@ -137,7 +145,8 @@ fn from_config_defaults() {
     assert!((sb.skirt_distance() - 3.0).abs() < 0.001);
     assert_eq!(sb.skirt_height(), 1);
     assert!((sb.brim_width() - 8.0).abs() < 0.001);
-    assert!((sb.brim_object_gap() - 0.1).abs() < 0.001);
+    assert!((sb.brim_object_gap() - 0.0).abs() < 0.001);
+    assert_eq!(sb.brim_type(), "auto_brim");
     assert!((sb.min_skirt_length() - 0.0).abs() < 0.001);
     assert!((sb.line_width() - 0.4).abs() < 0.001);
 }
@@ -510,6 +519,10 @@ fn brim_quantises_on_the_canonical_flow_spacing() {
     fields.insert("skirt_height".to_string(), ConfigValue::Int(1));
     fields.insert("brim_width".to_string(), ConfigValue::Float(8.0));
     fields.insert("brim_object_gap".to_string(), ConfigValue::Float(0.1));
+    fields.insert(
+        "brim_type".to_string(),
+        ConfigValue::String("auto_brim".to_string()),
+    );
     fields.insert("min_skirt_length".to_string(), ConfigValue::Float(0.0));
     fields.insert("line_width".to_string(), ConfigValue::Float(0.4));
     fields.insert(
@@ -594,15 +607,15 @@ fn brim_anchor_is_the_contour_not_the_wall_centerline() {
         .fold(f32::MAX, f32::min);
 
     // Contour half extent: 1.0 (centerline) + 0.5 * 0.8 = 1.4 mm. The first
-    // concentric line sits gap + spacing/2 outside it, and its inner edge is
-    // half the *printed* width (0.4) back in.
+    // concentric line sits gap (manifest default 0.0) + spacing/2 outside it,
+    // and its inner edge is half the *printed* width (0.4) back in.
     let contour_half = 1.4;
     let line_center = 10.0 - brim_min_x;
     let spacing = 0.4; // `custom_config` authors no first_layer_height
     assert!(
-        (line_center - (contour_half + 0.1 + spacing * 0.5)).abs() < 0.03,
+        (line_center - (contour_half + spacing * 0.5)).abs() < 0.03,
         "innermost brim line center at {line_center} mm from the part, expected {}",
-        contour_half + 0.1 + spacing * 0.5
+        contour_half + spacing * 0.5
     );
     assert!(
         line_center - 0.2 > contour_half,
@@ -652,10 +665,10 @@ fn skirt_hull_folds_the_brim_area_contour_not_the_bead_centreline() {
     // Square footprint half extent 1.0 mm, outer-wall width 0.4 mm, no
     // `first_layer_height` so the spacing is the 0.4 mm line width:
     //   contour half extent      = 1.0 + 0.4/2           = 1.2
-    //   brim area outer boundary = 1.2 + gap 0.1 + 8.0   = 9.3
+    //   brim area outer boundary = 1.2 + gap 0.0 + 8.0   = 9.2
     //   outermost skirt loop     = hull + 3.0 + 0.4/2    = hull + 3.2
-    // so the loop's max x is 10.0 + 9.3 + 3.2 = 22.5. A centreline hull reads
-    // 9.1 and lands at 22.3 — 0.2 mm short, four times this test's tolerance.
+    // so the loop's max x is 10.0 + 9.2 + 3.2 = 22.4. A centreline hull reads
+    // 9.0 and lands at 22.2 — 0.2 mm short, four times this test's tolerance.
     let cfg = custom_config(1, 3.0, 1, 8.0, 0.4, true);
     let sb = SkirtBrim::from_config(&cfg).unwrap();
     let layers = vec![make_layer_with_entities(
@@ -671,12 +684,12 @@ fn skirt_hull_folds_the_brim_area_contour_not_the_bead_centreline() {
         .flat_map(|(_, path, _)| path.points.iter())
         .map(|p| p.x)
         .fold(f32::MIN, f32::max);
-    let expected = 10.0 + 9.3 + 3.2;
+    let expected = 10.0 + 9.2 + 3.2;
     assert!(
         (skirt_max_x - expected).abs() < 0.05,
         "outermost skirt x={skirt_max_x} should be {expected} (the brim area's \
          contour, not the bead centreline at {})",
-        10.0 + 9.1 + 3.2
+        10.0 + 9.0 + 3.2
     );
 }
 
@@ -688,7 +701,11 @@ fn non_zero_min_skirt_length_fails_closed() {
     fields.insert("skirt_distance".to_string(), ConfigValue::Float(3.0));
     fields.insert("skirt_height".to_string(), ConfigValue::Int(1));
     fields.insert("brim_width".to_string(), ConfigValue::Float(0.0));
-    fields.insert("brim_object_gap".to_string(), ConfigValue::Float(0.1));
+    fields.insert("brim_object_gap".to_string(), ConfigValue::Float(0.0));
+    fields.insert(
+        "brim_type".to_string(),
+        ConfigValue::String("auto_brim".to_string()),
+    );
     fields.insert("min_skirt_length".to_string(), ConfigValue::Float(250.0));
     fields.insert("line_width".to_string(), ConfigValue::Float(0.4));
     let cfg = ConfigView::from_map(fields);

@@ -64,7 +64,11 @@ fn config_with(pairs: &[(&str, ConfigValue)]) -> ConfigView {
     map.insert("skirt_distance".to_string(), ConfigValue::Float(3.0));
     map.insert("skirt_height".to_string(), ConfigValue::Int(1));
     map.insert("brim_width".to_string(), ConfigValue::Float(8.0));
-    map.insert("brim_object_gap".to_string(), ConfigValue::Float(0.1));
+    map.insert("brim_object_gap".to_string(), ConfigValue::Float(0.0));
+    map.insert(
+        "brim_type".to_string(),
+        ConfigValue::String("auto_brim".to_string()),
+    );
     map.insert("min_skirt_length".to_string(), ConfigValue::Float(0.0));
     map.insert("line_width".to_string(), ConfigValue::Float(0.4));
     for (k, v) in pairs {
@@ -149,7 +153,10 @@ fn run_finalization_pushes_brim_entities_on_layer_zero_only() {
             ExtrusionRole::Brim,
             "brim path role must be Brim"
         );
-        assert_eq!(region_key.object_id, "brim", "object_id must be 'brim'");
+        assert_eq!(
+            region_key.object_id, "obj1",
+            "brim must carry the owning object's id"
+        );
     }
     assert!(
         output.synthetic_layers().is_empty(),

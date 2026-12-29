@@ -523,7 +523,8 @@ is the authoritative catalog of their defaults and ranges.
 | `belt_slice_rotation_angle` | float | `—` | — | — | `skirt-brim` |
 | `belt_support_floor_offset` | float | `—` | — | — | `skirt-brim` |
 | `belt_z_shift` | float | `—` | — | — | `skirt-brim` |
-| `brim_object_gap` | float | `0.1` | [0.0, 2.0] | — | `skirt-brim` |
+| `brim_object_gap` | float | `0.0` | [0.0, 2.0] | — | `skirt-brim` |
+| `brim_type` | enum | `"auto_brim"` | — (values: auto_brim|brim_ears|painted|outer_only|inner_only|outer_and_inner|no_brim) | — | `skirt-brim` |
 | `brim_width` | float | `8.0` | [0.0, 30.0] | — | `skirt-brim` |
 | `initial_layer_print_height` | float | `0.2` | [0.01, 1.0] | — | `skirt-brim` |
 | `line_width` | float | `0.4` | [0.0, 2.0] | — | `skirt-brim` |
@@ -1121,7 +1122,6 @@ If `docs/ORCA_CONFIG_REFERENCE.md` is missing or parses to zero key rows, `cargo
 <!-- BEGIN GENERATED: orca-deviations (cargo xtask gen-config-docs) -->
 | Key | Owner | Pinch 'n Print default | OrcaSlicer default |
 |---|---|---|---|
-| `brim_object_gap` | `skirt-brim` | `0.1` | `0.0` |
 | `brim_width` | `skirt-brim` | `8.0` | `0.0` |
 | `filament_max_volumetric_speed` | `machine-gcode-emit` | `0.0` | `2.0` |
 | `filament_max_volumetric_speed` | `resolved_config.rs::ResolvedConfig` | `0.0` | `2.0` |
