@@ -1155,9 +1155,21 @@ impl WipeTower {
         }
 
         let belt_floor = slicer_sdk::belt_floor::BeltFloor::from_config(config)?;
-        let flush_into_infill = config.get_bool("flush_into_infill").unwrap_or(false);
-        let flush_into_support = config.get_bool("flush_into_support").unwrap_or(false);
-        let flush_into_objects = config.get_bool("flush_into_objects").unwrap_or(false);
+        // Canonical `PrintConfig.cpp` (`init_fff_params`) defaults: infill and
+        // objects off, support on. The non-bool/absent spelling falls to the
+        // canonical default (the declared schema type is `bool`).
+        let flush_into_infill = match config.get("flush_into_infill") {
+            Some(ConfigValue::Bool(value)) => *value,
+            _ => false,
+        };
+        let flush_into_support = match config.get("flush_into_support") {
+            Some(ConfigValue::Bool(value)) => *value,
+            _ => true,
+        };
+        let flush_into_objects = match config.get("flush_into_objects") {
+            Some(ConfigValue::Bool(value)) => *value,
+            _ => false,
+        };
         let belt_purge_tower_enabled = config.get_bool("belt_purge_tower_enabled").unwrap_or(false);
 
         let infill_gap_percent = read_percent(
@@ -1618,8 +1630,12 @@ impl WipeTower {
             changes.sort_by_key(|tc| tc.after_entity_index);
             let mut depths = Vec::with_capacity(changes.len());
             for tc in &changes {
-                let absorbed =
-                    self.absorbed_flush_volume(view.ordered_entities(), tc, layer_height);
+                let absorbed = self.wiping_volume_for(
+                    view.ordered_entities(),
+                    tc.after_entity_index,
+                    tc.to_tool,
+                    layer_height,
+                );
                 let effective = self.effective_purge_volume(tc.from_tool, tc.to_tool, absorbed);
                 depths.push(
                     self.ramming_depth_for(tc.from_tool, layer_height)
@@ -1759,15 +1775,49 @@ impl WipeTower {
         }
     }
 
+    /// Whether `role` is a flush-into subject under the active flags.
+    ///
+    /// Canonical `WipingExtrusions::is_overriddable` opens only
+    /// `erInternalInfill` (this tree's `SparseInfill`) under
+    /// `flush_into_infill`, and any object role under `flush_into_objects`;
+    /// `WipingExtrusions::is_support_overriddable` gates the support roles
+    /// behind `flush_into_support`. Bridges are never flush-into targets
+    /// (DEV-186(c)); the tower's own `WipeTower`/`PrimeTower` roles are never
+    /// absorbed.
+    fn counts_for_role(&self, role: &ExtrusionRole) -> bool {
+        if matches!(
+            role,
+            ExtrusionRole::BridgeInfill
+                | ExtrusionRole::InternalBridgeInfill
+                | ExtrusionRole::WipeTower
+                | ExtrusionRole::PrimeTower
+        ) {
+            return false;
+        }
+        if matches!(
+            role,
+            ExtrusionRole::SupportMaterial
+                | ExtrusionRole::SupportInterface
+                | ExtrusionRole::SupportBaseInterface
+        ) {
+            return self.flush_into_support;
+        }
+        if self.flush_into_objects {
+            return true;
+        }
+        self.flush_into_infill && matches!(role, ExtrusionRole::SparseInfill)
+    }
+
     /// Compute how much purge volume (mm³) is absorbed by flush-into targets
     /// (objects, infill, support) following tool change `tc` on this layer:
-    /// the extruded volume of every entity after the tool change's anchor that
-    /// belongs to the incoming tool and holds an eligible role, scanned until
-    /// the first entity of any other tool.
-    fn absorbed_flush_volume(
+    /// the extruded volume of every entity positioned after
+    /// `after_entity_index` that belongs to `to_tool` and holds a role accepted
+    /// by [`Self::counts_for_role`].
+    fn wiping_volume_for(
         &self,
         entities: &[PrintEntity],
-        tc: &slicer_ir::ToolChange,
+        after_entity_index: u32,
+        to_tool: u32,
         layer_height: f32,
     ) -> f32 {
         if !(self.flush_into_infill || self.flush_into_support || self.flush_into_objects)
@@ -1775,34 +1825,13 @@ impl WipeTower {
         {
             return 0.0;
         }
-        let start = (tc.after_entity_index as usize).saturating_add(1);
+        let start = (after_entity_index as usize).saturating_add(1);
         let mut absorbed = 0.0_f32;
         for entity in entities.iter().skip(start) {
-            if entity.tool_index != tc.to_tool {
-                break;
+            if entity.tool_index != to_tool || !self.counts_for_role(&entity.role) {
+                continue;
             }
-            let eligible = if self.flush_into_objects {
-                !matches!(
-                    entity.role,
-                    ExtrusionRole::Skirt | ExtrusionRole::Brim | ExtrusionRole::WipeTower
-                )
-            } else {
-                (self.flush_into_infill
-                    && matches!(
-                        entity.role,
-                        ExtrusionRole::SparseInfill | ExtrusionRole::InternalSolidInfill
-                    ))
-                    || (self.flush_into_support
-                        && matches!(
-                            entity.role,
-                            ExtrusionRole::SupportMaterial
-                                | ExtrusionRole::SupportInterface
-                                | ExtrusionRole::SupportBaseInterface
-                        ))
-            };
-            if eligible {
-                absorbed += entity_extrusion_volume_mm3(entity, layer_height);
-            }
+            absorbed += entity_volume(&entity.path, layer_height);
         }
         absorbed
     }
@@ -2312,6 +2341,24 @@ impl WipeTower {
         (planned - absorbed).max(self.minimal_purge_for(to_tool))
     }
 
+    /// `flush_into_infill` (canonical default false): absorb purge volume into
+    /// the incoming tool's sparse (`erInternalInfill`) infill.
+    pub fn flush_into_infill(&self) -> bool {
+        self.flush_into_infill
+    }
+
+    /// `flush_into_support` (canonical default true): absorb purge volume into
+    /// the incoming tool's support extrusions.
+    pub fn flush_into_support(&self) -> bool {
+        self.flush_into_support
+    }
+
+    /// `flush_into_objects` (canonical default false): absorb purge volume into
+    /// the incoming tool's object extrusions.
+    pub fn flush_into_objects(&self) -> bool {
+        self.flush_into_objects
+    }
+
     /// Scale applied to `flush_volumes_matrix` entries.
     pub fn flush_multiplier(&self) -> f32 {
         self.flush_multiplier
@@ -2746,8 +2793,12 @@ impl FinalizationModule for WipeTower {
                 let mut block_starts = Vec::with_capacity(changes.len());
                 let mut cursor = 0.0_f32;
                 for tc in &changes {
-                    let absorbed =
-                        self.absorbed_flush_volume(view.ordered_entities(), tc, layer_height);
+                    let absorbed = self.wiping_volume_for(
+                        view.ordered_entities(),
+                        tc.after_entity_index,
+                        tc.to_tool,
+                        layer_height,
+                    );
                     let effective_purge =
                         self.effective_purge_volume(tc.from_tool, tc.to_tool, absorbed);
                     block_starts.push((cursor, effective_purge));
@@ -2818,13 +2869,15 @@ impl FinalizationModule for WipeTower {
 #[cfg(feature = "property_testing")]
 mod property_tests;
 
-/// Approximate extruded volume (mm³) of a single [`PrintEntity`] at `layer_height`.
-fn entity_extrusion_volume_mm3(entity: &PrintEntity, layer_height: f32) -> f32 {
-    if layer_height <= 0.0 || entity.path.points.len() < 2 {
+/// Approximate extruded volume (mm³) of a single [`ExtrusionPath3D`] at
+/// `layer_height`: planar length × width × layer height, scaled by the
+/// segment's flow factor (the same formula the emitter's `mm3_per_mm` uses).
+fn entity_volume(path: &ExtrusionPath3D, layer_height: f32) -> f32 {
+    if layer_height <= 0.0 || path.points.len() < 2 {
         return 0.0;
     }
     let mut vol = 0.0_f32;
-    for pair in entity.path.points.windows(2) {
+    for pair in path.points.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
         if b.flow_factor <= 0.0 {
             continue;

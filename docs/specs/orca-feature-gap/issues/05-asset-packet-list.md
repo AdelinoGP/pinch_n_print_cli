@@ -690,7 +690,7 @@ ticket for the key is 143, not 71.
 
 `flush_into_infill`, `flush_into_objects`, `flush_into_support`
 
-**Authored by ticket 72 (2026-09-08): 3 keys in, none shed, packet 294.** Tier B held, owner corrected `tool-ordering` → `wipe-tower` (ordering ignores config and owns sequence only; the purge decision point is wipe-tower's — ticket-27/39/40 precedent); canonical per-object shape NOT held (DEV-186(a) scalar-global, object-config axis is the named future, explicitly not ticket 125); filament-assignment vetoes named non-borrow (DEV-186(b)); bridge roles never count (DEV-186(c)); order untouched (DEV-186(d)).
+**Authored by ticket 72 (2026-09-08): 3 keys in, none shed, packet 294 (`294-flush-into`); implemented 2026-12-29 at packet closure.** Tier B held, owner corrected `tool-ordering` → `wipe-tower` (ordering ignores config and owns sequence only; the purge decision point is wipe-tower's — ticket-27/39/40 precedent); canonical per-object shape NOT held (DEV-255(a) scalar-global, object-config axis is the named future, explicitly not ticket 125); filament-assignment vetoes named non-borrow (DEV-255(b)); bridge roles never count and the role table is narrowed to the packet contract (DEV-255(c)); order untouched and entity `tool_index` not reassigned (DEV-255(d)). Live parity defaults infill `false` / objects `false` / support `true` confirmed against OrcaSlicer 2.5.1.
 
 ### P66 — Quality / Layer height — tool-ordering (3 keys, Tier B; packet 295)
 
