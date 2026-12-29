@@ -882,6 +882,80 @@ group         = "Machine G-code"
 description   = "OrcaSlicer coFloats nullable key retraction_distances_when_ec; published as singular [retraction_distance_when_ec] (active tool) and plural [retraction_distances_when_ec] (comma-separated per-tool list)."
 denied_scopes = ["object", "layer_range", "modifier", "paint_semantic"]
 
+# Packet orca-feature-gaps_05: filament-change travel path key surface.
+# `start_end_points` and `bed_exclude_area` configure the host-side
+# `get_path_of_change_filament` port; the six `travel_point_*` values are
+# host-injected config keys (the `slice_has_paint` pattern) whose values the
+# existing `config.keys()` sweep resolves in `[key]` substitution. All eight
+# carry no default: absence is the canonical degenerate value and
+# `seed_registry_defaults` must not invent one.
+[config.schema.start_end_points]
+type          = "float-list"
+vector_scope  = "none"
+config_block  = false
+display       = "Start End Points"
+group         = "Machine G-code"
+description   = "OrcaSlicer coPoints key start_end_points: two points (cutter-side start, excess-chute end) driving the filament-change travel path; absent falls back to canonical (30,-3),(54,245)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.bed_exclude_area]
+type          = "float-list"
+vector_scope  = "none"
+config_block  = false
+display       = "Excluded bed area"
+group         = "Printer"
+advanced      = true
+description   = "Unprintable bed area polygon in millimetres (interleaved [x0, y0, x1, y1, ...] or Orca point strings); the four-point cutter-area form drives the filament-change travel path."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.travel_point_1_x]
+type          = "float"
+vector_scope  = "none"
+display       = "Travel Point 1 X (host-injected)"
+group         = "Machine G-code"
+description   = "Host-injected X of filament-change travel point 1 (computed by slicer-runtime from start_end_points, bed_exclude_area and object bounds)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.travel_point_1_y]
+type          = "float"
+vector_scope  = "none"
+display       = "Travel Point 1 Y (host-injected)"
+group         = "Machine G-code"
+description   = "Host-injected Y of filament-change travel point 1 (computed by slicer-runtime from start_end_points, bed_exclude_area and object bounds)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.travel_point_2_x]
+type          = "float"
+vector_scope  = "none"
+display       = "Travel Point 2 X (host-injected)"
+group         = "Machine G-code"
+description   = "Host-injected X of filament-change travel point 2 (computed by slicer-runtime from start_end_points, bed_exclude_area and object bounds)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.travel_point_2_y]
+type          = "float"
+vector_scope  = "none"
+display       = "Travel Point 2 Y (host-injected)"
+group         = "Machine G-code"
+description   = "Host-injected Y of filament-change travel point 2 (computed by slicer-runtime from start_end_points, bed_exclude_area and object bounds)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.travel_point_3_x]
+type          = "float"
+vector_scope  = "none"
+display       = "Travel Point 3 X (host-injected)"
+group         = "Machine G-code"
+description   = "Host-injected X of filament-change travel point 3 (computed by slicer-runtime from start_end_points, bed_exclude_area and object bounds)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[config.schema.travel_point_3_y]
+type          = "float"
+vector_scope  = "none"
+display       = "Travel Point 3 Y (host-injected)"
+group         = "Machine G-code"
+description   = "Host-injected Y of filament-change travel point 3 (computed by slicer-runtime from start_end_points, bed_exclude_area and object bounds)."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
 [config.overridable-per-region]
 keys = []
 

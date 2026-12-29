@@ -32,6 +32,7 @@ pub mod run;
 pub mod sequential_print;
 pub mod slice_postprocess_commit;
 pub mod slice_postprocess_prepass;
+pub mod travel_path;
 pub mod visual_debug_render;
 pub mod visual_debug_style;
 

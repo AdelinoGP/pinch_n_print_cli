@@ -1,0 +1,59 @@
+[module]
+id           = "com.core.print-validator"
+version      = "0.1.0"
+display-name = "Print Validator"
+description  = "Pre-slice print validator covering canonical Print::validate bed_exclude_area collision checks"
+author       = "modular-slicer"
+license      = "MIT"
+
+[stage]
+id = "PrePass::MeshAnalysis"
+
+[ir-access]
+reads  = ["MeshIR"]
+writes = []
+
+[claims]
+holds    = []
+requires = []
+
+[compatibility]
+incompatible-with = []
+requires          = []
+min-host-version  = "0.1.0"
+min-ir-schema     = "1.0.0"
+max-ir-schema     = "5.0.0"
+
+[config.schema]
+
+# Canonical `bed_exclude_area` (PrintConfig.cpp: coPoints, comAdvanced,
+# default {Vec2d(0,0)}, no bounds). No default is declared here: the module
+# reads absence as "nothing excluded" and a degenerate polygon excludes
+# nothing, matching canonical `get_bed_excluded_area`.
+[config.schema.bed_exclude_area]
+type          = "float-list"
+vector_scope  = "none"
+# Omitted from CONFIG_BLOCK so a slice with a non-default exclusion polygon
+# that rejects nothing stays byte-identical to the same slice with the key
+# absent (AC-3 / AC-N2); registry omission is the union across declarers.
+config_block  = false
+display       = "Excluded bed area"
+group         = "Printer"
+advanced      = true
+description   = "Unprintable bed area polygon in millimetres (interleaved [x0, y0, x1, y1, ...] or Orca point strings); an object occupying this region aborts the slice."
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+# Mirrors the `wipe-tower` declaration: the validator reports the printer bed
+# polygon as part of its config surface for upcoming print-volume checks; its
+# own exclusion check does not consume it.
+[config.schema.printable_area]
+type     = "float-list"
+required = true
+display  = "Bed Shape"
+group    = "Printer"
+description = "Printer bed polygon as [x0, y0, x1, y1, ...] in mm"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
+[hints]
+estimated-ms-per-layer = 0
+layer-parallel-safe    = true

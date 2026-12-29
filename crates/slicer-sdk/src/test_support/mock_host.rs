@@ -16,8 +16,31 @@
 //! `take_log_messages` capture sink.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use slicer_ir::{BoundingBox3, Point3};
+
+/// Shared, cloneable view of a [`MockHost`]'s call counters.
+///
+/// Returned by [`MockHost::install`] so a test can inspect the counts after
+/// the host value has been moved into the SDK's thread-local slot.
+#[derive(Debug, Clone, Default)]
+pub struct MockHostCounts {
+    call_counts: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+impl MockHostCounts {
+    /// Return how many times `name` was recorded by the installed host.
+    #[must_use]
+    pub fn call_count(&self, name: &str) -> usize {
+        self.call_counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(name)
+            .copied()
+            .unwrap_or(0)
+    }
+}
 
 /// Configurable, thread-installable double for [`slicer_sdk::host::MeshSource`].
 ///
@@ -37,7 +60,7 @@ pub struct MockHost {
     raycast_hit: Option<f32>,
     normal: Option<Point3>,
     bounds: Option<BoundingBox3>,
-    call_counts: HashMap<String, usize>,
+    call_counts: Arc<Mutex<HashMap<String, usize>>>,
 }
 
 impl MockHost {
@@ -108,12 +131,32 @@ impl MockHost {
         self
     }
 
+    /// Returns a handle to the shared call counters; after [`MockHost::install`]
+    /// the host value itself is moved into the SDK, so use this handle (or the
+    /// return value of `install`) to observe post-install counts.
+    #[must_use]
+    pub fn counts(&self) -> MockHostCounts {
+        MockHostCounts {
+            call_counts: Arc::clone(&self.call_counts),
+        }
+    }
+
+    fn bump(&self, name: &str) {
+        *self
+            .call_counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(name.to_owned())
+            .or_insert(0) += 1;
+    }
+
     /// Install this `MockHost` as the per-thread [`slicer_sdk::host::MeshSource`].
     ///
     /// After install, calls to `slicer_sdk::host::raycast_z_down`,
     /// `surface_normal_at`, and `object_bounds` on this thread route
     /// through this adapter. Call [`MockHost::uninstall`] in test
-    /// teardown.
+    /// teardown. Returns a [`MockHostCounts`] handle for post-install call
+    /// observations.
     ///
     /// # Examples
     ///
@@ -123,8 +166,10 @@ impl MockHost {
     /// MockHost::new().with_raycast_hit(Some(1.0)).install();
     /// MockHost::uninstall();
     /// ```
-    pub fn install(self) {
+    pub fn install(self) -> MockHostCounts {
+        let counts = self.counts();
         crate::host::test_support::install_mesh_source(self);
+        counts
     }
 
     /// Uninstall any per-thread [`slicer_sdk::host::MeshSource`] previously
@@ -156,7 +201,12 @@ impl MockHost {
     /// host.record_call("clip_polygons");
     /// ```
     pub fn record_call(&mut self, name: impl Into<String>) {
-        *self.call_counts.entry(name.into()).or_insert(0) += 1;
+        *self
+            .call_counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(name.into())
+            .or_insert(0) += 1;
     }
 
     /// Return how many times a named host call was recorded.
@@ -172,7 +222,12 @@ impl MockHost {
     /// ```
     #[must_use]
     pub fn call_count(&self, name: &str) -> usize {
-        self.call_counts.get(name).copied().unwrap_or(0)
+        self.call_counts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(name)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Assert that a named host call was recorded exactly `expected` times.
@@ -241,14 +296,17 @@ impl MockHost {
 
 impl crate::host::MeshSource for MockHost {
     fn raycast_z_down(&self, _object_id: &str, _x: f32, _y: f32, _start_z: f32) -> Option<f32> {
+        self.bump("raycast_z_down");
         self.raycast_hit
     }
 
     fn surface_normal_at(&self, _object_id: &str, _x: f32, _y: f32, _z: f32) -> Option<Point3> {
+        self.bump("surface_normal_at");
         self.normal
     }
 
     fn object_bounds(&self, _object_id: &str) -> Option<BoundingBox3> {
+        self.bump("object_bounds");
         self.bounds
     }
 }

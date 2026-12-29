@@ -631,11 +631,11 @@ fn core_modules_directory_is_discoverable_and_all_load() {
     // + Packet 74 (z-anti-aliasing) + Packet 43 (conical-overhang)
     // + Packet 53 (traditional-support-body-grid) + Packet 49 (slice-compensation)
     // + Packet 36 (pressure-equalizer) + Packet 50 (polyhole) + Packet 63 (infill-gap-fill)
-    // + Packet 52 (interlocking-beams) = 48.
+    // + Packet 52 (interlocking-beams) + Packet 05 (print-validator) = 49.
     assert_eq!(
         report.modules.len(),
-        48,
-        "the core-module tree must report exactly 48 core modules"
+        49,
+        "the core-module tree must report exactly 49 core modules"
     );
 
     // Verify no errors in diagnostics (warnings are ok)

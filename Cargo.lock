@@ -3462,6 +3462,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "print-validator"
+version = "0.1.0"
+dependencies = [
+ "slicer-ir",
+ "slicer-schema",
+ "slicer-sdk",
+ "toml 0.8.23",
+ "wit-bindgen 0.60.0",
+]
+
+[[package]]
 name = "private-gemm-x86"
 version = "0.1.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4391,6 +4402,7 @@ dependencies = [
  "path-optimization-default",
  "polyhole",
  "pressure-equalizer",
+ "print-validator",
  "raft-default",
  "rectilinear-infill",
  "seam-placer",

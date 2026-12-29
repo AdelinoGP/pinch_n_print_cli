@@ -53,6 +53,8 @@ use path_optimization_default::PathOptimizationDefault;
 use polyhole::PolyholeModule;
 #[cfg(feature = "pressure-equalizer")]
 use pressure_equalizer::PressureEqualizer;
+#[cfg(feature = "print-validator")]
+use print_validator::PrintValidator;
 #[cfg(feature = "rectilinear-infill")]
 use rectilinear_infill::RectilinearInfill;
 #[cfg(feature = "seam-placer")]
@@ -328,6 +330,11 @@ manifest_const!(
     POLYHOLE_MANIFEST,
     "polyhole",
     "../../../modules/core-modules/polyhole/polyhole.toml"
+);
+manifest_const!(
+    PRINT_VALIDATOR_MANIFEST,
+    "print-validator",
+    "../../../modules/core-modules/print-validator/print-validator.toml"
 );
 manifest_const!(
     RAFT_DEFAULT_MANIFEST,
@@ -722,6 +729,13 @@ integrated_registry!(
         "com.core.interlocking-beams",
         "integrated://interlocking-beams"
     ),
+    (
+        "print-validator",
+        PRINT_VALIDATOR_MANIFEST,
+        PrintValidator,
+        "com.core.print-validator",
+        "integrated://print-validator"
+    ),
 );
 
 /// Return the generated prepared pair for every integrated module that declares
@@ -850,7 +864,8 @@ mod classic_perimeters_tests {
     not(feature = "conical-overhang"),
     not(feature = "slice-compensation"),
     not(feature = "polyhole"),
-    not(feature = "interlocking-beams")
+    not(feature = "interlocking-beams"),
+    not(feature = "print-validator")
 ))]
 #[test]
 fn integrated_registrations_are_empty_by_default() {
@@ -906,7 +921,8 @@ fn integrated_registrations_are_empty_by_default() {
     not(feature = "conical-overhang"),
     not(feature = "slice-compensation"),
     not(feature = "polyhole"),
-    not(feature = "interlocking-beams")
+    not(feature = "interlocking-beams"),
+    not(feature = "print-validator")
 ))]
 mod hybrid_pilot_tests {
     use super::{integrated_registrations, native_entries};
@@ -1013,7 +1029,8 @@ mod hybrid_pilot_tests {
     feature = "conical-overhang",
     feature = "slice-compensation",
     feature = "polyhole",
-    feature = "interlocking-beams"
+    feature = "interlocking-beams",
+    feature = "print-validator"
 ))]
 mod full_coverage_tests {
     use super::{integrated_registrations, native_entries};
@@ -1178,8 +1195,8 @@ mod full_coverage_tests {
         // Base 24 + Packet 12 (2) + Packet 61 (3) + Packet 62 (1) + Packet 16 (1)
         // + Packet 13 (3) + Packet 14 (6) + Packet 74 (1) + Packet 43 (1)
         // + Packet 53 (1) + Packet 49 (1) + Packet 36 (1) + Packet 50 (1)
-        // + Packet 63 (1) + Packet 52 (1) = 48.
-        assert_eq!(dependency_features.len(), 48);
+        // + Packet 63 (1) + Packet 52 (1) + Packet 05 (1) = 49.
+        assert_eq!(dependency_features.len(), 49);
         assert_eq!(native_entries().len(), dependency_features.len());
         assert_eq!(integrated_registrations().len(), dependency_features.len());
     }
