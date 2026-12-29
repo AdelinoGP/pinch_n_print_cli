@@ -627,19 +627,49 @@ fn wedge_per_region_config_delivery_structural_canary() {
     );
 
     // ── Padding rows can never shadow a registered key ───────────────────────
-    // A padding row for a key a loaded module, host channel or typed field
-    // declares would only fire when the real effective value is absent, i.e.
-    // exactly when the hardcoded twin is a fabricated disclosure. The table is
-    // therefore disjoint from the assembled registry.
+    // A padding row for a registry key fires only if the resolved map did not
+    // already emit that key. Packet orca-feature-gaps_09 moved `fuzzy_skin`
+    // and `fuzzy_skin_mode` from padding into the `fuzzy-skin` manifest while
+    // deliberately keeping the pre-existing ORCA_CONFIG_PADDING rows (AC-N2):
+    // the emitted-key dedup in `serialize_config_block` must suppress the
+    // padding twin, so the production block carries exactly one resolved line
+    // for each. Any other padding/registry overlap remains forbidden.
     let shadowing: Vec<&str> = slicer_gcode::config_block_padding_rows()
         .iter()
         .map(|(key, _)| *key)
         .filter(|key| registry.entry(key).is_some())
         .collect();
+    for key in &shadowing {
+        assert!(
+            matches!(*key, "fuzzy_skin" | "fuzzy_skin_mode"),
+            "ORCA_CONFIG_PADDING rows must not name a registry key other than \
+             the AC-N2 dedup-suppressed fuzzy_skin/fuzzy_skin_mode rows; \
+             shadowing rows: {shadowing:?}"
+        );
+        let entry = registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("shadowing padding key {key} must be registry-declared"));
+        assert!(
+            entry.default.is_some(),
+            "shadowing registry key {key} must carry a default so the resolved \
+             value is always emitted and the padding twin is suppressed"
+        );
+        let prefix = format!("; {key} = ");
+        let lines: Vec<&str> = gcode[config_start..config_end]
+            .lines()
+            .filter(|line| line.starts_with(&prefix))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "registry-declared padding key {key} must be emitted exactly once \
+             (padding row dedup-suppressed); got {lines:?}"
+        );
+    }
     assert!(
-        shadowing.is_empty(),
-        "ORCA_CONFIG_PADDING rows must not name a registry key (the registry \
-         already emits its real effective value); shadowing rows: {shadowing:?}"
+        shadowing.contains(&"fuzzy_skin") && shadowing.contains(&"fuzzy_skin_mode"),
+        "fixture must exercise the two AC-N2 dedup-suppressed padding twins; \
+         got {shadowing:?}"
     );
 
     // ── Exactly one resolved `print_sequence` line ──────────────────────────
@@ -717,7 +747,13 @@ fn wedge_per_region_config_delivery_structural_canary() {
         } else if line.starts_with("G0") || line.starts_with("G92") {
             prev_extruding = false;
         } else if line.starts_with("G1 ") {
-            let extruding = line.contains('E');
+            // A wall-loop extruding move carries XY travel; pure-E retract /
+            // unretract commands emitted between entities must not split or
+            // fabricate a wall run.
+            let has_xy = line
+                .split_whitespace()
+                .any(|tok| tok.starts_with('X') || tok.starts_with('Y'));
+            let extruding = has_xy && line.contains('E');
             if extruding && !prev_extruding {
                 match role {
                     Some("Outer wall") => outer += 1,
@@ -791,9 +827,26 @@ fn gcode_output_modes_padding_and_retired_keys_contract() {
         .map(|(key, _)| *key)
         .filter(|key| registry.entry(key).is_some())
         .collect();
+    for key in &shadowing {
+        assert!(
+            matches!(*key, "fuzzy_skin" | "fuzzy_skin_mode"),
+            "ORCA_CONFIG_PADDING rows must not name a registry key other than \
+             the AC-N2 dedup-suppressed fuzzy_skin/fuzzy_skin_mode rows; \
+             shadowing rows: {shadowing:?}"
+        );
+        let entry = registry
+            .entry(key)
+            .unwrap_or_else(|| panic!("shadowing padding key {key} must be registry-declared"));
+        assert!(
+            entry.default.is_some(),
+            "shadowing registry key {key} must carry a default so the resolved \
+             value is always emitted and the padding twin is suppressed"
+        );
+    }
     assert!(
-        shadowing.is_empty(),
-        "ORCA_CONFIG_PADDING rows must not name a registry key; shadowing rows: {shadowing:?}"
+        shadowing.contains(&"fuzzy_skin") && shadowing.contains(&"fuzzy_skin_mode"),
+        "fixture must exercise the two AC-N2 dedup-suppressed padding twins; \
+         got {shadowing:?}"
     );
 }
 

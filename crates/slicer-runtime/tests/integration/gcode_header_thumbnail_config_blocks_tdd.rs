@@ -640,7 +640,7 @@ fn config_block_covers_effective_config() {
 fn config_block_meets_orca_minimum_key_gate() {
     // Measure the production registry-driven CONFIG_BLOCK: the legacy typed
     // projection no longer carries the padding floor after the padding twins
-    // migrated to live registry keys (packets 14/30/31/63/64), while the
+    // migrated to live registry keys (packets 06/09/14/30/31/63/64), while the
     // registry projection is the block OrcaSlicer's viewer actually loads.
     let gcode = slice_config_block(HashMap::new());
     let config_region = region_between(&gcode, "; CONFIG_BLOCK_START", "; CONFIG_BLOCK_END");
@@ -1385,5 +1385,60 @@ fn multi_tool_config_block_omits_unresolved_vector_scope_keys() {
         "the block must not carry a padded filament_density line; block head:
 {}",
         &block[..block.len().min(600)]
+    );
+}
+
+/// AC-7 (packet orca-feature-gaps_09): an explicit `fuzzy_skin = "external"`
+/// reaches the CONFIG_BLOCK exactly once — the pre-existing
+/// ORCA_CONFIG_PADDING twin (`fuzzy_skin = disabled_fuzzy`) is dedup-suppressed
+/// by the emitted-key path in `serialize_config_block`. The manifest-declared
+/// `fuzzy_skin_mode` default likewise suppresses its own legacy padding row,
+/// and the retired `apply_to_all` key never appears in the block.
+#[test]
+fn gcode_header_thumbnail_config_blocks_explicit_fuzzy_skin_once() {
+    let gcode = slice_config_block(HashMap::from([(
+        "fuzzy_skin".to_string(),
+        ConfigValue::String("external".to_string()),
+    )]));
+    let block = region_between(&gcode, "; CONFIG_BLOCK_START", "; CONFIG_BLOCK_END");
+
+    let external_lines: Vec<&str> = block
+        .lines()
+        .filter(|line| *line == "; fuzzy_skin = external")
+        .collect();
+    assert_eq!(
+        external_lines.len(),
+        1,
+        "the explicit fuzzy_skin value must appear exactly once in \
+         CONFIG_BLOCK; got {external_lines:?} in:\n{block}"
+    );
+    assert_eq!(
+        config_block_value(&gcode, "fuzzy_skin").as_deref(),
+        Some("external"),
+        "the single emitted fuzzy_skin line must carry the explicit value"
+    );
+    assert!(
+        !block
+            .lines()
+            .any(|line| line == "; fuzzy_skin = disabled_fuzzy"),
+        "the legacy fuzzy_skin padding twin must be dedup-suppressed, not emitted"
+    );
+
+    let mode_lines: Vec<&str> = block
+        .lines()
+        .filter(|line| line.starts_with("; fuzzy_skin_mode = "))
+        .collect();
+    assert_eq!(
+        mode_lines,
+        ["; fuzzy_skin_mode = displacement"],
+        "the manifest-declared fuzzy_skin_mode default must be emitted exactly \
+         once (legacy padding twin dedup-suppressed); block:\n{block}"
+    );
+
+    assert!(
+        !block
+            .lines()
+            .any(|line| line.starts_with("; apply_to_all = ")),
+        "the retired apply_to_all key must never reach CONFIG_BLOCK"
     );
 }

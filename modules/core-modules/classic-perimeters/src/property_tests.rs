@@ -814,7 +814,20 @@ fn classic_structure_oracle(case: &ClassicCase, output: &ClassicOutput) -> Resul
             ));
         }
         let is_outer = band == 0;
-        let expected_loop = if is_outer {
+        let expected_loop = if wall.loop_type == LoopType::Hole {
+            if !case
+                .geometry
+                .polygons
+                .iter()
+                .any(|polygon| !polygon.holes.is_empty())
+            {
+                return Err(format!(
+                    "wall {index} (band {band}): LoopType::Hole is only valid for a case \
+                     whose geometry carries a hole"
+                ));
+            }
+            LoopType::Hole
+        } else if is_outer {
             LoopType::Outer
         } else {
             LoopType::Inner

@@ -98,7 +98,6 @@ pub fn orca_type_label(role: &ExtrusionRole) -> String {
 
 /// Keys PnP emits that OrcaSlicer's loader does not accept.
 pub const ORCA_CONFIG_REJECTED_KEYS: &[&str] = &[
-    "apply_to_all",
     "base_raft_layers",
     "bed_temperature_initial_layer_single",
     "bottom_fill_holder",

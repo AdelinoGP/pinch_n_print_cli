@@ -1194,7 +1194,7 @@ pub fn print_entity_base(role: ExtrusionRole) -> PrintEntity {
 #[must_use]
 pub fn wall_loop_base(loop_type: LoopType, boundary_type: WallBoundaryType) -> WallLoop {
     let role = match loop_type {
-        LoopType::Outer => ExtrusionRole::OuterWall,
+        LoopType::Outer | LoopType::Hole => ExtrusionRole::OuterWall,
         LoopType::ThinWall => ExtrusionRole::ThinWall,
         _ => ExtrusionRole::InnerWall,
     };

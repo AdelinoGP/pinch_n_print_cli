@@ -1410,7 +1410,7 @@ holes are clockwise, and `Point2` uses native 100 nm integer units.
 ## IR 7 — PerimeterIR
 
 **Stage:** Output of `Layer::Perimeters`, mutated by `Layer::PerimetersPostProcess`
-**Current schema_version: 1.1.0** (Bumped additively from 1.0.0 to 1.1.0 by packet 193 for the optional `Point3WithWidth.overhang_distance_mm` field.)
+**Current schema_version: 1.2.0** (Bumped additively from 1.1.0 to 1.2.0 by packet `orca-feature-gaps_09_fuzzy-skin-gate-and-mode-keys` for the additive `LoopType::Hole` variant carrying canonical contour-vs-hole identity on `WallLoop`; previously bumped additively from 1.0.0 to 1.1.0 by packet 193 for the optional `Point3WithWidth.overhang_distance_mm` field.)
 
 `PerimeterIR`, `PerimeterRegion`, `WallLoop`, `WallFeatureFlags`,
 `WallBoundaryType`, `MaterialBoundarySegment`, `LoopType`, and `WidthProfile`
@@ -1418,6 +1418,10 @@ are defined in `crates/slicer-ir/src/slice_ir.rs`. A perimeter region contains
 walls, remaining infill areas, seam candidates, and an origin-scoped optional
 resolved seam. Wall feature flags are parallel to path points; material-boundary
 segments record half-open contour ranges and the tools on each side.
+`LoopType::Hole` marks a closed wall boundary enclosing open space; both
+perimeter generators populate it (classic from the ring's hole role, Arachne
+from closed counter-clockwise input winding), and `fuzzy-skin` reads it as
+`is_contour == false` for canonical `should_fuzzify`.
 
 #### Variable-width geometry (Packet 103 — additive, schema 4.3.0)
 

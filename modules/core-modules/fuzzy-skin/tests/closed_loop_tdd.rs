@@ -62,17 +62,16 @@ fn region_with(wall: WallLoop) -> PerimeterRegionView {
     tmp
 }
 
-fn config_apply_to_all(
-    fuzzy_skin_thickness_mm: f32,
-    fuzzy_skin_point_distance_mm: f32,
-) -> ConfigView {
+fn config_allwalls(fuzzy_skin_thickness_mm: f32, fuzzy_skin_point_distance_mm: f32) -> ConfigView {
     ConfigViewBuilder::new()
         .float("fuzzy_skin_thickness", fuzzy_skin_thickness_mm as f64)
         .float(
             "fuzzy_skin_point_distance",
             fuzzy_skin_point_distance_mm as f64,
         )
-        .bool("apply_to_all", true)
+        .string("fuzzy_skin", "allwalls")
+        .bool("fuzzy_skin_first_layer", true)
+        .string("fuzzy_skin_mode", "displacement")
         .build()
 }
 
@@ -90,7 +89,7 @@ fn perpendicular_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 #[test]
 fn fuzzy_skin_perturbs_closing_edge_of_closed_loop() {
     // Input is a closed 10mm square with N+1 points (5 entries, last == first).
-    // With apply_to_all = true and non-trivial thickness, every segment —
+    // With fuzzy_skin = allwalls, first_layer on, and non-trivial thickness, every segment —
     // including the closing edge from (0,10) → (0,0) — must produce
     // perturbation points off the straight-line path.
     let wall = closed_square_outer_wall(true);
@@ -99,11 +98,11 @@ fn fuzzy_skin_perturbs_closing_edge_of_closed_loop() {
         "fixture must be closed (5 points, last == first); got {} points",
         wall.path.points.len()
     );
-    let module = FuzzySkinModule::from_config(&config_apply_to_all(0.5, 0.8)).unwrap();
+    let module = FuzzySkinModule::from_config(&config_allwalls(0.5, 0.8)).unwrap();
     let region = region_with(wall);
     let mut output = PerimeterOutputBuilder::new();
     module
-        .run_wall_postprocess(0, &[region], &mut output, &config_apply_to_all(0.5, 0.8))
+        .run_wall_postprocess(0, &[region], &mut output, &config_allwalls(0.5, 0.8))
         .unwrap();
 
     let walls = output.wall_loops();
@@ -153,11 +152,11 @@ fn fuzzy_skin_output_preserves_closing_repeat_invariant() {
     // point must equal the first (so downstream emitter / future post-processors
     // see the same convention).
     let wall = closed_square_outer_wall(true);
-    let module = FuzzySkinModule::from_config(&config_apply_to_all(0.3, 0.8)).unwrap();
+    let module = FuzzySkinModule::from_config(&config_allwalls(0.3, 0.8)).unwrap();
     let region = region_with(wall);
     let mut output = PerimeterOutputBuilder::new();
     module
-        .run_wall_postprocess(0, &[region], &mut output, &config_apply_to_all(0.3, 0.8))
+        .run_wall_postprocess(0, &[region], &mut output, &config_allwalls(0.3, 0.8))
         .unwrap();
 
     let pts = &output.wall_loops()[0].path.points;

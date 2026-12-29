@@ -4247,6 +4247,7 @@ fn layer_glue_helpers() -> TokenStream2 {
                 WitWallLoopType::ThinWall => ::slicer_ir::LoopType::ThinWall,
                 WitWallLoopType::NonplanarShell => ::slicer_ir::LoopType::NonPlanarShell,
                 WitWallLoopType::GapFill => ::slicer_ir::LoopType::GapFill,
+                WitWallLoopType::Hole => ::slicer_ir::LoopType::Hole,
             }
         }
         fn __slicer_wit_paintvalue_to_ir(v: &WitPaintValue) -> ::slicer_ir::PaintValue {
@@ -4432,6 +4433,7 @@ fn layer_stage_helpers(stage: &str) -> TokenStream2 {
                 ::slicer_ir::LoopType::ThinWall => WitWallLoopType::ThinWall,
                 ::slicer_ir::LoopType::NonPlanarShell => WitWallLoopType::NonplanarShell,
                 ::slicer_ir::LoopType::GapFill => WitWallLoopType::GapFill,
+                ::slicer_ir::LoopType::Hole => WitWallLoopType::Hole,
                 _ => WitWallLoopType::Outer,
             }
         }

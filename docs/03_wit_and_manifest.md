@@ -246,7 +246,10 @@ sub-IR version (`InfillIR`, `SupportIR`, `SupportPlanIR`,
 owner bumping its own schema therefore requires no manifest-bound edits while
 the global `SliceIR` is unchanged, and no per-subIR compatibility enforcement
 exists or is implied by those bumps — the only IR gate at load is the
-single global range check.
+single global range check. For example packet `orca-feature-gaps_09` bumps
+`CURRENT_PERIMETER_IR_SCHEMA_VERSION` to 1.2.0 for the additive
+`LoopType::Hole` variant without moving the global `SliceIR` version or any
+manifest `min-ir-schema` / `max-ir-schema` range.
 
 ### Why `wit-world` is now legacy
 
@@ -660,8 +663,10 @@ the contract — the read-view resources (`slice-region-view`,
 resources (`infill-output-builder`, `perimeter-output-builder`,
 `slice-postprocess-builder`, `gcode-output-builder`, `support-output-builder`,
 `layer-collection-builder`), the paint types (`paint-semantic`, `paint-value`,
-`segment-annotations-*`), the wall types (`wall-loop-view`, `wall-feature-flag`,
-`wall-boundary-type`, `material-boundary-segment`), and the Arachne types
+`segment-annotations-*`), the wall types (`wall-loop-view`, `wall-loop-type`
+— the WIT mirror of `LoopType`, including the additive `Hole` variant —,
+`wall-feature-flag`, `wall-boundary-type`, `material-boundary-segment`), and
+the Arachne types
 (`extrusion-junction`, `extrusion-line`). It changes often; read the on-disk
 file for the current method and field sets rather than relying on a snapshot
 here.
@@ -1329,8 +1334,9 @@ Declaring `[[region_split]]` registers paint semantics in the cross-manifest
 aggregate; `paint_only = true` is a separate opt-in that makes the declaration
 also gate per-layer invocation. A module may declare semantics and still run
 on every layer (the core `classic-perimeters`, `arachne-perimeters`, and
-`fuzzy-skin` modules do exactly that — fuzzy-skin's `apply_to_all` mode
-requires invocation on unpainted layers). See ADR-0071.
+`fuzzy-skin` modules do exactly that — fuzzy-skin's canonical `should_fuzzify`
+loop-selection gate (`fuzzy_skin`, e.g. `external` / `allwalls`) requires
+invocation on unpainted layers). See ADR-0071.
 
 `[module].toggleable` and `[module].enabled-by-default` are optional lifecycle
 metadata consumed by `LoadedModule` in

@@ -82,7 +82,18 @@ fn integrated_parity_fuzzy_skin() {
             "fuzzy_skin_point_distance".into(),
             slicer_ir::ConfigValue::Float(0.5),
         ),
-        ("apply_to_all".into(), slicer_ir::ConfigValue::Bool(true)),
+        (
+            "fuzzy_skin".into(),
+            slicer_ir::ConfigValue::String("allwalls".into()),
+        ),
+        (
+            "fuzzy_skin_first_layer".into(),
+            slicer_ir::ConfigValue::Bool(true),
+        ),
+        (
+            "fuzzy_skin_mode".into(),
+            slicer_ir::ConfigValue::String("displacement".into()),
+        ),
     ])));
     let mut bb = Blackboard::new(Arc::new(MeshIR::default()), 1);
     let mut region_map = slicer_ir::RegionMapIR::default();
@@ -230,7 +241,18 @@ fn native_fuzzy_skin_without_committed_perimeter_does_not_fatal() {
             "fuzzy_skin_point_distance".into(),
             slicer_ir::ConfigValue::Float(0.5),
         ),
-        ("apply_to_all".into(), slicer_ir::ConfigValue::Bool(true)),
+        (
+            "fuzzy_skin".into(),
+            slicer_ir::ConfigValue::String("allwalls".into()),
+        ),
+        (
+            "fuzzy_skin_first_layer".into(),
+            slicer_ir::ConfigValue::Bool(true),
+        ),
+        (
+            "fuzzy_skin_mode".into(),
+            slicer_ir::ConfigValue::String("displacement".into()),
+        ),
     ])));
     let native_module = CompiledModuleBuilder::new("com.core.fuzzy-skin")
         .config_view(config)

@@ -506,6 +506,15 @@ fn reorient_steep_wall_groups(
     reorient_steep_walls(&mut wall_refs, &metas, lower, params);
 }
 
+/// Whether a wall is an outermost ring (depth 0) of either boundary kind.
+/// Before `LoopType::Hole` split contour/hole identity out, a hole's outermost
+/// ring was `LoopType::Outer`; this keeps the orientation-normalization
+/// heuristic's behaviour unchanged while using `perimeter_index` for depth.
+fn is_outermost_ring(wall: &WallLoop) -> bool {
+    wall.loop_type == LoopType::Outer
+        || (wall.loop_type == LoopType::Hole && wall.perimeter_index == 0)
+}
+
 fn commit_wall_sequence(walls: &mut Vec<WallLoop>, sequence: WallSequence) {
     if walls.len() <= 1 {
         return;
@@ -516,12 +525,8 @@ fn commit_wall_sequence(walls: &mut Vec<WallLoop>, sequence: WallSequence) {
     // orientation from wall identity, never from perimeter_index. This keeps
     // each region's committed batch intact, so a later region can never be
     // pulled ahead merely because its outer index is smaller.
-    let outer_at_front = walls
-        .first()
-        .is_some_and(|wall| wall.loop_type == LoopType::Outer);
-    let outer_at_back = walls
-        .last()
-        .is_some_and(|wall| wall.loop_type == LoopType::Outer);
+    let outer_at_front = walls.first().is_some_and(is_outermost_ring);
+    let outer_at_back = walls.last().is_some_and(is_outermost_ring);
     match sequence {
         WallSequence::InnerOuter if outer_at_back && !outer_at_front => walls.reverse(),
         WallSequence::OuterInner if outer_at_front && !outer_at_back => walls.reverse(),
@@ -1076,7 +1081,7 @@ impl ArachnePerimeters {
         // roster's explicit empty line is a defensive input.
         let region_line_count = lines.iter().filter(|l| !l.junctions.is_empty()).count();
         for line in lines {
-            let (role, loop_type) = classify_line(line, params.print_thin_walls);
+            let (role, classified_loop_type) = classify_line(line, params.print_thin_walls);
             let mut path = extrusion_line_to_extrusion_path3d(line, role);
             if path.points.is_empty() {
                 continue;
@@ -1086,6 +1091,19 @@ impl ArachnePerimeters {
             // winding normalization below; nothing between here and there
             // moves a point's XY.
             let input_signed_area = signed_area_of_points(&path.points);
+            // Canonical `ExtrusionLine::is_contour` is closed AND clockwise:
+            // Arachne emits contour junctions clockwise and hole junctions
+            // counter-clockwise. Carry that contour/hole fact in `loop_type`
+            // (`LoopType::Hole`) for `fuzzy-skin`'s canonical `should_fuzzify`
+            // gate; open lines pass through unchanged (canonical treats them
+            // as contour-like) and retain the inset-derived classification.
+            let input_clockwise = input_signed_area < 0.0;
+            let is_thin_wall_line = classified_loop_type == LoopType::ThinWall;
+            let loop_type = if line.is_closed && !input_clockwise {
+                LoopType::Hole
+            } else {
+                classified_loop_type
+            };
             for pt in &mut path.points {
                 pt.z = z;
                 // Beading junction widths are Flow SPACING values, not extrusion
@@ -1142,17 +1160,24 @@ impl ArachnePerimeters {
             // ThinWall wall only — never on Outer/Inner walls, even if
             // geometrically narrow (mirrors classic-perimeters' own
             // is_thin_wall flag shape).
-            if loop_type == LoopType::ThinWall {
+            if is_thin_wall_line {
                 for flag in &mut feature_flags {
                     flag.is_thin_wall = true;
                 }
             }
 
             // AC-4 (packet 148): is_bridge is set per-vertex, ONLY on
-            // Outer/Inner walls (never ThinWall/GapFill/NonPlanarShell),
+            // Outer/Inner-role walls (never ThinWall/GapFill/NonPlanarShell),
             // for every vertex whose path point lies inside one of the
-            // region's bridge areas.
-            if !bridge_areas.is_empty() && matches!(loop_type, LoopType::Outer | LoopType::Inner) {
+            // region's bridge areas. Hole rings keep their depth-derived
+            // OuterWall/InnerWall role, so they remain bridge-eligible exactly
+            // as before the contour/hole `loop_type` split.
+            if !bridge_areas.is_empty()
+                && matches!(
+                    path.role,
+                    ExtrusionRole::OuterWall | ExtrusionRole::InnerWall
+                )
+            {
                 for i in 0..path.points.len() {
                     let units_pt = ring_pts_units[i];
                     if context.is_bridge(&units_pt) {
