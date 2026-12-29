@@ -58,6 +58,12 @@ fn resolved_num(c: &ResolvedConfig, key: &str) -> Option<f64> {
         // notes carry the percent semantics.
         "support_threshold_overlap" => c.support_threshold_overlap.value,
         "support_line_width" => c.support_line_width.value,
+        // Packet orca-feature-gaps_29 (P49): Option<f32> printer timing/cost
+        // keys; the mirror rows pin their effective canonical default 0.0.
+        "machine_load_filament_time" => f64::from(c.machine_load_filament_time.unwrap_or(0.0)),
+        "machine_unload_filament_time" => f64::from(c.machine_unload_filament_time.unwrap_or(0.0)),
+        "machine_tool_change_time" => f64::from(c.machine_tool_change_time.unwrap_or(0.0)),
+        "time_cost" => f64::from(c.time_cost.unwrap_or(0.0)),
         _ => return None,
     })
 }

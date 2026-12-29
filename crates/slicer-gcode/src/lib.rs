@@ -28,9 +28,11 @@ pub use emit::{
     partition_instance_rows, reconcile_finalization_travel, take_last_emit_estimate,
     CachedEmitEstimate, DefaultGCodeEmitter, GCodeEmitter,
 };
-pub use error::GCodeEmitError;
+pub use error::{GCodeEmitError, PRINTER_TIMING_NEGATIVE};
 pub use estimator::{estimate_print, EstimatorLimits, PrintEstimate};
-pub use m73::{filament_stats_comment_block, inject_m73};
+pub use m73::{
+    filament_stats_comment_block, filament_stats_comment_block_with_time_cost, inject_m73,
+};
 pub use roles::CustomRoleDefinition;
 pub use scarf::effective_wipe_speed_mm_s;
 pub use serialize::{

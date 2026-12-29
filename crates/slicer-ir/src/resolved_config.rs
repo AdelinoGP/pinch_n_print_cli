@@ -8002,6 +8002,28 @@ declare_resolved_config! {
     /// Maximum extruder (E-axis) jerk in mm/s (optional).
     cli_opt @printer "machine_max_jerk_e" machine_max_jerk_e: Option<MachineLimitPair> = None => extract_machine_limit_pair;
 
+    // Printer timing and cost (P49; host-emitter statistics only — absent keys
+    // stay `None` and are omitted from the config map, keeping CONFIG_BLOCK
+    // byte-stable at defaults). Canonical declares all four scalar `coFloat`
+    // with default `0.0` (`PrintConfigDef::init_fff_params`, `PrintConfig.cpp`).
+    /// Filament load time per tool change in seconds (`machine_load_filament_time`,
+    /// canonical `coFloat` default `0.0`; optional). Charged on every
+    /// `ToolChange` as part of the plain-sum `load + unload + tool_change`
+    /// estimate addition (DEV-260(a)).
+    cli_opt @printer "machine_load_filament_time" machine_load_filament_time: Option<f32> = None => extract_float_or_first;
+    /// Filament unload time per tool change in seconds (`machine_unload_filament_time`,
+    /// canonical `coFloat` default `0.0`; optional). Charged on every
+    /// `ToolChange` as part of the plain-sum estimate addition (DEV-260(a)).
+    cli_opt @printer "machine_unload_filament_time" machine_unload_filament_time: Option<f32> = None => extract_float_or_first;
+    /// Tool change time per tool change in seconds (`machine_tool_change_time`,
+    /// canonical `coFloat` default `0.0`; optional). Charged on every
+    /// `ToolChange` as part of the plain-sum estimate addition (DEV-260(a)).
+    cli_opt @printer "machine_tool_change_time" machine_tool_change_time: Option<f32> = None => extract_float_or_first;
+    /// Printer cost per hour (`time_cost`, canonical `coFloat` default `0.0`
+    /// money/h; optional). Prices the estimated print hour in the footer stats
+    /// block (`; printer cost = time_cost * total_time_s / 3600.0`, DEV-260(b)).
+    cli_opt @printer "time_cost" time_cost: Option<f32> = None => extract_float_or_first;
+
     /// Filament density in g/cm³, or `None` when unconfigured.
     ///
     /// Canonical `Extruder::filament_density` (`Extruder.cpp`) reads
@@ -8065,7 +8087,13 @@ pub fn host_key_denied_scopes(key: &str) -> &'static [&'static str] {
         | "machine_max_speed_e"
         | "machine_max_speed_x"
         | "machine_max_speed_y"
-        | "machine_max_speed_z" => WHOLE_PRINT_ONLY_SCOPES,
+        | "machine_max_speed_z"
+        // Packet orca-feature-gaps_29 (P49): scalar-global printer timing and
+        // cost keys.
+        | "machine_load_filament_time"
+        | "machine_unload_filament_time"
+        | "machine_tool_change_time"
+        | "time_cost" => WHOLE_PRINT_ONLY_SCOPES,
         // Per-filament / per-tool keys: a tool statement is meaningful, so the
         // tool scope stays statable.
         "filament_density" | "filament_diameter" | "retract_length" => TOOL_CAPABLE_SCOPES,
@@ -9128,6 +9156,11 @@ mod scope_eligibility_tests {
         "machine_max_speed_x",
         "machine_max_speed_y",
         "machine_max_speed_z",
+        // Packet orca-feature-gaps_29: printer timing and cost keys.
+        "machine_load_filament_time",
+        "machine_unload_filament_time",
+        "machine_tool_change_time",
+        "time_cost",
         // Packet 27: machine envelope, input shaping, and power-loss recovery.
         "emit_machine_limits_to_gcode",
         "enable_power_loss_recovery",

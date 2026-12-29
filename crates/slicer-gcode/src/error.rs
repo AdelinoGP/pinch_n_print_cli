@@ -10,6 +10,16 @@
 
 use thiserror::Error;
 
+/// Stable validation code for a negative or non-finite printer timing/cost
+/// value (`machine_load_filament_time`, `machine_unload_filament_time`,
+/// `machine_tool_change_time`, `time_cost`).
+///
+/// Canonical `PrintConfig.cpp` declares only a GUI `min = 0` hint and
+/// `Config.cpp` never enforces it; the emitter rejects negatives as a
+/// deliberate ticket-113-class divergence (DEV-260(c)). The code prefixes the
+/// `GCodeEmitError::Config` message and is the stable token callers/tests match.
+pub const PRINTER_TIMING_NEGATIVE: &str = "PRINTER_TIMING_NEGATIVE";
+
 /// Failure modes produced by `slicer-gcode` emission and serialization.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum GCodeEmitError {

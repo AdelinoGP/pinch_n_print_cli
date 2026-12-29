@@ -46,6 +46,12 @@ pub struct EstimatorLimits {
     pub min_extruding_rate: f32,
     /// Minimum travel move speed (mm/s), from `machine_min_travel_rate`.
     pub min_travel_rate: f32,
+    /// Seconds charged per `ToolChange` command: the sum of
+    /// `machine_load_filament_time`, `machine_unload_filament_time`, and
+    /// `machine_tool_change_time` (plain-sum PnP simplification of canonical
+    /// `GCodeProcessor::process_filament_change`, DEV-260(a)). `0.0` keeps the
+    /// estimator byte-identical to the pre-P49 behaviour.
+    pub toolchange_time_s: f32,
 }
 
 impl Default for EstimatorLimits {
@@ -61,6 +67,7 @@ impl Default for EstimatorLimits {
             jerk_e: 2.5,
             min_extruding_rate: 0.0,
             min_travel_rate: 0.0,
+            toolchange_time_s: 0.0,
         }
     }
 }
@@ -134,6 +141,12 @@ impl EstimatorLimits {
                 .flatten()
                 .map(|p| p.select(silent))
                 .unwrap_or(d.min_travel_rate),
+            // P49 plain-sum simplification of canonical
+            // `GCodeProcessor::process_filament_change` (DEV-260(a)): every
+            // `ToolChange` charges load + unload + tool_change seconds.
+            toolchange_time_s: cfg.machine_load_filament_time.unwrap_or(0.0)
+                + cfg.machine_unload_filament_time.unwrap_or(0.0)
+                + cfg.machine_tool_change_time.unwrap_or(0.0),
         }
     }
 }
@@ -287,7 +300,13 @@ fn collect_segments(
     gcode_ir: &GCodeIR,
     limits: &EstimatorLimits,
     track_command_indices: bool,
-) -> (Vec<usize>, Vec<Segment>, BTreeMap<u32, f64>, u32) {
+) -> (
+    Vec<usize>,
+    Vec<Segment>,
+    BTreeMap<u32, f64>,
+    u32,
+    Vec<(usize, f64)>,
+) {
     let cap_hint = gcode_ir.commands.len();
     let mut command_indices: Vec<usize> = if track_command_indices {
         Vec::with_capacity(cap_hint)
@@ -297,6 +316,8 @@ fn collect_segments(
     let mut segments: Vec<Segment> = Vec::with_capacity(cap_hint);
     let mut filament_length_mm: BTreeMap<u32, f64> = BTreeMap::new();
     let mut toolchange_count: u32 = 0;
+    let mut toolchange_charges_s: Vec<(usize, f64)> = Vec::new();
+    let toolchange_time_s = f64::from(limits.toolchange_time_s);
 
     // Machine state.
     let mut pos: Option<(f64, f64, f64)> = None;
@@ -451,6 +472,9 @@ fn collect_segments(
             GCodeCommand::ToolChange { to, .. } => {
                 toolchange_count += 1;
                 current_tool = *to;
+                if toolchange_time_s > 0.0 {
+                    toolchange_charges_s.push((command_index, toolchange_time_s));
+                }
             }
             GCodeCommand::Raw { text } => {
                 // Mirror serialize.rs: "G92 E<val>" resets the accumulator.
@@ -479,6 +503,7 @@ fn collect_segments(
         segments,
         filament_length_mm,
         toolchange_count,
+        toolchange_charges_s,
     )
 }
 
@@ -509,11 +534,14 @@ pub fn estimate_print(
     limits: &EstimatorLimits,
     tool_diameters: &BTreeMap<u32, f32>,
 ) -> PrintEstimate {
-    let (_, segments, filament_length_mm, toolchange_count) =
+    let (_, segments, filament_length_mm, toolchange_count, toolchange_charges_s) =
         collect_segments(gcode_ir, limits, false);
     let mut total_time_s = 0.0_f64;
     for i in 0..segments.len() {
         total_time_s += segment_elapsed_at(&segments, i);
+    }
+    for (_, charge_s) in &toolchange_charges_s {
+        total_time_s += *charge_s;
     }
     let extruded_volume_mm3 = extruded_volumes(&filament_length_mm, tool_diameters);
     PrintEstimate {
@@ -530,7 +558,7 @@ pub fn estimate_print_with_elapsed(
     limits: &EstimatorLimits,
     tool_diameters: &BTreeMap<u32, f32>,
 ) -> (PrintEstimate, Vec<f64>) {
-    let (command_indices, segments, filament_length_mm, toolchange_count) =
+    let (command_indices, segments, filament_length_mm, toolchange_count, toolchange_charges_s) =
         collect_segments(gcode_ir, limits, true);
     let mut elapsed_s = vec![0.0_f64; gcode_ir.commands.len()];
     let mut total_time_s = 0.0_f64;
@@ -538,6 +566,13 @@ pub fn estimate_print_with_elapsed(
         let delta_s = segment_elapsed_at(&segments, seg_idx);
         elapsed_s[cmd_idx] += delta_s;
         total_time_s += delta_s;
+    }
+    // A ToolChange's configured seconds land on the ToolChange command slot so
+    // every per-command elapsed value at and after it shifts by the charge
+    // (M73 P/R/Q/S follow the same cumulative timeline).
+    for (cmd_idx, charge_s) in toolchange_charges_s {
+        elapsed_s[cmd_idx] += charge_s;
+        total_time_s += charge_s;
     }
     let mut cumulative_s = 0.0_f64;
     for slot in &mut elapsed_s {

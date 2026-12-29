@@ -95,6 +95,25 @@ pub fn filament_stats_comment_block(
     filament_densities: &[f64],
     filament_costs: &[f64],
 ) -> Vec<GCodeCommand> {
+    filament_stats_comment_block_with_time_cost(estimate, filament_densities, filament_costs, 0.0)
+}
+
+/// Builds the filament and estimated-time comment block, optionally appending
+/// the PnP printer-cost footer line when `time_cost > 0`.
+///
+/// `time_cost` is the canonical `time_cost` scalar in money per hour. The
+/// value follows canonical `GCode::update_print_estimated_stats` (`GCode.cpp`)
+/// verbatim: `time_cost * (total_time_s / 3600.0)`, formatted to two decimals.
+/// The `; printer cost =` label is PnP-invented — canonical prices the hour
+/// into the stats-dialog total and emits no such footer label (DEV-260(b)).
+/// The line is omitted at `time_cost <= 0.0`, so the default footer block and
+/// every existing caller stay byte-identical.
+pub fn filament_stats_comment_block_with_time_cost(
+    estimate: &PrintEstimate,
+    filament_densities: &[f64],
+    filament_costs: &[f64],
+    time_cost: f64,
+) -> Vec<GCodeCommand> {
     // Per-tool filament weight in grams (canonical `filament_weight =
     // extruded_volume * filament_density * 0.001` in
     // `DoExport::update_print_stats_and_format_filament_stats`, `GCode.cpp`).
@@ -182,6 +201,15 @@ pub fn filament_stats_comment_block(
                 text: format!("; total filament cost = {total:.2}"),
             });
         }
+    }
+
+    if time_cost > 0.0 {
+        // Canonical `GCode::update_print_estimated_stats`:
+        // `total_cost += config.time_cost.getFloat() * (normal_print_time/3600.0)`.
+        let printer_cost = time_cost * (estimate.total_time_s / 3600.0);
+        lines.push(GCodeCommand::Raw {
+            text: format!("; printer cost = {printer_cost:.2}"),
+        });
     }
 
     lines.push(GCodeCommand::Raw {
