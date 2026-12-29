@@ -860,6 +860,11 @@ fn config_for(case: &SkirtBrimCase) -> ConfigView {
             "brim_type".to_string(),
             ConfigValue::String("auto_brim".to_string()),
         ),
+        ("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0)),
+        (
+            "brim_ears_detection_length".to_string(),
+            ConfigValue::Float(1.0),
+        ),
         (
             "min_skirt_length".to_string(),
             ConfigValue::Float(f64::from(MIN_SKIRT_LENGTH_MM)),

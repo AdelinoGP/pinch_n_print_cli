@@ -78,6 +78,11 @@ fn empty_config() -> ConfigView {
             "brim_type".to_string(),
             ConfigValue::String("auto_brim".to_string()),
         ),
+        ("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0)),
+        (
+            "brim_ears_detection_length".to_string(),
+            ConfigValue::Float(1.0),
+        ),
         ("min_skirt_length".to_string(), ConfigValue::Float(0.0)),
         ("line_width".to_string(), ConfigValue::Float(0.4)),
     ]))
@@ -104,6 +109,11 @@ fn custom_config(
     fields.insert(
         "brim_type".to_string(),
         ConfigValue::String("auto_brim".to_string()),
+    );
+    fields.insert("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0));
+    fields.insert(
+        "brim_ears_detection_length".to_string(),
+        ConfigValue::Float(1.0),
     );
     fields.insert("min_skirt_length".to_string(), ConfigValue::Float(0.0));
     fields.insert("line_width".to_string(), ConfigValue::Float(line_w as f64));
@@ -523,6 +533,11 @@ fn brim_quantises_on_the_canonical_flow_spacing() {
         "brim_type".to_string(),
         ConfigValue::String("auto_brim".to_string()),
     );
+    fields.insert("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0));
+    fields.insert(
+        "brim_ears_detection_length".to_string(),
+        ConfigValue::Float(1.0),
+    );
     fields.insert("min_skirt_length".to_string(), ConfigValue::Float(0.0));
     fields.insert("line_width".to_string(), ConfigValue::Float(0.4));
     fields.insert(
@@ -705,6 +720,11 @@ fn non_zero_min_skirt_length_fails_closed() {
     fields.insert(
         "brim_type".to_string(),
         ConfigValue::String("auto_brim".to_string()),
+    );
+    fields.insert("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0));
+    fields.insert(
+        "brim_ears_detection_length".to_string(),
+        ConfigValue::Float(1.0),
     );
     fields.insert("min_skirt_length".to_string(), ConfigValue::Float(250.0));
     fields.insert("line_width".to_string(), ConfigValue::Float(0.4));

@@ -69,6 +69,11 @@ fn config_with(pairs: &[(&str, ConfigValue)]) -> ConfigView {
         "brim_type".to_string(),
         ConfigValue::String("auto_brim".to_string()),
     );
+    map.insert("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0));
+    map.insert(
+        "brim_ears_detection_length".to_string(),
+        ConfigValue::Float(1.0),
+    );
     map.insert("min_skirt_length".to_string(), ConfigValue::Float(0.0));
     map.insert("line_width".to_string(), ConfigValue::Float(0.4));
     for (k, v) in pairs {

@@ -2130,3 +2130,214 @@ fn p06_brim_type_and_gap_bounds() {
         }
     );
 }
+
+/// AC-N2 (packet `orca-feature-gaps_07`): `brim_ears_max_angle` bounds
+/// (`[0, 180]`, canonical default `125`) and `brim_ears_detection_length`
+/// bounds (`>= 0`, no max, canonical default `1.0`) on the real `skirt-brim`
+/// manifest, plus object-scoped overrides, `brim_ears` enum acceptance, and
+/// `denied_scopes = ["extruder", "tool"]` enforcement.
+#[test]
+fn p07_brim_ears_bounds() {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/core-modules/skirt-brim/skirt-brim.toml");
+    let wasm = manifest.with_extension("wasm");
+    let module = load_module_from_paths(&manifest, &wasm)
+        .unwrap_or_else(|error| panic!("real skirt-brim manifest must load: {error:?}"));
+    let bounds = ConfigBoundsIndex::try_from_modules([&module]).expect("fixture schemas reconcile");
+    let expansion = ExpansionContext {
+        nozzle_diameter_mm: 0.4,
+        ..ExpansionContext::default()
+    };
+    let resolve = |source: &HashMap<String, ConfigValue>,
+                   target: &ResolutionTarget|
+     -> Result<ResolvedConfig, ResolutionError> {
+        let scoped = ingest_resolution_config(source, &bounds)?;
+        resolve_scope_stack(bounds.registry(), &scoped, target, &expansion)
+    };
+
+    // Registry-seeded canonical defaults.
+    let defaults = resolve(&HashMap::new(), &ResolutionTarget::default())
+        .expect("skirt-brim defaults must resolve");
+    assert_eq!(
+        defaults.extensions.get("brim_ears_max_angle"),
+        Some(&ConfigValue::Float(125.0)),
+        "brim_ears_max_angle canonical default is 125"
+    );
+    assert_eq!(
+        defaults.extensions.get("brim_ears_detection_length"),
+        Some(&ConfigValue::Float(1.0)),
+        "brim_ears_detection_length canonical default is 1.0"
+    );
+
+    // AC-N2: max_angle above canonical max 180 and below canonical min 0
+    // reject naming the key rather than clamping.
+    let over_max = HashMap::from([("brim_ears_max_angle".to_string(), ConfigValue::Float(200.0))]);
+    let error = resolve(&over_max, &ResolutionTarget::default())
+        .expect_err("brim_ears_max_angle = 200 must reject");
+    match error {
+        ResolutionError::Application(ConfigResolutionError::OutOfRange { key, value, .. }) => {
+            assert_eq!(key, "brim_ears_max_angle");
+            assert_eq!(value, 200.0);
+        }
+        other => panic!("expected OutOfRange naming brim_ears_max_angle, got {other:?}"),
+    }
+    let below_min = HashMap::from([("brim_ears_max_angle".to_string(), ConfigValue::Float(-0.1))]);
+    let error = resolve(&below_min, &ResolutionTarget::default())
+        .expect_err("brim_ears_max_angle = -0.1 must reject");
+    assert!(
+        matches!(
+            error,
+            ResolutionError::Application(ConfigResolutionError::OutOfRange { ref key, .. })
+                if key == "brim_ears_max_angle"
+        ),
+        "expected OutOfRange naming brim_ears_max_angle, got {error:?}"
+    );
+    for accepted in [0.0, 125.0, 180.0] {
+        let source = HashMap::from([(
+            "brim_ears_max_angle".to_string(),
+            ConfigValue::Float(accepted),
+        )]);
+        let resolved = resolve(&source, &ResolutionTarget::default())
+            .unwrap_or_else(|e| panic!("brim_ears_max_angle = {accepted} must accept: {e:?}"));
+        assert_eq!(
+            resolved.extensions.get("brim_ears_max_angle"),
+            Some(&ConfigValue::Float(accepted))
+        );
+    }
+
+    // AC-N2: detection length below canonical min 0 rejects naming the key;
+    // there is no canonical max, so a large positive value is accepted.
+    let negative = HashMap::from([(
+        "brim_ears_detection_length".to_string(),
+        ConfigValue::Float(-1.0),
+    )]);
+    let error = resolve(&negative, &ResolutionTarget::default())
+        .expect_err("brim_ears_detection_length = -1.0 must reject");
+    match error {
+        ResolutionError::Application(ConfigResolutionError::OutOfRange { key, value, .. }) => {
+            assert_eq!(key, "brim_ears_detection_length");
+            assert_eq!(value, -1.0);
+        }
+        other => panic!("expected OutOfRange naming brim_ears_detection_length, got {other:?}"),
+    }
+    for accepted in [0.0, 1.0, 50.0] {
+        let source = HashMap::from([(
+            "brim_ears_detection_length".to_string(),
+            ConfigValue::Float(accepted),
+        )]);
+        let resolved = resolve(&source, &ResolutionTarget::default()).unwrap_or_else(|e| {
+            panic!("brim_ears_detection_length = {accepted} must accept: {e:?}")
+        });
+        assert_eq!(
+            resolved.extensions.get("brim_ears_detection_length"),
+            Some(&ConfigValue::Float(accepted))
+        );
+    }
+
+    // `brim_ears` is a valid manifest enum value.
+    let ears_type = HashMap::from([(
+        "brim_type".to_string(),
+        ConfigValue::String("brim_ears".to_string()),
+    )]);
+    resolve(&ears_type, &ResolutionTarget::default())
+        .expect("brim_type = brim_ears must accept at the enum domain");
+
+    // Object-scoped overrides for both ear keys are accepted: object A
+    // overrides both, object B inherits the global defaults.
+    let source = HashMap::from([
+        (
+            "object_config:obj-A:brim_ears_max_angle".to_string(),
+            ConfigValue::Float(100.0),
+        ),
+        (
+            "object_config:obj-A:brim_ears_detection_length".to_string(),
+            ConfigValue::Float(3.0),
+        ),
+    ]);
+    let object_a = resolve(
+        &source,
+        &ResolutionTarget {
+            object_id: "obj-A".to_string(),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect("object-scoped brim ear overrides must be accepted");
+    assert_eq!(
+        object_a.extensions.get("brim_ears_max_angle"),
+        Some(&ConfigValue::Float(100.0))
+    );
+    assert_eq!(
+        object_a.extensions.get("brim_ears_detection_length"),
+        Some(&ConfigValue::Float(3.0))
+    );
+    let object_b = resolve(
+        &source,
+        &ResolutionTarget {
+            object_id: "obj-B".to_string(),
+            ..ResolutionTarget::default()
+        },
+    )
+    .expect("unoverridden object must inherit global brim ear values");
+    assert_eq!(
+        object_b.extensions.get("brim_ears_max_angle"),
+        Some(&ConfigValue::Float(125.0))
+    );
+    assert_eq!(
+        object_b.extensions.get("brim_ears_detection_length"),
+        Some(&ConfigValue::Float(1.0))
+    );
+
+    // Whole-print/tool-denied scope rules: both ear keys deny `tool` and
+    // `extruder` scopes at resolution.
+    for (wire_key, expected_key, value, target) in [
+        (
+            "tool_config:0:brim_ears_max_angle",
+            "brim_ears_max_angle",
+            ConfigValue::Float(100.0),
+            ResolutionTarget {
+                tool_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+        ),
+        (
+            "tool_config:0:brim_ears_detection_length",
+            "brim_ears_detection_length",
+            ConfigValue::Float(2.0),
+            ResolutionTarget {
+                tool_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+        ),
+        (
+            "extruder_config:0:brim_ears_max_angle",
+            "brim_ears_max_angle",
+            ConfigValue::Float(100.0),
+            ResolutionTarget {
+                extruder_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+        ),
+        (
+            "extruder_config:0:brim_ears_detection_length",
+            "brim_ears_detection_length",
+            ConfigValue::Float(2.0),
+            ResolutionTarget {
+                extruder_index: Some(0),
+                ..ResolutionTarget::default()
+            },
+        ),
+    ] {
+        let source = HashMap::from([(wire_key.to_string(), value)]);
+        let error = match resolve(&source, &target) {
+            Ok(_) => panic!("{wire_key} must be denied at its scope"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(
+                error,
+                ResolutionError::ScopeDenied { ref key, .. } if key == expected_key
+            ),
+            "expected ScopeDenied naming {expected_key} for {wire_key}, got {error:?}"
+        );
+    }
+}

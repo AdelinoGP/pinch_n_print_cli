@@ -33,6 +33,11 @@ fn base_config(brim_type: &str, brim_width: f32, skirt_loops: u32) -> ConfigView
         "brim_type".to_string(),
         ConfigValue::String(brim_type.to_string()),
     );
+    fields.insert("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0));
+    fields.insert(
+        "brim_ears_detection_length".to_string(),
+        ConfigValue::Float(1.0),
+    );
     fields.insert("min_skirt_length".to_string(), ConfigValue::Float(0.0));
     fields.insert(
         "line_width".to_string(),
@@ -500,6 +505,11 @@ fn auto_brim_matches_outer_only_and_is_the_default() {
             "brim_type".to_string(),
             ConfigValue::String("auto_brim".to_string()),
         ),
+        ("brim_ears_max_angle".to_string(), ConfigValue::Float(125.0)),
+        (
+            "brim_ears_detection_length".to_string(),
+            ConfigValue::Float(1.0),
+        ),
         ("min_skirt_length".to_string(), ConfigValue::Float(0.0)),
         ("line_width".to_string(), ConfigValue::Float(0.4)),
     ]));
@@ -540,16 +550,12 @@ fn unknown_brim_type_is_rejected() {
 }
 
 #[test]
-fn unshipped_brim_type_values_are_rejected_by_name() {
+fn painted_is_rejected_by_name_and_brim_ears_is_accepted() {
+    // Packet `orca-feature-gaps_07` ships `brim_ears` as a live generator.
     let ears_cfg = base_config("brim_ears", 5.0, 0);
-    let ears_err = from_config_err(&ears_cfg);
-    assert!(ears_err.message.contains("brim_ears"));
-    assert!(
-        ears_err.message.contains("orca-feature-gaps_07_brim-ears")
-            && ears_err.message.contains("257b"),
-        "brim_ears rejection must name the owning packet: {}",
-        ears_err.message
-    );
+    let ears_sb = SkirtBrim::from_config(&ears_cfg)
+        .expect("brim_ears is shipped by packet orca-feature-gaps_07_brim-ears");
+    assert_eq!(ears_sb.brim_type(), "brim_ears");
 
     let painted_cfg = base_config("painted", 5.0, 0);
     let painted_err = from_config_err(&painted_cfg);

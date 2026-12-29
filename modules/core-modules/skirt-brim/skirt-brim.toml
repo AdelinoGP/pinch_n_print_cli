@@ -66,8 +66,9 @@ group   = "Skirt/Brim"
 # Canonical `BrimType` declared order and default (`PrintConfig.hpp`
 # `enum BrimType`: btAutoBrim, btEar, btPainted, btOuterOnly, btInnerOnly,
 # btOuterAndInner, btNoBrim). All seven values are declared so the manifest is
-# honest about the enum's shape; `brim_ears` (deferred to packet 257b) and
-# `painted` (no point-valued paint carrier) are rejected by `from_config`.
+# honest about the enum's shape; `brim_ears` is implemented by
+# `make_brim_ears_auto`, while `painted` (no point-valued paint carrier) is
+# rejected by `from_config`.
 # Canonical declares the key on PrintObjectConfig, so it stays statable per
 # object and is denied at the whole-print-ish extruder/tool scopes.
 [config.schema.brim_type]
@@ -75,6 +76,36 @@ type          = "enum"
 default       = "auto_brim"
 values        = ["auto_brim", "brim_ears", "painted", "outer_only", "inner_only", "outer_and_inner", "no_brim"]
 display       = "Brim Type"
+group         = "Skirt/Brim"
+denied_scopes = ["extruder", "tool"]
+
+# Canonical `brim_ears_max_angle` (OrcaSlicer default 125 degrees): corner
+# sharpness threshold for brim ear anchors. `make_brim_ears_auto` converts it
+# to a turning-angle threshold `(180 - max_angle) * PI / 180`; a vertex
+# qualifies when its interior angle is strictly below this value (0 = none,
+# ~180 = every non-straight corner). Declared on PrintObjectConfig, so it is
+# statable per object and denied at extruder/tool scopes.
+[config.schema.brim_ears_max_angle]
+type          = "float"
+default       = 125.0
+min           = 0.0
+max           = 180.0
+display       = "Brim Ear Max Angle"
+description   = "Maximum corner angle (degrees) for a brim ear to appear; converted by Brim.cpp make_brim_ears_auto. 0 = none, ~180 = all but straight corners."
+group         = "Skirt/Brim"
+denied_scopes = ["extruder", "tool"]
+
+# Canonical `brim_ears_detection_length` (OrcaSlicer default 1.0 mm): the
+# Douglas-Peucker contour decimation tolerance applied before ear detection
+# by `make_brim_ears_auto`. 0 disables decimation. Declared on
+# PrintObjectConfig, so it is statable per object and denied at extruder/tool
+# scopes.
+[config.schema.brim_ears_detection_length]
+type          = "float"
+default       = 1.0
+min           = 0.0
+display       = "Brim Ear Detection Length"
+description   = "Douglas-Peucker contour decimation tolerance (mm) applied before ear detection in Brim.cpp make_brim_ears_auto; 0 = deactivate."
 group         = "Skirt/Brim"
 denied_scopes = ["extruder", "tool"]
 
