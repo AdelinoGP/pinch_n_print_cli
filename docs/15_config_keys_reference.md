@@ -66,6 +66,7 @@ is the authoritative catalog of their defaults and ranges.
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `arachne-perimeters` |
 | `detect_overhang_wall` | bool | `true` | — | — | `arachne-perimeters` |
 | `detect_thin_wall` | bool | `false` | — | — | `arachne-perimeters` |
+| `enable_arc_fitting` | bool | `—` | — | — | `arachne-perimeters` |
 | `enable_overhang_bridge_fan` | bool | `true` | — | — | `arachne-perimeters` |
 | `enable_overhang_speed` | bool | `true` | — | — | `arachne-perimeters` |
 | `extra_perimeters` | int | `0` | [0.0, 10.0] | — | `arachne-perimeters` |
@@ -132,6 +133,7 @@ is the authoritative catalog of their defaults and ranges.
 | `bridge_line_width` | float_or_percent | `0.0` | [0.0, 2.0] | base `nozzle_diameter` | `classic-perimeters` |
 | `detect_overhang_wall` | bool | `true` | — | — | `classic-perimeters` |
 | `detect_thin_wall` | bool | `false` | — | — | `classic-perimeters` |
+| `enable_arc_fitting` | bool | `—` | — | — | `classic-perimeters` |
 | `enable_overhang_bridge_fan` | bool | `true` | — | — | `classic-perimeters` |
 | `enable_overhang_speed` | bool | `true` | — | — | `classic-perimeters` |
 | `extra_perimeters` | int | `0` | [0.0, 10.0] | — | `classic-perimeters` |
@@ -913,6 +915,7 @@ in mm/min (see `docs/08_coordinate_system.md` "F-Token Formatting Convention").
 | `default_junction_deviation` | float | `0.0` | 0 to 0.3 (canonical coFloats default 0, min 0 max 0.3; first-layer M205 J on Marlin2 only, clamped to machine_max_junction_deviation.normal) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `deretraction_speed` | float | `0.0` | — (canonical coFloats key deretraction_speed, default 0.0 mm/s; 0 and negative fall back to retract_speed() (Extruder::deretract_speed); VectorScope::Extruder) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `emit_machine_limits_to_gcode` | bool | `true` | — (canonical coBool, default true; outer gate of GCode::print_machine_envelope (Marlin, Marlin2, RepRapFirmware only)) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
+| `enable_arc_fitting` | bool | `false` | — (canonical coBool, default false; enables G2/G3 arc fitting in the G-code emitter and the 0.2 x resolution contour tightening in classic/arachne perimeters) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `enable_power_loss_recovery` | string | `"printer_configuration"` | — (canonical coEnum printer_configuration | enable | disable, default printer_configuration; legacy 1/true/0/false accepted; Marlin2 emits M413 S1 at layer 2 and M413 S0 at end when enabled) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `eng_plate_temp` | int | `45` | — (canonical coInts Engineering Plate other-layers temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |
 | `eng_plate_temp_initial_layer` | int | `45` | — (canonical coInts Engineering Plate initial-layer temp, default 45, range 0 to 300; VectorScope::Tool) | — | `resolved_config.rs::HOST_RUNTIME_KEYS` |

@@ -579,7 +579,7 @@ consumed.
 
 ### P51 — Quality / Precision — emitter (2 keys, Tier B)
 
-`enable_arc_fitting`, `resolution` (the latter re-adjudicated from the rename pool in ticket 105 — canonical's generation-time global simplification is a missing decision point; packet grounding decides whether it lands emit-side or in a generation stage)
+`enable_arc_fitting` (owner spans `crates/slicer-gcode` for the XY-plane `G2`/`G3` arc fitter plus `classic-perimeters` and `arachne-perimeters` for the canonical `0.2 × resolution` contour-simplification tightening), `resolution` (**dissolved — already live** via `ResolvedConfig::resolution()`, `RESOLUTION_FLOOR_MM`, `slicer-sdk::contour_resolution::tolerance_units`, and both perimeter modules; re-adjudicated from the rename pool in ticket 105)
 
 ### P52 — Quality / Seam (1/2) — emitter (8 keys, Tier B)
 

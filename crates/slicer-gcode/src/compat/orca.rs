@@ -177,7 +177,6 @@ pub const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     ("max_travel_detour_distance", "0"),
     ("interface_shells", "0"),
     ("fuzzy_skin_mode", "displacement"),
-    ("enable_arc_fitting", "0"),
     ("is_infill_first", "0"),
     ("top_surface_density", "100%"),
     ("precise_z_height", "0"),

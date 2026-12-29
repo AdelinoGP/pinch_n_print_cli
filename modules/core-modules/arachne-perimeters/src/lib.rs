@@ -143,6 +143,28 @@ fn signed_area_of_points(pts: &[slicer_ir::Point3WithWidth]) -> f64 {
 /// documented in the manifest's comment block (`arachne-perimeters.toml`).
 const ERR_NEGATIVE_SPACING: u32 = 1;
 
+/// Effective contour-simplification tolerance in `Point2` units.
+///
+/// Canonical `PerimeterGenerator::process_arachne` computes
+/// `surface_simplify_resolution = (enable_arc_fitting && !has_fuzzy_skin) ?
+/// 0.2 * m_scaled_resolution : m_scaled_resolution`. Fuzzy skin lives in its
+/// own module (`fuzzy-skin`) and exposes no `has_fuzzy_skin` flag to this
+/// stage, so `!has_fuzzy_skin` is explicitly always true here.
+/// `tolerance_units` preserves the canonical 1 µm floor clamp.
+fn effective_resolution_units(config: &ConfigView) -> Result<f64, ModuleError> {
+    let resolution_mm = config.require_float("resolution")? as f32;
+    let enable_arc_fitting = config.get_bool("enable_arc_fitting").unwrap_or(false);
+    let has_fuzzy_skin = false;
+    let effective_resolution_mm = if enable_arc_fitting && !has_fuzzy_skin {
+        0.2 * resolution_mm
+    } else {
+        resolution_mm
+    };
+    Ok(slicer_sdk::contour_resolution::tolerance_units(
+        effective_resolution_mm,
+    ))
+}
+
 #[rustfmt::skip]
 fn arachne_params_from_config(
     config: &ConfigView,
@@ -490,9 +512,7 @@ impl LayerModule for ArachnePerimeters {
         // OrcaSlicer `resolution`: canonical's `m_scaled_resolution`, read from
         // the print config and clamped to its 1 µm floor. Converted to `Point2`
         // units by the shared helper, never copied across the scale change.
-        let resolution_units = slicer_sdk::contour_resolution::tolerance_units(
-            config.require_float("resolution")? as f32,
-        );
+        let resolution_units = effective_resolution_units(config)?;
         // is_bottom_layer keys the classic "first/last layer" threshold (layer 0
         // in object coordinates). PnP historically folded this into
         // is_initial_layer; both flags are kept distinct so downstream flag
@@ -1201,9 +1221,7 @@ impl ArachnePerimeters {
     ) -> Result<(), ModuleError> {
         // OrcaSlicer `resolution`: the same print-level tolerance the single-pass
         // path uses, re-read here because this method receives only `config`.
-        let resolution_units = slicer_sdk::contour_resolution::tolerance_units(
-            config.require_float("resolution")? as f32,
-        );
+        let resolution_units = effective_resolution_units(config)?;
         let sequence =
             if params.wall_sequence == WallSequence::InnerOuterInner && params.is_initial_layer {
                 WallSequence::InnerOuter
@@ -1471,9 +1489,7 @@ impl ArachnePerimeters {
         output: &mut PerimeterOutputBuilder,
         clip_over_top: bool,
     ) -> Result<(), ModuleError> {
-        let resolution_units = slicer_sdk::contour_resolution::tolerance_units(
-            config.require_float("resolution")? as f32,
-        );
+        let resolution_units = effective_resolution_units(config)?;
         let sequence =
             if params.wall_sequence == WallSequence::InnerOuterInner && params.is_initial_layer {
                 WallSequence::InnerOuter
@@ -1729,6 +1745,62 @@ mod tests {
     /// sentinel the host expands to `1.125 * nozzle_diameter` at Phase B
     /// (slicer-config `expand_automatic_values`), and a raw 0 cannot survive
     /// the D-162 negative-spacing gate.
+    /// Packet orca-feature-gaps_30: `effective_resolution_units` applies
+    /// canonical `process_arachne`'s `0.2 * m_scaled_resolution` tightening
+    /// when `enable_arc_fitting` is on and clamps through `tolerance_units`'s
+    /// `RESOLUTION_FLOOR_MM = 0.001` (10 units) floor.
+    #[test]
+    fn effective_resolution_units_tightens_and_clamps_to_floor() {
+        let view = |resolution: f64, arc: Option<bool>| {
+            let mut fields: HashMap<ConfigKey, ConfigValue> = HashMap::new();
+            fields.insert("resolution".to_string(), ConfigValue::Float(resolution));
+            if let Some(enabled) = arc {
+                fields.insert("enable_arc_fitting".to_string(), ConfigValue::Bool(enabled));
+            }
+            ConfigView::from_map(fields)
+        };
+
+        // 0.05 mm -> 0.01 mm = 100 units when arc fitting is on; 500 units off.
+        let on = effective_resolution_units(&view(0.05, Some(true))).expect("resolves");
+        let off = effective_resolution_units(&view(0.05, Some(false))).expect("resolves");
+        let absent = effective_resolution_units(&view(0.05, None)).expect("resolves");
+        assert!(
+            (on - 100.0).abs() < 1e-4,
+            "arc on 0.05 -> 0.01 mm = 100 units, got {on}"
+        );
+        assert!(
+            (off - 500.0).abs() < 1e-3,
+            "arc off 0.05 = 500 units, got {off}"
+        );
+        let direct_001 = effective_resolution_units(&view(0.01, Some(false))).expect("resolves");
+        assert!(
+            (on - direct_001).abs() < 1e-4,
+            "arc-on 0.05 (0.2 * 0.05 mm) must equal direct 0.01 mm: {on} vs {direct_001}"
+        );
+        assert!(
+            (absent - off).abs() < 1e-6,
+            "absent enable_arc_fitting reads false"
+        );
+
+        // 0.2 * 0.002 = 0.0004 mm clamps to 0.001 mm = 10 units, matching
+        // arc-off at the 0.001 mm floor.
+        let floor_on = effective_resolution_units(&view(0.002, Some(true))).expect("resolves");
+        let floor_off = effective_resolution_units(&view(0.001, Some(false))).expect("resolves");
+        let coarse = effective_resolution_units(&view(0.002, Some(false))).expect("resolves");
+        assert!(
+            (floor_on - 10.0).abs() < 1e-6,
+            "clamped floor must be 10 units, got {floor_on}"
+        );
+        assert!(
+            (floor_off - 10.0).abs() < 1e-6,
+            "0.001 mm floor = 10 units, got {floor_off}"
+        );
+        assert!(
+            (coarse - 20.0).abs() < 1e-6,
+            "0.002 mm = 20 units, got {coarse}"
+        );
+    }
+
     #[test]
     fn wall_maximum_resolution_wired() {
         let mut fields: HashMap<ConfigKey, ConfigValue> = HashMap::new();

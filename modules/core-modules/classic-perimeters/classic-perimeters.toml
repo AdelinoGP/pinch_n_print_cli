@@ -34,6 +34,17 @@ display = "Resolution"
 description = "Slicing-time contour simplification — Douglas-Peucker tolerance applied to the region contour and to each hole before wall generation (mm). OrcaSlicer `ExPolygon::simplify_p` at `surface_simplify_resolution`, called immediately before the wall pass. Canonical clamps values below 0.001 mm to 0.001 mm (`DynamicPrintConfig::normalize_fdm`), so zero means the 1 um floor, not \"off\"."
 group   = "Quality"
 
+# Host-owned canonical key (S9: no `default` here — the
+# `HOST_RUNTIME_KEYS` row owns canonical default false). Consumed by
+# `from_config` to apply the canonical `0.2 × resolution` surface
+# simplification tightening (`PerimeterGenerator::process_classic`).
+[config.schema.enable_arc_fitting]
+type          = "bool"
+display       = "Arc fitting"
+description   = "Canonical OrcaSlicer coBool key enable_arc_fitting (host HOST_RUNTIME_KEYS row; no module default). When enabled (and fuzzy skin is off), the perimeter surface simplification tolerance is tightened to 0.2 × resolution, matching PerimeterGenerator::process_classic."
+group         = "Quality"
+denied_scopes = ["object", "layer_range", "modifier", "paint_semantic", "extruder", "tool"]
+
 [config.schema.wall_loops]
 type    = "int"
 default = 2

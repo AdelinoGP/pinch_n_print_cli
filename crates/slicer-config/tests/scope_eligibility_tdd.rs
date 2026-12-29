@@ -160,6 +160,8 @@ const AC1_WHOLE_PRINT_ONLY: &[&str] = &[
     "z_offset",
     // Packet orca-feature-gaps_37: first-layer speeds and slow-down ramp.
     "slow_down_layers",
+    // Packet orca-feature-gaps_30: arc fitting toggle.
+    "enable_arc_fitting",
 ];
 
 /// AC-1 tool-capable roster: a per-tool statement is meaningful, so the tool

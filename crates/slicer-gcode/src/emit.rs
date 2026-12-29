@@ -27,12 +27,30 @@ use slicer_ir::{
     ObjectMesh, PrintMetadata, PrintSequence, ResolvedConfig, TravelMove,
 };
 
+use crate::arc_fitter::{self, ArcRun, RunSegment, RunStart};
 use crate::compat::{self, CompatProfile};
 use crate::error::GCodeEmitError;
 use crate::estimator::{EstimatorLimits, PrintEstimate};
 use crate::flavor::GcodeFlavor;
 use crate::serialize::{format_xyz, tolerance_for_role};
 use crate::spiral_vase::{emitted_e_accumulator, SpiralVase};
+
+/// Flush a pending arc-fitting candidate run into `commands`: arcs become
+/// `G2`/`G3` `Raw` commands, runs that cannot fit stay linear `Move`s.
+fn flush_arc_run(
+    arc_run: &mut Option<ArcRun>,
+    role: &ExtrusionRole,
+    relative: bool,
+    xy_decimals: u32,
+    resolution_mm: f64,
+    commands: &mut Vec<GCodeCommand>,
+) {
+    if let Some(run) = arc_run.take() {
+        if !run.is_empty() {
+            arc_fitter::emit_run(&run, role, relative, xy_decimals, resolution_mm, commands);
+        }
+    }
+}
 
 /// Cached print estimate produced by `DefaultGCodeEmitter::emit_from_reconciled_layers`,
 /// keyed by the exact `(EstimatorLimits, tool_diameters)` inputs used to compute it.
@@ -3467,6 +3485,15 @@ impl DefaultGCodeEmitter {
             .spiral_vase_config()
             .map_err(GCodeEmitError::Config)?;
         let spiral_mode_enabled = spiral_config.enabled;
+        // `enable_arc_fitting`: the pre-emission D-P pass must not coarsen a
+        // path beyond the arc fitter's `resolution` tolerance, otherwise a
+        // tightened `resolution` (e.g. 0.002 mm) would be flattened by the
+        // per-role `gcode_resolution` (0.0125 mm) before the fitter ever sees
+        // the finer contour. `tolerance_for_role` itself stays unchanged (AC-N2).
+        let arc_enabled_instance =
+            self.resolved_config.enable_arc_fitting() && !spiral_mode_enabled;
+        let arc_resolution_mm = f64::from(self.resolved_config.resolution())
+            .max(f64::from(slicer_ir::RESOLUTION_FLOOR_MM));
         let mut spiral = if spiral_config.enabled {
             Some(
                 SpiralVase::new(spiral_config, self.resolved_config.resolution())
@@ -3917,10 +3944,34 @@ impl DefaultGCodeEmitter {
                     state,
                 );
 
+                // Per-point speed factors for this entity, if any.
+                let profile = speed_profiles_by_entity.get(&entity.entity_id).copied();
+                // Mid-path annotations for this entity, in push order (ADR-0080).
+                let point_annotations: &[&slicer_ir::EntityPointAnnotation] =
+                    point_annotations_by_entity
+                        .get(&entity.entity_id)
+                        .map(|annotations| annotations.as_slice())
+                        .unwrap_or(&[]);
+                let is_travel = matches!(role, ExtrusionRole::Custom(s) if s == "Travel");
+                // `enable_arc_fitting`: coalesce contiguous constant-Z
+                // extrusion segments into G2/G3 Raw commands. Disabled by
+                // `spiral_mode`, travel moves, `order_lock` entities (ADR-0063
+                // self-clipping), and annotated entities (annotations pin
+                // intermediate vertices). E is still computed per segment below
+                // so budget/filament accounting is untouched.
+                let arc_fitting_allowed = arc_enabled_instance
+                    && entity.path.order_lock.is_none()
+                    && !is_travel
+                    && point_annotations.is_empty();
+
                 // Apply per-role polyline simplification (D-P + min-segment)
                 // directly over `&[Point3WithWidth]` using reusable scratch buffers.
-                let tol = tolerance_for_role(role, &self.resolved_config);
-                let is_travel = matches!(role, ExtrusionRole::Custom(s) if s == "Travel");
+                let role_tol = tolerance_for_role(role, &self.resolved_config);
+                let tol = if arc_fitting_allowed {
+                    role_tol.min(arc_resolution_mm as f32)
+                } else {
+                    role_tol
+                };
                 if entity.path.order_lock.is_some() || points.len() < 2 {
                     kept_indices_buf.clear();
                     kept_indices_buf.extend(0..points.len());
@@ -3946,14 +3997,6 @@ impl DefaultGCodeEmitter {
                     self.emit_jerk_change(jerk, max_jerk_x, max_jerk_y, state, commands);
                 }
 
-                // Per-point speed factors for this entity, if any.
-                let profile = speed_profiles_by_entity.get(&entity.entity_id).copied();
-                // Mid-path annotations for this entity, in push order (ADR-0080).
-                let point_annotations: &[&slicer_ir::EntityPointAnnotation] =
-                    point_annotations_by_entity
-                        .get(&entity.entity_id)
-                        .map(|annotations| annotations.as_slice())
-                        .unwrap_or(&[]);
                 // Roll-forward emission: before each kept Move at original
                 // point index k, emit (in push order) every annotation whose
                 // point_index lies in (previous kept index, k]; the previous
@@ -4139,6 +4182,11 @@ impl DefaultGCodeEmitter {
                     }
                 }
 
+                let mut arc_run: Option<ArcRun> = None;
+                // Last emitted point in emitted coordinates + E cursor at that
+                // point: `(x, y, z, e_abs)`.
+                let mut prev_emitted: Option<(f32, f32, f32, f32)> = None;
+
                 // Emit Move commands for each planned vertex.
                 let mut prev_point: Option<slicer_ir::Point3WithWidth> = None;
                 let mut verbose_comment_emitted = false;
@@ -4260,50 +4308,125 @@ impl DefaultGCodeEmitter {
                     }
 
                     let (offset_x, offset_y) = self.extruder_offset_for_tool(active_tool);
-                    let z_value = if let Some(z_ratio) = vertex.z_ratio {
+                    // Per-point factor REPLACES the whole-entity scalar when
+                    // present (fallback, never composition — see ADR-0052).
+                    // Zero-speed roles resolve here, where the active tool
+                    // and live move geometry are in scope (Phase C).
+                    let feedrate = self.resolve_extrusion_feedrate(
+                        role,
+                        state.current_tool,
+                        layer.global_layer_index,
+                        profile
+                            .and_then(|p| p.get(original_index).copied())
+                            .unwrap_or(entity.path.speed_factor),
+                        point.width,
+                        height_delta,
+                        effective_flow_factor,
+                        if vertex.sloped { Some(&seam_cfg) } else { None },
+                    )?;
+                    let emit_x = point.x - offset_x;
+                    let emit_y = point.y - offset_y;
+                    let emit_z = if let Some(z_ratio) = vertex.z_ratio {
                         let z_low = f64::from(layer_z - height_delta);
                         let z_high = f64::from(layer_z);
                         (z_low + (z_high - z_low) * z_ratio) as f32 + z_offset
                     } else {
                         point.z + z_offset
                     };
-                    commands.push(GCodeCommand::Move {
-                        x: Some(point.x - offset_x),
-                        y: Some(point.y - offset_y),
-                        z: Some(z_value),
-                        // Emit E for any non-zero delta. Negative deltas (retracts) were
-                        // previously dropped, which made wipe-tower's `generate_purge_paths`
-                        // retract entity invisible in the live gcode stream.
-                        e: if e_delta != 0.0 {
-                            Some(state.e_position)
+
+                    let buffered = if arc_fitting_allowed
+                        && !vertex.sloped
+                        && has_previous_point
+                        && e_delta > 0.0
+                    {
+                        if let Some((prev_x, prev_y, prev_z, prev_e)) = prev_emitted {
+                            if prev_z == emit_z {
+                                let continues = arc_run.as_ref().is_some_and(|run| {
+                                    run.last_matches(
+                                        point.width,
+                                        effective_flow_factor,
+                                        active_tool,
+                                        feedrate,
+                                    )
+                                });
+                                if !continues {
+                                    flush_arc_run(
+                                        &mut arc_run,
+                                        role,
+                                        self.relative,
+                                        self.gcode_xy_decimals,
+                                        arc_resolution_mm,
+                                        commands,
+                                    );
+                                    arc_run = Some(ArcRun::new(RunStart {
+                                        x: prev_x,
+                                        y: prev_y,
+                                        e_abs_before: prev_e,
+                                    }));
+                                }
+                                arc_run
+                                    .as_mut()
+                                    .expect("arc run initialized")
+                                    .push(RunSegment {
+                                        x: emit_x,
+                                        y: emit_y,
+                                        z: emit_z,
+                                        e_abs: state.e_position,
+                                        f: feedrate,
+                                        width: point.width,
+                                        flow_factor: effective_flow_factor,
+                                        tool: active_tool,
+                                    });
+                                true
+                            } else {
+                                false
+                            }
                         } else {
-                            None
-                        },
-                        // Per-point factor REPLACES the whole-entity scalar when
-                        // present (fallback, never composition — see ADR-0052).
-                        // Zero-speed roles resolve here, where the active tool
-                        // and live move geometry are in scope (Phase C).
-                        f: Some(
-                            self.resolve_extrusion_feedrate(
-                                role,
-                                state.current_tool,
-                                layer.global_layer_index,
-                                profile
-                                    .and_then(|p| p.get(original_index).copied())
-                                    .unwrap_or(entity.path.speed_factor),
-                                point.width,
-                                height_delta,
-                                effective_flow_factor,
-                                if vertex.sloped { Some(&seam_cfg) } else { None },
-                            )?,
-                        ),
-                        role: role.clone(),
-                    });
+                            false
+                        }
+                    } else {
+                        false
+                    };
+
+                    if !buffered {
+                        flush_arc_run(
+                            &mut arc_run,
+                            role,
+                            self.relative,
+                            self.gcode_xy_decimals,
+                            arc_resolution_mm,
+                            commands,
+                        );
+                        commands.push(GCodeCommand::Move {
+                            x: Some(emit_x),
+                            y: Some(emit_y),
+                            z: Some(emit_z),
+                            // Emit E for any non-zero delta. Negative deltas (retracts) were
+                            // previously dropped, which made wipe-tower's `generate_purge_paths`
+                            // retract entity invisible in the live gcode stream.
+                            e: if e_delta != 0.0 {
+                                Some(state.e_position)
+                            } else {
+                                None
+                            },
+                            f: Some(feedrate),
+                            role: role.clone(),
+                        });
+                    }
+                    prev_emitted = Some((emit_x, emit_y, emit_z, state.e_position));
 
                     last_unshifted_xy = Some((point.x, point.y));
                     prev_point = Some(*point);
                     previous_kept_index = original_index as i64;
                 }
+                flush_arc_run(
+                    &mut arc_run,
+                    role,
+                    self.relative,
+                    self.gcode_xy_decimals,
+                    arc_resolution_mm,
+                    commands,
+                );
 
                 // Annotations whose point_index is past the last kept index
                 // roll forward to just after the entity's last Move.

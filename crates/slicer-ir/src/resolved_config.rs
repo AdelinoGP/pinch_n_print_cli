@@ -453,6 +453,30 @@ impl ResolvedConfig {
         }
     }
 
+    /// Whether arc fitting (`enable_arc_fitting`, canonical `coBool`, default
+    /// `false`) is enabled.
+    ///
+    /// Carried in [`ResolvedConfig::extensions`] rather than as a typed field
+    /// so the frozen `RegionMapIR` Postcard layout is untouched. Consumed by
+    /// the emitter's XY-plane `G2`/`G3` arc fitter and by both perimeter
+    /// modules for the canonical `0.2 × resolution` surface-simplification
+    /// tightening (`PerimeterGenerator::process_classic` /
+    /// `process_arachne`). Absent or malformed values read as `false`;
+    /// registry validation rejects non-bool authored values.
+    #[must_use]
+    pub fn enable_arc_fitting(&self) -> bool {
+        match self.extensions.get("enable_arc_fitting") {
+            Some(ConfigValue::Bool(value)) => *value,
+            Some(ConfigValue::Int(0)) => false,
+            Some(ConfigValue::Int(1)) => true,
+            Some(ConfigValue::String(text)) => matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on" | "enabled"
+            ),
+            _ => false,
+        }
+    }
+
     /// Number of initial model layers over which canonical
     /// `GCode::_extrude` linearly ramps from the first-layer speeds to the
     /// per-role speed (`slow_down_layers`, `coInt`, default 0, min 0).
@@ -5379,6 +5403,30 @@ pub const HOST_RUNTIME_KEYS: &[HostRuntimeKey] = &[
         denied_scopes: &[],
         vector_scope: VectorScope::None,
     },
+    // Packet orca-feature-gaps_30: canonical `enable_arc_fitting` (`coBool`,
+    // default false; `PrintConfigDef::init_fff_params` in `PrintConfig.cpp`).
+    // Read by the emitter's ArcFitter (`GCode::_extrude` in `GCode.cpp`) and
+    // by both perimeter modules for the canonical `0.2 × resolution`
+    // tightening (`PerimeterGenerator::process_classic` /
+    // `process_arachne`). Carried in `extensions` to keep the frozen
+    // `RegionMapIR` Postcard layout untouched.
+    HostRuntimeKey {
+        key: "enable_arc_fitting",
+        field_type: "bool",
+        scope: SCOPE_PRINT,
+        default: Some("false"),
+        meta: HostKeyMeta {
+            display: Some("Arc fitting"),
+            group: Some("Quality"),
+            description: Some(
+                "Enable G2/G3 arc moves in G-code by fitting circular arcs to extrusion paths.",
+            ),
+            ..HostKeyMeta::NONE
+        },
+        selector: false,
+        denied_scopes: WHOLE_PRINT_ONLY_SCOPES,
+        vector_scope: VectorScope::None,
+    },
 ];
 
 /// Maps a declared Rust field type onto the config-schema wire vocabulary and
@@ -8340,6 +8388,8 @@ mod scope_eligibility_tests {
         // Packet orca-feature-gaps_23: firmware retraction and Z offset.
         "use_firmware_retraction",
         "z_offset",
+        // Packet orca-feature-gaps_30: arc fitting toggle.
+        "enable_arc_fitting",
     ];
 
     /// AC-1 tool-capable host keys. `nozzle_diameter` and `extruder_offset`

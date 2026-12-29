@@ -943,7 +943,12 @@ impl DefaultGCodeSerializer {
     /// rounding is 0-ULP bit-identical to serial. Absolute mode needs this too:
     /// a retract/unretract emits the updated absolute position, which depends on
     /// everything before the chunk.
-    fn seed_e_accumulator(commands: &[GCodeCommand], start: usize) -> f64 {
+    ///
+    /// Raw `G2`/`G3` arcs emitted by the arc fitter carry an accumulator
+    /// adjustment too: a relative-mode (`M83`) arc carries a delta that adds to
+    /// the accumulator, while an absolute-mode (`M82`) arc carries the new
+    /// cumulative E position and acts as an anchor.
+    fn seed_e_accumulator(commands: &[GCodeCommand], start: usize, relative: bool) -> f64 {
         let mut trailing_deltas: Vec<f64> = Vec::new();
         let mut base = 0.0_f64;
         for cmd in commands[..start].iter().rev() {
@@ -970,6 +975,14 @@ impl DefaultGCodeSerializer {
                     if let Some(val) = parse_g92_e(text) {
                         base = val;
                         break;
+                    }
+                    if let Some(val) = parse_raw_arc_e(text) {
+                        if relative {
+                            trailing_deltas.push(val);
+                        } else {
+                            base = val;
+                            break;
+                        }
                     }
                 }
                 _ => {}
@@ -1092,10 +1105,20 @@ impl DefaultGCodeSerializer {
                 },
                 GCodeCommand::Raw { text } => {
                     // `G92 E<value>` redefines the absolute E position, so it
-                    // resets the accumulator in both extrusion modes. The
-                    // accumulator is unchanged when no E token parses.
+                    // resets the accumulator in both extrusion modes. Raw
+                    // `G2`/`G3` arcs written by the arc fitter carry an E token
+                    // in the stream's active mode: a relative-mode delta adds
+                    // to the accumulator, an absolute-mode position replaces
+                    // it, keeping subsequent `Move`/`Retract` E synced. The
+                    // accumulator is unchanged otherwise.
                     if let Some(val) = parse_g92_e(text) {
                         e_accumulator = val;
+                    } else if let Some(val) = parse_raw_arc_e(text) {
+                        if self.relative {
+                            e_accumulator += val;
+                        } else {
+                            e_accumulator = val;
+                        }
                     }
                     output.push_str(text);
                     output.push('\n');
@@ -1228,7 +1251,7 @@ impl GCodeSerializer for DefaultGCodeSerializer {
                 // needs it because a retract/unretract emits the updated
                 // absolute position.
                 let seed = if start > 0 {
-                    Self::seed_e_accumulator(commands, start)
+                    Self::seed_e_accumulator(commands, start, self.relative)
                 } else {
                     0.0
                 };
@@ -1265,6 +1288,30 @@ fn parse_g92_e(text: &str) -> Option<f64> {
     } else {
         None
     }
+}
+
+/// Parse the `E` token of a raw `G2`/`G3` arc line written by the arc fitter.
+/// Returns the relative delta in `M83` mode and the absolute cumulative
+/// position in `M82` mode; `None` for anything that is not a `G2`/`G3` line
+/// carrying an `E` token.
+#[inline]
+fn parse_raw_arc_e(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let rest = trimmed
+        .strip_prefix("G2")
+        .or_else(|| trimmed.strip_prefix("G3"))?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let e_token = rest
+        .split_whitespace()
+        .find(|tok| tok.starts_with('E') || tok.starts_with('e'))?;
+    let mut chars = e_token.chars();
+    let first = chars.next()?;
+    if !matches!(first, 'E' | 'e') {
+        return None;
+    }
+    chars.as_str().parse::<f64>().ok()
 }
 
 #[inline]
@@ -1968,10 +2015,11 @@ mod tests {
         // `spiral_mode`; packet 49 deleted 4 XY/elephant-foot compensation
         // rows; packet 50 deleted 2 polyhole rows; packet 63 deleted
         // `gap_fill_target`; packet 31 deleted the eleven scarf/seam/wipe
-        // padding twins) shrink the padding table to 18 rows, so the fixture
-        // takes 78 real keys to keep every remaining padding row load-bearing:
-        // pre-padding accepted stays below 96 and the padding loop must
-        // still reach CONFIG_BLOCK_ACCEPTED_TARGET.
+        // padding twins; packet 30 deleted `enable_arc_fitting`) shrink the
+        // padding table to 17 rows, so the fixture takes 79 real keys to keep
+        // every remaining padding row load-bearing: pre-padding accepted stays
+        // below 96 and the padding loop must still reach
+        // CONFIG_BLOCK_ACCEPTED_TARGET.
         let real_keys: Vec<&str> = reference_keys
             .into_iter()
             .filter(|key| {
@@ -1980,7 +2028,7 @@ mod tests {
                         .iter()
                         .any(|(padding, _)| padding == key)
             })
-            .take(78)
+            .take(79)
             .collect();
         for key in &real_keys {
             cfg.insert((*key).to_string(), ConfigValue::Bool(true));

@@ -99,11 +99,26 @@ impl LayerModule for ClassicPerimeters {
 
         let perimeter_arc_tolerance = config.require_float("perimeter_arc_tolerance")? as f32;
         let resolution = config.require_float("resolution")? as f32;
+        // Canonical `PerimeterGenerator::process_classic`: arc fitting
+        // tightens the surface simplification resolution by 0.2× unless fuzzy
+        // skin is enabled. Fuzzy skin runs in its own module (`fuzzy-skin`),
+        // so no `has_fuzzy_skin` flag reaches this perimeter stage today and
+        // the `!has_fuzzy_skin` conjunct is explicitly always true until a
+        // flag is exposed.
+        let enable_arc_fitting = config.get_bool("enable_arc_fitting").unwrap_or(false);
+        let has_fuzzy_skin = false;
+        let effective_resolution_mm = if enable_arc_fitting && !has_fuzzy_skin {
+            0.2 * resolution
+        } else {
+            resolution
+        };
 
         Ok(Self {
             wall_loops,
             perimeter_arc_tolerance,
-            resolution_units: slicer_sdk::contour_resolution::tolerance_units(resolution),
+            resolution_units: slicer_sdk::contour_resolution::tolerance_units(
+                effective_resolution_mm,
+            ),
         })
     }
 

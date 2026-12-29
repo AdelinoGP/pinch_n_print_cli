@@ -247,6 +247,7 @@ const CLASSIC_FALLBACKS: &[(&str, CodeFallback)] = &[
     ("top_shell_layers", HostOwned),
     ("top_surface_expansion", HostOwned),
     ("spiral_mode", HostOwned), // host key (S9): no manifest default; get_bool(..).unwrap_or(false)
+    ("enable_arc_fitting", HostOwned), // host key (S9): no manifest default; get_bool(..).unwrap_or(false)
     ("sparse_infill_density", Float(20.0)), // get_float(..).unwrap_or(20.0)
     // Packet 185 (AC-5): the defaults moved to the canonical auto-0 sentinel.
     // `legacy_line_width` (run_perimeters) routes an absent/zero `line_width`
@@ -419,6 +420,7 @@ const ARACHNE_FALLBACKS: &[(&str, CodeFallback)] = &[
     ("top_shell_layers", HostOwned),
     ("top_surface_expansion", HostOwned),
     ("spiral_mode", HostOwned), // host key (S9): no manifest default; get_bool(..).unwrap_or(false)
+    ("enable_arc_fitting", HostOwned), // host key (S9): no manifest default; get_bool(..).unwrap_or(false)
     ("sparse_infill_density", Float(20.0)),
     ("only_one_wall_top", Bool(false)),
     ("only_one_wall_first_layer", Bool(false)),
