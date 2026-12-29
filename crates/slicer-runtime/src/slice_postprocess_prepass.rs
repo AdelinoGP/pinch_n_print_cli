@@ -209,6 +209,12 @@ pub fn commit_shell_classification_builtin(
     // so iteration order is already plan-order.
     let timelines = build_region_timelines(&new_vec, &raft_layer_indices);
 
+    // Collective neighbour geometry for `interface_shells = false` (canonical
+    // default): one union per slice index over every region's reference
+    // footprint, computed once before the per-timeline loop so every timeline
+    // sees identical shared cover geometry regardless of iteration order.
+    let collective_polys = collective_neighbour_polygons(&new_vec);
+
     // Per-region computation produces a Vec<(slice_idx, RegionUpdate)> tagged
     // with the region's full source key. Reads are against the immutable
     // `new_vec` snapshot — Pass 1 and Pass 2 both consume the original
@@ -224,6 +230,8 @@ pub fn commit_shell_classification_builtin(
             let params =
                 resolve_opening_params(region_map.as_ref(), source_key, timeline, &new_vec);
             let mode = resolve_shell_mode(region_map.as_ref(), source_key, timeline, &new_vec)?;
+            let interface_shells =
+                resolve_interface_shells(region_map.as_ref(), source_key, timeline, &new_vec);
             let vertical = (mode == EnsureVerticalShellMode::All).then(|| {
                 resolve_vertical_shell_params(region_map.as_ref(), source_key, timeline, &new_vec)
             });
@@ -237,6 +245,8 @@ pub fn commit_shell_classification_builtin(
                 params,
                 mode,
                 vertical.as_ref(),
+                interface_shells,
+                &collective_polys,
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -728,6 +738,8 @@ fn compute_region_updates(
     k_bot: u8,
     params: ShellClassificationParams,
 ) -> Result<Vec<RegionEdit>, ShellClassificationError> {
+    let collective_polys = collective_neighbour_polygons(snapshot);
+    let interface_shells = resolve_interface_shells(region_map, source_key, timeline, snapshot);
     compute_region_updates_for_mode(
         snapshot,
         region_map,
@@ -738,6 +750,8 @@ fn compute_region_updates(
         params,
         EnsureVerticalShellMode::None,
         None,
+        interface_shells,
+        &collective_polys,
     )
 }
 
@@ -755,6 +769,8 @@ fn compute_region_updates_for_mode(
     params: ShellClassificationParams,
     mode: EnsureVerticalShellMode,
     vertical_params: Option<&VerticalShellParams>,
+    interface_shells: bool,
+    collective_polys: &[Vec<ExPolygon>],
 ) -> Result<Vec<RegionEdit>, ShellClassificationError> {
     // Pass 2 shrinks the shell shadow by one complete extrusion line width.
     // That width and Pass 1's opening radius are two different canonical
@@ -785,18 +801,35 @@ fn compute_region_updates_for_mode(
             };
             let r_polys = region_polys(&snapshot[slice_idx]);
 
-            let upper_polys = timeline
-                .get(pos + 1)
-                .map(|&up_idx| region_polys(&snapshot[up_idx]))
-                .unwrap_or_default();
+            // Canonical `detect_surfaces_type`: with `interface_shells = false`
+            // (canonical default) the upper/bottom diffs see the collective
+            // union of every region/object on the adjacent layer; with `true`
+            // they see only the same-timeline region polygons (self-standing
+            // bodies, which also yields the canonical extra bottom on other
+            // material).
+            let upper_polys = match timeline.get(pos + 1) {
+                Some(&up_idx) if !interface_shells => {
+                    collective_polys.get(up_idx).cloned().unwrap_or_default()
+                }
+                Some(&up_idx) => region_polys(&snapshot[up_idx]),
+                None => Vec::new(),
+            };
             // Canonical `detect_surfaces_type` diffs this region's printable
             // slices against `lower_layer->lslices`, the lower layer's
             // reference footprint: on an elephant-foot-compensated layer that
-            // is the un-compensated outline (packet 60, D8).
+            // is the un-compensated outline (packet 60, D8). At
+            // `interface_shells = true` the source narrows to the region's own
+            // previous-timeline polygons (canonical's same-region lower diff
+            // unioned with its extra non-bridging bottom).
             let lower_polys = if pos == 0 {
                 Vec::new()
+            } else if interface_shells {
+                region_polys(&snapshot[timeline[pos - 1]])
             } else {
-                snapshot[timeline[pos - 1]].object_reference_footprint(&source_key.object_id)
+                collective_polys
+                    .get(timeline[pos - 1])
+                    .cloned()
+                    .unwrap_or_default()
             };
 
             let mut update = RegionUpdate::default();
@@ -3099,6 +3132,60 @@ fn convert_small_sparse_islands(slices: &mut [SliceIR], region_map: &slicer_ir::
     }
 }
 
+/// Collective neighbour polygons for `interface_shells = false`: one entry per
+/// snapshot slice index, the union of every region's reference footprint
+/// (`uncompensated_polygons` when present, else `polygons`). Canonical
+/// `PrintObject::detect_surfaces_type` compares a region against
+/// `upper_layer->lslices` / `lower_layer->lslices` when interface shells are
+/// disabled; this port's slice list holds every object's regions together, so
+/// the collective index covers all timelines present on the slice.
+fn collective_neighbour_polygons(snapshot: &[SliceIR]) -> Vec<Vec<ExPolygon>> {
+    snapshot
+        .iter()
+        .map(|slice| {
+            let mut polys = Vec::new();
+            let mut only_source: Option<&[ExPolygon]> = None;
+            let mut contributors = 0usize;
+            for region in &slice.regions {
+                let source = region
+                    .uncompensated_polygons
+                    .as_deref()
+                    .unwrap_or(&region.polygons);
+                if contributors == 0 {
+                    only_source = Some(source);
+                }
+                contributors += 1;
+                polys.extend(source.iter().cloned());
+            }
+            // Single-contributor slices keep the raw reference footprint
+            // byte-for-byte (no clipper normalisation), so the canonical
+            // default is identity on single-body prints.
+            if contributors <= 1 {
+                only_source.map(<[ExPolygon]>::to_vec).unwrap_or_default()
+            } else {
+                union_ex(&polys)
+            }
+        })
+        .collect()
+}
+
+/// Resolve canonical `detect_surfaces_type`'s effective interface-shells gate
+/// for a region timeline. The key rides `ResolvedConfig::extensions` (canonical
+/// default `false`); canonical ANDs it with `!spiral_mode`. Missing key or
+/// missing plan entry resolves to `false`.
+fn resolve_interface_shells(
+    region_map: &slicer_ir::RegionMapIR,
+    source_key: &SupportSourceKey,
+    timeline: &[usize],
+    slices: &[SliceIR],
+) -> bool {
+    let Some(config) = first_timeline_config(region_map, source_key, timeline, slices) else {
+        return false;
+    };
+    let spiral_mode = read_extension_bool(config, "spiral_mode").unwrap_or(false);
+    config.interface_shells() && !spiral_mode
+}
+
 fn resolve_shell_counts(
     region_map: &slicer_ir::RegionMapIR,
     source_key: &SupportSourceKey,
@@ -3250,14 +3337,37 @@ mod tests {
             schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
             global_layer_index: index,
             z: 0.2 * (index + 1) as f32,
-            regions: vec![SlicedRegion {
-                object_id: String::from("o"),
-                region_id: 0,
-                polygons: polygons.clone(),
-                infill_areas: polygons,
-                ..Default::default()
-            }],
+            regions: vec![object_region("o", polygons)],
         }
+    }
+
+    fn object_region(object_id: &str, polygons: Vec<ExPolygon>) -> SlicedRegion {
+        SlicedRegion {
+            object_id: object_id.to_owned(),
+            region_id: 0,
+            polygons: polygons.clone(),
+            infill_areas: polygons,
+            ..Default::default()
+        }
+    }
+
+    fn layered_slice(index: u32, regions: Vec<SlicedRegion>) -> SliceIR {
+        SliceIR {
+            schema_version: CURRENT_SLICE_IR_SCHEMA_VERSION,
+            global_layer_index: index,
+            z: 0.2 * (index + 1) as f32,
+            regions,
+        }
+    }
+
+    fn interface_shells_config(flag: Option<bool>) -> ResolvedConfig {
+        let mut config = shell_test_config(None, 1, 1);
+        if let Some(flag) = flag {
+            config
+                .extensions
+                .insert("interface_shells".to_owned(), ConfigValue::Bool(flag));
+        }
+        config
     }
 
     /// Ordered `(paint_semantic_name, value)` chain fixture, mirroring the
@@ -3479,6 +3589,274 @@ mod tests {
             );
             assert_eq!(baseline, again, "shell classification output is not stable");
         }
+    }
+
+    /// AC-2 (packet orca-feature-gaps_47): with `interface_shells = false` (the
+    /// canonical default) object `b`'s upper layer covers object `a`'s exposed
+    /// right-half ring, so `a`'s lower top diff is empty; at `true` the
+    /// self-standing same-timeline source restores the x∈[10,20] mm strip.
+    /// Repeated `false` runs serialize byte-identically.
+    #[test]
+    fn interface_shells_false_uses_collective_upper_cover() {
+        let make = || {
+            vec![
+                layered_slice(
+                    0,
+                    vec![
+                        object_region("a", vec![rect(0.0, 20.0)]),
+                        object_region("b", vec![rect(0.0, 20.0)]),
+                    ],
+                ),
+                layered_slice(
+                    1,
+                    vec![
+                        object_region("a", vec![rect(0.0, 10.0)]),
+                        object_region("b", vec![rect(0.0, 20.0)]),
+                    ],
+                ),
+            ]
+        };
+        let a_key = source_key("a", 0, Vec::new());
+        let b_key = source_key("b", 0, Vec::new());
+
+        let false_run = commit_with_config(make(), interface_shells_config(Some(false)))
+            .expect("interface_shells=false commit");
+        let a_lower = false_run[0].find_region(&a_key).expect("a lower region");
+        assert!(
+            a_lower.top_solid_fill.is_empty(),
+            "false: a's exposed ring is covered by b's upper layer; got {:.3} mm²",
+            area_mm2(&a_lower.top_solid_fill)
+        );
+        let b_lower = false_run[0].find_region(&b_key).expect("b lower region");
+        assert!(b_lower.top_solid_fill.is_empty());
+
+        let true_run = commit_with_config(make(), interface_shells_config(Some(true)))
+            .expect("interface_shells=true commit");
+        let a_lower = true_run[0].find_region(&a_key).expect("a lower region");
+        let top = a_lower.top_solid_fill.as_slice();
+        assert!(
+            !top.is_empty(),
+            "true: a's self-standing ring must be stamped"
+        );
+        assert!(
+            (min_x_mm(top) - 10.0).abs() < 0.05,
+            "true: strip starts at x=10 mm, got {}",
+            min_x_mm(top)
+        );
+        assert!(
+            (area_mm2(top) - 100.0).abs() < 1.0,
+            "true: strip is the 10x10 mm right half, got {:.3} mm²",
+            area_mm2(top)
+        );
+
+        let repeated = commit_with_config(make(), interface_shells_config(Some(false)))
+            .expect("repeated interface_shells=false commit");
+        assert_eq!(
+            serde_json::to_vec(&false_run).expect("serialize false run"),
+            serde_json::to_vec(&repeated).expect("serialize repeated false run"),
+            "repeated false runs must be identical"
+        );
+    }
+
+    /// AC-3 (packet orca-feature-gaps_47): object `a`'s upper layer overhangs
+    /// its own lower layer but rests on object `b`'s lower layer. At
+    /// `interface_shells = true` the same-timeline lower source stamps the
+    /// x∈[10,20] mm overhang as non-bridging bottom (canonical extra bottom on
+    /// other material); `false` subtracts the collective lower union and
+    /// stamps nothing.
+    #[test]
+    fn interface_shells_true_marks_bottom_on_other_material() {
+        let make = || {
+            vec![
+                layered_slice(
+                    0,
+                    vec![
+                        object_region("a", vec![rect(0.0, 10.0)]),
+                        object_region("b", vec![rect(0.0, 20.0)]),
+                    ],
+                ),
+                layered_slice(
+                    1,
+                    vec![
+                        object_region("a", vec![rect(0.0, 20.0)]),
+                        object_region("b", vec![rect(0.0, 20.0)]),
+                    ],
+                ),
+            ]
+        };
+        let a_key = source_key("a", 0, Vec::new());
+
+        let true_run = commit_with_config(make(), interface_shells_config(Some(true)))
+            .expect("interface_shells=true commit");
+        let a_upper = true_run[1].find_region(&a_key).expect("a upper region");
+        let bottom = a_upper.bottom_solid_fill.as_slice();
+        assert!(
+            !bottom.is_empty(),
+            "true: the overhang resting on object b must be stamped as bottom"
+        );
+        assert!(
+            (min_x_mm(bottom) - 10.0).abs() < 0.05,
+            "true: bottom strip starts at x=10 mm, got {}",
+            min_x_mm(bottom)
+        );
+        assert!(
+            (area_mm2(bottom) - 100.0).abs() < 1.0,
+            "true: bottom strip is the 10x10 mm overhang, got {:.3} mm²",
+            area_mm2(bottom)
+        );
+
+        let false_run = commit_with_config(make(), interface_shells_config(Some(false)))
+            .expect("interface_shells=false commit");
+        let a_upper = false_run[1].find_region(&a_key).expect("a upper region");
+        assert!(
+            a_upper.bottom_solid_fill.is_empty(),
+            "false: object b's lower layer covers the overhang; got {:.3} mm²",
+            area_mm2(&a_upper.bottom_solid_fill)
+        );
+    }
+
+    /// AC-4 (packet orca-feature-gaps_47): on a single-object cuboid (one
+    /// timeline) the collective union at each neighbour equals the region's own
+    /// reference footprint, so the key unset, explicit `false`, and explicit
+    /// `true` all serialize byte-identically and retain the pre-packet
+    /// top/bottom shell placement.
+    #[test]
+    fn interface_shells_defaults_are_identity_single_region() {
+        let slices = flat_box_slices(3, 20.0);
+        let unset = commit_with_config(slices.clone(), shell_test_config(None, 1, 1))
+            .expect("unset baseline commit");
+        let explicit_false =
+            commit_with_config(slices.clone(), interface_shells_config(Some(false)))
+                .expect("explicit false commit");
+        let explicit_true = commit_with_config(slices, interface_shells_config(Some(true)))
+            .expect("explicit true commit");
+
+        let expected = serde_json::to_vec(&unset).expect("serialize baseline");
+        assert_eq!(
+            expected,
+            serde_json::to_vec(&explicit_false).expect("serialize explicit false"),
+            "unset must equal explicit false"
+        );
+        assert_eq!(
+            expected,
+            serde_json::to_vec(&explicit_true).expect("serialize explicit true"),
+            "default false must equal true on a one-timeline cuboid"
+        );
+
+        assert!(!unset[0].regions[0].bottom_solid_fill.is_empty());
+        assert!(unset[0].regions[0].top_solid_fill.is_empty());
+        assert!(unset[1].regions[0].top_solid_fill.is_empty());
+        assert!(unset[1].regions[0].bottom_solid_fill.is_empty());
+        assert!(!unset[2].regions[0].top_solid_fill.is_empty());
+        assert!(unset[2].regions[0].bottom_solid_fill.is_empty());
+    }
+
+    /// AC-N1 (packet orca-feature-gaps_47): two bodies with disjoint footprints
+    /// never cover each other, so the collective union and the same-timeline
+    /// source produce identical committed slices while both expose non-empty
+    /// top rings.
+    #[test]
+    fn interface_shells_disjoint_objects_unaffected() {
+        let make = || {
+            vec![
+                layered_slice(
+                    0,
+                    vec![
+                        object_region("a", vec![rect(0.0, 10.0)]),
+                        object_region("b", vec![rect(20.0, 40.0)]),
+                    ],
+                ),
+                layered_slice(
+                    1,
+                    vec![
+                        object_region("a", vec![rect(0.0, 5.0)]),
+                        object_region("b", vec![rect(20.0, 30.0)]),
+                    ],
+                ),
+            ]
+        };
+        let a_key = source_key("a", 0, Vec::new());
+        let b_key = source_key("b", 0, Vec::new());
+        let false_run = commit_with_config(make(), interface_shells_config(Some(false)))
+            .expect("interface_shells=false commit");
+        let true_run = commit_with_config(make(), interface_shells_config(Some(true)))
+            .expect("interface_shells=true commit");
+        assert_eq!(
+            serde_json::to_vec(&false_run).expect("serialize false"),
+            serde_json::to_vec(&true_run).expect("serialize true"),
+            "disjoint bodies must be byte-identical with interface_shells off vs on"
+        );
+        let a_top = &false_run[0]
+            .find_region(&a_key)
+            .expect("a lower")
+            .top_solid_fill;
+        let b_top = &false_run[0]
+            .find_region(&b_key)
+            .expect("b lower")
+            .top_solid_fill;
+        assert!(
+            !a_top.is_empty() && !b_top.is_empty(),
+            "fixture must exercise non-empty top rings"
+        );
+        assert!((min_x_mm(a_top) - 5.0).abs() < 0.05);
+        assert!((min_x_mm(b_top) - 30.0).abs() < 0.05);
+    }
+
+    /// Packet drift reconciliation: per-region resolution reads each timeline's
+    /// own config, and canonical `detect_surfaces_type`'s `!spiral_mode`
+    /// conjunct disables interface shells when spiral mode is on (the key is
+    /// live on master since packet 25).
+    #[test]
+    fn interface_shells_resolves_per_region_with_spiral_conjunct() {
+        let slices = vec![layered_slice(
+            0,
+            vec![
+                object_region("a", vec![rect(0.0, 10.0)]),
+                object_region("b", vec![rect(0.0, 10.0)]),
+                object_region("c", vec![rect(0.0, 10.0)]),
+            ],
+        )];
+        let mut region_map = RegionMapIR::default();
+        let mut a_config = interface_shells_config(Some(true));
+        let a_id = region_map.intern_config(a_config.clone());
+        a_config
+            .extensions
+            .insert("spiral_mode".to_owned(), ConfigValue::Bool(true));
+        let b_id = region_map.intern_config(a_config);
+        let c_id = region_map.intern_config(interface_shells_config(None));
+        for (object, config) in [("a", a_id), ("b", b_id), ("c", c_id)] {
+            region_map.entries.insert(
+                RegionKey {
+                    global_layer_index: 0,
+                    object_id: object.to_owned(),
+                    region_id: 0,
+                    variant_chain: Vec::new(),
+                },
+                slicer_ir::RegionPlan {
+                    config,
+                    ..Default::default()
+                },
+            );
+        }
+        let timeline = [0usize];
+        assert!(resolve_interface_shells(
+            &region_map,
+            &source_key("a", 0, Vec::new()),
+            &timeline,
+            &slices
+        ));
+        assert!(!resolve_interface_shells(
+            &region_map,
+            &source_key("b", 0, Vec::new()),
+            &timeline,
+            &slices
+        ));
+        assert!(!resolve_interface_shells(
+            &region_map,
+            &source_key("c", 0, Vec::new()),
+            &timeline,
+            &slices
+        ));
     }
 
     /// Canonical's extra-bridge-layer pass converts

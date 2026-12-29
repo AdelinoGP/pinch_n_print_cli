@@ -179,7 +179,6 @@ pub const ORCA_CONFIG_PADDING: &[(&str, &str)] = &[
     ("fuzzy_skin", "disabled_fuzzy"),
     ("reduce_crossing_wall", "0"),
     ("max_travel_detour_distance", "0"),
-    ("interface_shells", "0"),
     ("fuzzy_skin_mode", "displacement"),
     ("is_infill_first", "0"),
     ("top_surface_density", "100%"),

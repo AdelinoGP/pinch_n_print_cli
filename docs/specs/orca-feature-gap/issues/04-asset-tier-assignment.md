@@ -354,7 +354,7 @@ findings (the one flagged row was a stale-asset artifact).
 | `wiping_volumes_extruders` | X | out of scope — dead in canonical |
 
 ### Multimaterial / Multimaterial advanced
-| `interface_shells` | B | classic-perimeters (shell planning, PrintObject.cpp) — **in packet 301** by ticket 83 |
+| `interface_shells` | B | **implemented** by packet `orca-feature-gaps_47` (P76, 2026-12-28): `HOST_RUNTIME_KEYS` bool default `false` (object-capable, denied at extruder/tool scopes), host prepass `PrePass::ShellClassification` Pass-1 neighbour-source gate (collective all-regions/objects union at `false`, same-timeline region neighbour at `true`, canonical `!spiral_mode` conjunct); defaults byte-identical on single-body prints; padding twin `interface_shells` deleted; `DEV-249` records the cross-object collective scope and vertical-shell/perimeter-mask/reslice non-borrows |
 | `interlocking_beam` | C | new interlocking module |
 | `interlocking_beam_layer_count` | C | new interlocking module |
 | `interlocking_beam_width` | C | new interlocking module |
