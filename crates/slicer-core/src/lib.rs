@@ -92,7 +92,9 @@ pub use stage_io::{
 };
 #[cfg(feature = "host-algos")]
 pub use triangle_mesh_slicer::slice_mesh_ex_parallel;
-pub use triangle_mesh_slicer::{slice_mesh_ex, sort_slice_planes, SlicePlaneError};
+pub use triangle_mesh_slicer::{
+    slice_mesh_ex, slice_mesh_ex_with_mode, sort_slice_planes, SlicePlaneError,
+};
 
 /// Applies a 4×4 column-major transform `matrix` to point `p`.
 ///

@@ -21,10 +21,11 @@ use crate::polygon_ops::{
     clip_polylines, difference, intersection, offset, opening_ex, OffsetJoinType,
 };
 use crate::slice_mesh_ex;
-use crate::triangle_mesh_slicer::apply_slice_closing_radius;
+use crate::slice_mesh_ex_with_mode;
+use crate::triangle_mesh_slicer::{apply_slice_closing_radius, close_holes_in_expolygons};
 use slicer_ir::{
     ConfigValue, ExPolygon, GlobalLayer, IndexedTriangleSet, MeshIR, ObjectId, ObjectMesh, Point2,
-    Polygon, RegionKey, RegionMapIR, ResolvedConfig, SliceIR, SlicedRegion,
+    Polygon, RegionKey, RegionMapIR, ResolvedConfig, SliceIR, SlicedRegion, SlicingMode,
     CURRENT_SLICE_IR_SCHEMA_VERSION,
 };
 
@@ -60,6 +61,13 @@ pub enum LayerSliceError {
     /// `PrePass::Slice` was invoked before `PrePass::LayerPlanning` committed
     /// `LayerPlanIR`.
     MissingLayerPlan,
+    /// The region's resolved config carried an invalid `slicing_mode` value.
+    InvalidSlicingMode {
+        /// Object whose region config carried the invalid value.
+        object_id: ObjectId,
+        /// Structured rejection message naming the key and bad value.
+        message: String,
+    },
 }
 
 impl fmt::Display for LayerSliceError {
@@ -87,6 +95,10 @@ impl fmt::Display for LayerSliceError {
             Self::MissingLayerPlan => write!(
                 f,
                 "PrePass::Slice ran before PrePass::LayerPlanning committed LayerPlanIR"
+            ),
+            Self::InvalidSlicingMode { object_id, message } => write!(
+                f,
+                "PrePass::Slice object '{object_id}' has an invalid slicing_mode: {message}"
             ),
         }
     }
@@ -1089,7 +1101,7 @@ fn execute_prepass_slice_single_layer_impl(
                 object_id: active.object_id.clone(),
             })?;
 
-        let slice_closing_radius_mm = if let Some(rm) = region_map {
+        let region_config = if let Some(rm) = region_map {
             let key = RegionKey {
                 global_layer_index: layer.index,
                 object_id: active.object_id.clone(),
@@ -1114,16 +1126,32 @@ fn execute_prepass_slice_single_layer_impl(
                     layer.index, active.object_id, active.region_id,
                 );
             }
-            match entry {
-                Some(_) => rm.config_for(&key).slice_closing_radius,
-                None => 0.0_f32,
-            }
+            entry.map(|_| rm.config_for(&key))
         } else {
-            0.0_f32
+            None
+        };
+
+        let slice_closing_radius_mm =
+            region_config.map_or(0.0_f32, |config| config.slice_closing_radius);
+        let slicing_mode = match region_config {
+            Some(config) => {
+                config
+                    .slicing_mode()
+                    .map_err(|error| LayerSliceError::InvalidSlicingMode {
+                        object_id: active.object_id.clone(),
+                        message: error.to_string(),
+                    })?
+            }
+            None => SlicingMode::Regular,
         };
 
         let raw_polygons = match cache.and_then(|c| c.raw_polygons.get(&active.object_id)) {
-            Some(cached) => cached.clone(),
+            Some(cached) => match slicing_mode {
+                // The batch cache carries the default (EvenOdd) union; close
+                // holes under the Positive fill rule for this region.
+                SlicingMode::CloseHoles => close_holes_in_expolygons(cached),
+                SlicingMode::Regular | SlicingMode::EvenOdd => cached.clone(),
+            },
             None => {
                 // No batch cache (direct call / test harness): sample this
                 // object layer at its canonical `compute_slice_z` plane.
@@ -1143,7 +1171,8 @@ fn execute_prepass_slice_single_layer_impl(
                     lo: error.lo,
                     hi: error.hi,
                 })?;
-                let mut sliced = slice_mesh_ex(&object_world_mesh(object), &[plane_z]);
+                let mut sliced =
+                    slice_mesh_ex_with_mode(&object_world_mesh(object), &[plane_z], slicing_mode);
                 sliced.pop().unwrap_or_default()
             }
         };

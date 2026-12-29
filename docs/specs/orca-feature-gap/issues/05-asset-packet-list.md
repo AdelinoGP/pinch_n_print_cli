@@ -717,9 +717,11 @@ only live consumer is the variable-layer-height envelope the port lacks
 06 + 125** (fold candidate with 141 at claim time — same envelope). The
 authoring ticket for the key is 144, not 75.
 
-### P69 — Others / Special mode — layer-planner (2 keys, Tier B)
+### P69 — Others / Special mode — layer-planner → slicer-core prepass (1 key in, Tier B)
 
-`print_sequence`, `slicing_mode`
+**Implemented as packet `296-slicing-mode` / `orca-feature-gaps_42_slicing-mode-prepass`: 1 key in (`slicing_mode`), owner corrected from `layer-planner` to the slicer-core prepass; `print_sequence` folded into ticket 124 (sequential printing).**
+
+`slicing_mode`
 
 ### P70 — Quality / Precision — layer-planner (1 keys, Tier B)
 

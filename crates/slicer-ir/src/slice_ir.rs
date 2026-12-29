@@ -3220,6 +3220,58 @@ impl SupportType {
     }
 }
 
+/// Mesh-slice fill rule (`slicing_mode`, canonical `PrintObjectConfig` coEnum).
+///
+/// Mirrors OrcaSlicer's `PrintConfigDef::init_fff_params` domain
+/// (`regular`, `even_odd`, `close_holes`, default `regular`) and the
+/// `MeshSlicingParams::SlicingMode` domain shape (`Regular`, `EvenOdd`,
+/// `Positive`; the spiral-only `PositiveLargestContour` is not borrowed).
+/// `CloseHoles` maps to the `Positive` union branch in the mesh slicer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SlicingMode {
+    /// Canonical `regular` / `SlicingMode::Regular` (default). Shares the
+    /// port's EvenOdd union path; valid manifold meshes are identical to
+    /// NonZero (recorded simplification).
+    #[default]
+    #[serde(rename = "regular")]
+    Regular,
+    /// Canonical `even_odd` / `SlicingMode::EvenOdd`: EvenOdd union path.
+    #[serde(rename = "even_odd")]
+    EvenOdd,
+    /// Canonical `close_holes` / `SlicingMode::Positive`: orient all rings CCW
+    /// and union under `FillRule::Positive`, closing holes.
+    #[serde(rename = "close_holes")]
+    CloseHoles,
+}
+
+/// Canonical `slicing_mode` enum spellings, in declaration order.
+pub const SLICING_MODE_VALUES: &[&str] = &["regular", "even_odd", "close_holes"];
+
+impl SlicingMode {
+    /// The exact canonical `slicing_mode` spelling for this value.
+    #[must_use]
+    pub const fn as_canonical_str(self) -> &'static str {
+        match self {
+            SlicingMode::Regular => "regular",
+            SlicingMode::EvenOdd => "even_odd",
+            SlicingMode::CloseHoles => "close_holes",
+        }
+    }
+
+    /// Parse a canonical `slicing_mode` spelling. Returns `None` for anything
+    /// outside the canonical domain; config resolution rejects unknown values
+    /// with a structured error naming the key.
+    #[must_use]
+    pub fn from_canonical_str(value: &str) -> Option<Self> {
+        match value {
+            "regular" => Some(SlicingMode::Regular),
+            "even_odd" => Some(SlicingMode::EvenOdd),
+            "close_holes" => Some(SlicingMode::CloseHoles),
+            _ => None,
+        }
+    }
+}
+
 /// Canonical support-family identifier for the tree family.
 pub const SUPPORT_FAMILY_TREE: &str = "tree";
 /// Canonical support-family identifier for the traditional family.

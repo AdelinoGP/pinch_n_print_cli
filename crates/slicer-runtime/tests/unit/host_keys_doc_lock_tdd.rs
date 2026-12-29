@@ -1565,3 +1565,49 @@ fn packet31_scarf_seam_and_wipe_keys_match_host_runtime_declarations() {
         "wipe_inward_distance bounds documented"
     );
 }
+
+/// Packet orca-feature-gaps_42: lock `slicing_mode` in `host-keys.toml` against
+/// its `HOST_RUNTIME_KEYS` declaration and default accessor.
+#[test]
+fn slicing_mode_matches_host_runtime_declaration() {
+    let rows = slicer_ir::resolved_config::HOST_RUNTIME_KEYS;
+    let row = rows
+        .iter()
+        .find(|row| row.key == "slicing_mode")
+        .expect("HOST_RUNTIME_KEYS must declare slicing_mode");
+    assert_eq!(row.field_type, "string");
+    assert_eq!(row.scope, "print");
+    assert_eq!(row.default, Some("regular"));
+    assert_eq!(row.meta.wire_type, Some("enum"));
+    assert_eq!(
+        row.meta.values,
+        ["regular", "even_odd", "close_holes"].as_slice()
+    );
+    assert_eq!(row.denied_scopes, ["extruder", "tool"]);
+    assert_eq!(row.vector_scope, slicer_ir::VectorScope::None);
+
+    let v = host_keys();
+    let doc = &v["host_runtime"]["slicing_mode"];
+    assert_eq!(doc["type"].as_str(), Some("enum"));
+    assert_eq!(doc["default"].as_str(), Some("regular"));
+    assert_eq!(
+        doc["values"]
+            .as_array()
+            .expect("host-keys.toml slicing_mode values must be a list")
+            .iter()
+            .map(|value| value.as_str().expect("string value"))
+            .collect::<Vec<_>>(),
+        ["regular", "even_odd", "close_holes"]
+    );
+
+    let mut config = ResolvedConfig::default();
+    assert_eq!(config.slicing_mode(), Ok(slicer_ir::SlicingMode::Regular));
+    config.extensions.insert(
+        "slicing_mode".to_owned(),
+        ConfigValue::String("close_holes".to_owned()),
+    );
+    assert_eq!(
+        config.slicing_mode(),
+        Ok(slicer_ir::SlicingMode::CloseHoles)
+    );
+}

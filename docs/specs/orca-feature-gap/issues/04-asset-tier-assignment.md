@@ -134,7 +134,7 @@ source-missing `*_filament_id` siblings − ticket 89's preset-management
 | Strength / Infill, pattern-specific | A | infill modules | canonical `Fill.cpp::group_fills` |
 | Strength / Top/bottom shells | A/B | infill modules (pattern/density) + object-level solid-fill planning (thickness) | canonical `Fill.cpp::group_fills` vs `PrintObject.cpp::discover_vertical_shells` |
 | Strength / Advanced (Strength) | B | infill modules + object-level planning | `combine_infill`, `discover_vertical_shells` in PrintObject.cpp |
-| Others / Special mode | B | emitter (spiral, timelapse) + layer-planner (print_sequence, slicing_mode) + wipe-tower (timelapse_type) | canonical SpiralVase.cpp, Print.cpp object ordering, PrintObjectSlice.cpp; `spiral_mode` is cross-cutting |
+| Others / Special mode | B | emitter (spiral, timelapse) + **slicer-core prepass** (`slicing_mode`; owner corrected from layer-planner — no slicing behaviour lives in that module) + ticket 124 sequential printing (`print_sequence`, folded from P69 at claim time) + wipe-tower (timelapse_type) | canonical SpiralVase.cpp, Print.cpp object ordering, PrintObjectSlice.cpp; `spiral_mode` is cross-cutting; `slicing_mode` lands in the prepass mesh-slice fill-rule union (packet `296-slicing-mode`) |
 | Speed / Acceleration, Jerk, Advanced, Other layers, Initial layer | B | **crates/slicer-gcode** (host emitter) | canonical `GCode::_extrude`, `GCodeWriter::set_print_acceleration` / `set_jerk_xy`, PressureEqualizer.cpp |
 | Others / G-code output | B | crates/slicer-gcode (6) + host export orchestration (1) | canonical GCodeWriter.cpp, GCode.cpp, Print.cpp::output_filename; `gcode_add_line_number` is GUI post-processor → host export |
 | Others / Post-processing Scripts | B | host export orchestration (crates/slicer-runtime) | canonical GUI/PostProcessor.cpp::run_post_process_scripts |
@@ -440,8 +440,8 @@ findings (the one flagged row was a stale-asset artifact).
 
 ### Others / Special mode
 | `enable_timelapse` | X | out of scope — dead in canonical (superseded by timelapse_type) |
-| `print_sequence` | B | layer-planner (object ordering, Print.cpp) |
-| `slicing_mode` | B | layer-planner (PrintObjectSlice.cpp) |
+| `print_sequence` | B | ticket 124 sequential printing (object ordering, Print.cpp; folded from P69 at claim time) |
+| `slicing_mode` | B | slicer-core prepass (PrintObjectSlice.cpp; owner corrected from layer-planner; packet `296-slicing-mode`) |
 | `spiral_finishing_flow_ratio` | B | crates/slicer-gcode (SpiralVase.cpp) |
 | `spiral_mode` | B | print/orchestration + crates/slicer-gcode (cross-cutting: slicing + SpiralVase; adopted canonical spelling, legacy `spiral_vase` routed through `CONFIG_KEY_ALIASES`) |
 | `spiral_mode_max_xy_smoothing` | B | crates/slicer-gcode (SpiralVase.cpp) |
